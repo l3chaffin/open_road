@@ -22,8 +22,8 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--project") == 0) i++;
     }
 
-    // HIGHDPI: the window and HUD keep their size at 150%/200% display scaling
-    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+    // HIGHDPI: the window and HUD keep their size at 150%/200% display scaling; no MSAA at 175% and more (memory)
+    SetConfigFlags(Window_MsaaFlag() | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
     InitWindow(pj->windowWidth, pj->windowHeight, pj->name);
     Window_FitToMonitor();
     SetTargetFPS(144);

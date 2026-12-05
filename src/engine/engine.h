@@ -239,6 +239,7 @@ void Render_Init(void);
 void Render_Shutdown(void);
 void Render_SetViewport(Rectangle r);     // 3D main pass renders into this screen rectangle
 void Render_ClearViewport(void);
+unsigned int Window_MsaaFlag(void);      // before InitWindow: FLAG_MSAA_4X_HINT, or 0 on a display scaled 175% or more
 void Window_FitToMonitor(void);          // shrink a high-DPI window that would not fit the monitor
 void Render_ShadowBegin(Vector3 center, Vector3 sunDir);
 void Render_ShadowEnd(void);

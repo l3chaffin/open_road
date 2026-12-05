@@ -511,6 +511,7 @@ static void BuildGeometry(int id)
         if (ci && ci->build) ci->build(o, o->comps[i].data, &c->geo);
     }
     MeshBuilder *b = &c->geo.mesh;
+    MB_Fit(b);                  // kept for chunk rebuilds and picking: no unused room
     c->hasGeom = b->count > 0;
     BoundingBox bb = { { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f } };
     for (int i = 0; i < b->count; i++)
@@ -766,8 +767,8 @@ static void RebuildChunk(int ch)
     }
     if (chunks[ch].cast.vertexCount) UnloadMesh(chunks[ch].cast);
     if (chunks[ch].nocast.vertexCount) UnloadMesh(chunks[ch].nocast);
-    chunks[ch].cast = MB_Build(&bc);
-    chunks[ch].nocast = MB_Build(&bn);
+    chunks[ch].cast = MB_BuildGpuOnly(&bc);            // drawn only: no CPU copy
+    chunks[ch].nocast = MB_BuildGpuOnly(&bn);
     chunks[ch].dirty = false;
     chunkRebuilds++;
 }

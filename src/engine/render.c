@@ -1,5 +1,5 @@
 // Rendering: lit shader with sun shadows, point/spot lights, fog, fake sky reflections
-#include "engine.h"
+#include "internal.h"
 
 #define SHADOW_RES     4096
 #define SHADOW_EXTENT  150.0f     // world units covered by the shadow map
@@ -142,16 +142,37 @@ void MB_Free(MeshBuilder *b)
     MB_Init(b);
 }
 
+// Resizes the arrays to hold cap vertices. Running out of memory ends the program with a message
+// (LOG_FATAL exits) instead of a crash on the next write.
+static void MB_Resize(MeshBuilder *b, int cap)
+{
+    float *pos = (float *)realloc(b->pos, cap*3*sizeof(float));
+    if (pos) b->pos = pos;
+    float *nrm = (float *)realloc(b->nrm, cap*3*sizeof(float));
+    if (nrm) b->nrm = nrm;
+    float *uv = (float *)realloc(b->uv, cap*2*sizeof(float));
+    if (uv) b->uv = uv;
+    unsigned char *col = (unsigned char *)realloc(b->col, cap*4);
+    if (col) b->col = col;
+    if (!pos || !nrm || !uv || !col)
+        TraceLog(LOG_FATAL, "MESH: out of memory (%d vertices, %.0f MB). Close other programs and try again.", cap, cap*36.0/1048576);
+    b->cap = cap;
+}
+
+// Starts small: the scene keeps a builder for every node with geometry, most of them small
 static void MB_Grow(MeshBuilder *b, int need)
 {
     if (b->count + need <= b->cap) return;
-    int nc = b->cap ? b->cap*2 : 4096;
+    int nc = b->cap ? b->cap*2 : 64;
     while (nc < b->count + need) nc *= 2;
-    b->pos = (float *)realloc(b->pos, nc*3*sizeof(float));
-    b->nrm = (float *)realloc(b->nrm, nc*3*sizeof(float));
-    b->uv  = (float *)realloc(b->uv,  nc*2*sizeof(float));
-    b->col = (unsigned char *)realloc(b->col, nc*4);
-    b->cap = nc;
+    MB_Resize(b, nc);
+}
+
+void MB_Fit(MeshBuilder *b)
+{
+    if (b->count == b->cap) return;
+    if (b->count == 0) { MB_Free(b); return; }
+    MB_Resize(b, b->count);
 }
 
 void MB_Vertex(MeshBuilder *b, Vector3 p, Vector3 n, Color c)
@@ -218,9 +239,23 @@ Mesh MB_Build(MeshBuilder *b)
     Mesh m = { 0 };
     m.vertexCount = b->count;
     m.triangleCount = b->count/3;
+    MB_Fit(b);                          // the mesh keeps the arrays: no unused room
     m.vertices = b->pos; m.normals = b->nrm; m.texcoords = b->uv; m.colors = b->col;
     if (m.vertexCount > 0) UploadMesh(&m, false);
     MB_Init(b);
+    return m;
+}
+
+Mesh MB_BuildGpuOnly(MeshBuilder *b)
+{
+    Mesh m = { 0 };
+    m.vertexCount = b->count;
+    m.triangleCount = b->count/3;
+    m.vertices = b->pos; m.normals = b->nrm; m.texcoords = b->uv; m.colors = b->col;
+    if (m.vertexCount > 0) UploadMesh(&m, false);
+    MB_Free(b);
+    m.vertices = m.normals = m.texcoords = NULL;
+    m.colors = NULL;
     return m;
 }
 
@@ -529,6 +564,26 @@ void Render_MainBegin(Camera3D cam, const Env *env)
 
 void Render_SetViewport(Rectangle r) { vpSet = true; vpRect = r; }
 void Render_ClearViewport(void) { vpSet = false; }
+
+#ifdef _WIN32
+__declspec(dllimport) void *__stdcall SetThreadDpiAwarenessContext(void *ctx);
+__declspec(dllimport) unsigned int __stdcall GetDpiForSystem(void);
+#endif
+
+// Before InitWindow: 4x MSAA, except on displays scaled 175% or more. Those render at twice the
+// window size or more (FLAG_WINDOW_HIGHDPI), which already smooths edges, and MSAA on top of that
+// takes over 300 MB per window.
+unsigned int Window_MsaaFlag(void)
+{
+#ifdef _WIN32
+    // DPI-unaware threads are told 96 DPI: ask as a per-monitor aware one (GLFW makes the process so later)
+    void *old = SetThreadDpiAwarenessContext((void *)(intptr_t)-4);     // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    unsigned int dpi = GetDpiForSystem();
+    if (old) SetThreadDpiAwarenessContext(old);
+    if (dpi >= 168) return 0;
+#endif
+    return FLAG_MSAA_4X_HINT;
+}
 
 // The requested window size is in scaled units; shrink and center it if it would not fit the monitor
 void Window_FitToMonitor(void)

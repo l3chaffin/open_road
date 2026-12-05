@@ -3,6 +3,10 @@
 #define ENGINE_INTERNAL_H
 #include "engine.h"
 
+// render.c: mesh builder memory
+void MB_Fit(MeshBuilder *b);            // frees the unused room (for builders kept around)
+Mesh MB_BuildGpuOnly(MeshBuilder *b);   // like MB_Build, but keeps no CPU copy (vertices etc. are NULL)
+
 // collision.c: the colliders of visible nodes, in world space (Scene_Sync)
 void Collision_Gather(void);
 

@@ -2714,7 +2714,7 @@ int main(int argc, char **argv)
     snprintf(scenePath, sizeof(scenePath), "%s", Data_Path(gm->sceneFile ? gm->sceneFile : Project_Get()->mainScene));
     snprintf(playPath, sizeof(playPath), "%s", Data_Path("editor_play.scene"));
     // HIGHDPI: all layout is in DPI-independent units, so the UI keeps its size at 150%/200% scaling
-    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+    SetConfigFlags(Window_MsaaFlag() | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
     InitWindow(1600, 940, TextFormat("%s Editor", GameName()));
     Window_FitToMonitor();
     SetExitKey(KEY_NULL);
@@ -2777,7 +2777,10 @@ int main(int argc, char **argv)
         ImportDroppedFiles();
         { int n = Res_PollChanges(); if (n) Log(LOG_OK_C, "Reloaded %d changed model file%s.", n, n == 1 ? "" : "s"); }
         PollPrefabs();
-        Scene_Sync();
+        // While playing, the play session syncs after its scripts run. A second sync here would see
+        // nothing move, and the engine treats a node as moving only when it moves in two syncs in a
+        // row: moving nodes would then stay in their static chunks, rebuilt every frame.
+        if (!playing) Scene_Sync();
 
         BeginDrawing();
         ClearBackground(COL_BG);
