@@ -25,6 +25,7 @@
 //   generator = scripts/world.lua       (builds the scene when main_scene is missing; optional)
 //   window_width = 1600
 //   window_height = 900
+//   gravity = 0 -9.81 0                 (physics, m/s^2)
 //   [input]                             (named actions: see Input_Bind)
 //   jump = key:space, pad:a
 // ----------------------------------------------------------------------------
@@ -40,6 +41,7 @@ typedef struct Project {
     char mainScene[OBJ_NAME];    // relative to dir
     char generator[OBJ_NAME];    // "" = none
     int windowWidth, windowHeight;
+    Vector3 gravity;            // m/s^2, default 0 -9.81 0
     bool hasFile;               // project.ini was found and read
 } Project;
 
@@ -266,7 +268,7 @@ void DrawPart(Mesh m, Matrix xf, Color c);
 #define MAX_COMPONENTS       8      // per object
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -599,6 +601,75 @@ int Collision_Wireframe(int id, Vector3 *out, int max);
 // Sets the node's collider to enclose the node's geometry and its children's (Scene_SubtreeBounds).
 // False if the node has no collider or nothing to enclose.
 bool Collision_FitToGeometry(int id);
+
+// ----------------------------------------------------------------------------
+// Physics (physics.c): rigid bodies simulated with Box3D (third_party/box3d)
+//
+// A node with a RigidBody component is a body. Its shapes are the Colliders of the node and of
+// the nodes below it that have no RigidBody of their own, at their place relative to the node
+// (box, sphere and cylinder; the node's scale applies, as for the collision queries).
+//   Dynamic: moved by gravity, forces and collisions; physics writes the node's position and
+//   rotation (it does not snap to the ground while physics runs). Setting the node's position or
+//   rotation from a script teleports the body.
+//   Kinematic: moved by the game (scripts, animation); it pushes dynamic bodies and is not pushed.
+//   Static: never moves.
+// Colliders on nodes with no RigidBody above them are static bodies; one that the game moves
+// becomes kinematic on its own, so a scripted character with a Collider pushes dynamic bodies.
+// Trigger colliders are sensors: they report what enters and leaves (Lua on_trigger_enter /
+// on_trigger_exit) and block nothing. Every visible Terrain is solid ground; without a Terrain,
+// the ground (Scene_GroundHeight) is solid over the scene's extent.
+// Physics runs with the play session: Script_Begin starts it, Script_Update steps it after the
+// scripts' on_update (fixed steps of PHYSICS_STEP seconds, with the nodes moved smoothly in between),
+// and Script_End removes every body. Bodies are made for the scene as it was at the last Scene_Sync;
+// nodes created while playing get their bodies one frame later. Changing a Collider or a RigidBody's
+// properties while playing takes effect the next time play starts (except what the physics Lua
+// functions change). Gravity comes from project.ini (gravity = 0 -9.81 0).
+// ----------------------------------------------------------------------------
+#define PHYSICS_STEP      (1.0f/60.0f)
+#define PHYSICS_SUBSTEPS  4
+
+typedef enum { BODY_DYNAMIC, BODY_KINEMATIC, BODY_STATIC, BODY_TYPE_COUNT } BodyType;
+typedef struct RigidBodyData {
+    int type;                   // BodyType
+    float mass;                 // kg (dynamic); the shapes share it by volume
+    float friction;             // 0 = ice, about 0.6 = rubber on concrete
+    float bounciness;           // restitution: 0 = no bounce, 1 = bounces back fully
+    float linearDamping, angularDamping;    // slows the body down (0 = no air resistance)
+    float gravityScale;         // 1 = normal gravity, 0 = floats
+    bool lockRotation;          // never tips over (e.g. a capsule-shaped character)
+    bool continuous;            // fast mover: checked against other dynamic bodies between steps (bullets)
+    bool startAsleep;           // stays still until something touches it
+} RigidBodyData;
+#define RIGIDBODY_DATA(o) OBJ_COMP(o, COMP_RIGIDBODY, RigidBodyData)
+
+void Physics_Begin(void);                        // build the bodies of the scene (Script_Begin)
+void Physics_Update(float dt);                   // step, move nodes, report contacts to scripts (Script_Update)
+void Physics_End(void);                          // remove every body (Script_End)
+bool Physics_Running(void);
+bool Physics_HasBody(int id);                    // id is a body (a RigidBody node, or a static collider's node)
+bool Physics_Owns(int id);                       // physics moves this node now (a dynamic body)
+int Physics_BodyOf(int id);                      // the node whose body id's collider belongs to (itself or an ancestor), -1: none
+int Physics_BodyCount(void);
+// Velocities, forces and impulses in world units (m/s, N, N*s); ignored for nodes without a dynamic body
+Vector3 Physics_Velocity(int id);
+void Physics_SetVelocity(int id, Vector3 v);
+Vector3 Physics_AngularVelocity(int id);         // radians per second around each world axis
+void Physics_SetAngularVelocity(int id, Vector3 w);
+void Physics_ApplyForce(int id, Vector3 force, const Vector3 *point);     // point NULL: at the center of mass
+void Physics_ApplyImpulse(int id, Vector3 impulse, const Vector3 *point);
+void Physics_ApplyTorque(int id, Vector3 torque);
+void Physics_ApplyAngularImpulse(int id, Vector3 impulse);
+float Physics_Mass(int id);                      // kg; 0 if not dynamic
+bool Physics_IsAwake(int id);
+void Physics_Wake(int id);
+BoundingBox Physics_Bounds(int id);              // world bounds of the body's shapes (empty box if none)
+void Physics_SetGravity(Vector3 g);
+Vector3 Physics_Gravity(void);
+// Pushes dynamic bodies within radius of center away from it (impulse at the center, fading to 0 at radius)
+void Physics_Explode(Vector3 center, float radius, float impulse);
+// The first solid shape the ray hits within maxDist (layers as for collision queries; 0: every layer).
+// Unlike Collision_Raycast this sees the ground too (hit->id is the Terrain node, or -1 for the ground).
+bool Physics_Raycast(Ray ray, float maxDist, unsigned layers, CollisionHit *hit);
 
 // ----------------------------------------------------------------------------
 // Audio (audio.c): the AudioSource component and sound playback

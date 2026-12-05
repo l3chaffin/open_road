@@ -10,6 +10,11 @@ void Collision_Gather(void);
 bool World_Update(void);        // Scene_Sync, after transforms: terrain and paths; true if the ground changed
 void World_Clear(void);         // Scene_Clear: frees every cached terrain and path
 
+// script.c: calls hook (e.g. "on_collision") on the script of node id with the other node (nil if
+// other < 0) and, if point is given, point, normal and speed. Does nothing outside a play session or
+// if the node has no running script.
+void Script_CallContactHook(int id, const char *hook, int other, const Vector3 *point, const Vector3 *normal, float speed);
+
 // script.c: Lua files with a params table, used by components other than ProceduralMesh
 void Script_SyncParams(const char *path, ProcParam *params, int *count);
 int Script_ParamProps(const char *path, const ProcParam *params, int count, size_t base, PropDesc *out, int max);

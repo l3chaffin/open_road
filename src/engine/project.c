@@ -2,7 +2,7 @@
 #include "engine.h"
 #include <ctype.h>
 
-static Project project = { .dir = DEFAULT_PROJECT_DIR, .name = "game_files", .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900 };
+static Project project = { .dir = DEFAULT_PROJECT_DIR, .name = "game_files", .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900, .gravity = { 0, -9.81f, 0 } };
 
 const Project *Project_Get(void) { return &project; }
 const char *Data_Dir(void) { return project.dir; }
@@ -64,6 +64,12 @@ static void SetValue(const char *key, const char *value, int line)
     else if (strcmp(key, "generator") == 0) snprintf(project.generator, OBJ_NAME, "%s", value);
     else if (strcmp(key, "window_width") == 0) project.windowWidth = atoi(value);
     else if (strcmp(key, "window_height") == 0) project.windowHeight = atoi(value);
+    else if (strcmp(key, "gravity") == 0)
+    {
+        Vector3 g;
+        if (sscanf(value, "%f %f %f", &g.x, &g.y, &g.z) == 3) project.gravity = g;
+        else TraceLog(LOG_WARNING, "PROJECT: %s line %d: gravity needs three numbers (x y z)", PROJECT_FILE, line);
+    }
     else TraceLog(LOG_WARNING, "PROJECT: %s line %d: unknown key '%s'", PROJECT_FILE, line, key);
 }
 
@@ -74,7 +80,7 @@ bool Project_Load(const char *dir)
     Slashes(d);
     int n = (int)strlen(d);
     while (n > 1 && d[n - 1] == '/') d[--n] = 0;
-    project = (Project){ .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900 };
+    project = (Project){ .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900, .gravity = { 0, -9.81f, 0 } };
     snprintf(project.dir, sizeof(project.dir), "%s", d);
     char abs[DATA_PATH_MAX];
     Absolute(d, abs, sizeof(abs));

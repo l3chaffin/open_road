@@ -114,9 +114,10 @@ extern const ComponentInfo Engine_ProcMeshComponent;   // script.c
 extern const ComponentInfo Engine_ColliderComponent;   // collision.c
 extern const ComponentInfo Engine_PropComponent;       // nodes.c
 extern const ComponentInfo Engine_AudioComponent;      // audio.c
+extern const ComponentInfo Engine_RigidBodyComponent;  // physics.c
 extern const ComponentInfo Engine_TerrainComponent, Engine_PathComponent, Engine_EnvironmentComponent, Engine_WaterComponent;   // world.c
 static const ComponentInfo *compTypes[MAX_COMPONENT_TYPES] = { &Engine_ModelComponent, &Engine_ScriptComponent, &Engine_ShapeComponent, &Engine_LightComponent, &Engine_ProcMeshComponent, &Engine_ColliderComponent, &Engine_PropComponent,
-                                                                &Engine_TerrainComponent, &Engine_PathComponent, &Engine_EnvironmentComponent, &Engine_WaterComponent, &Engine_AudioComponent };
+                                                                &Engine_TerrainComponent, &Engine_PathComponent, &Engine_EnvironmentComponent, &Engine_WaterComponent, &Engine_AudioComponent, &Engine_RigidBodyComponent };
 static int compTypeCount = COMP_ENGINE_COUNT;
 
 int Comp_Register(const ComponentInfo *ci)
@@ -558,6 +559,7 @@ static unsigned long long GeometryKey(const Object *o)
 // ----------------------------------------------------------------------------
 static bool Snaps(const Object *o)
 {
+    if (Physics_Owns(o->id)) return false;          // physics places it
     for (int i = 0; i < o->compCount; i++)
     {
         const ComponentInfo *ci = Comp_Info(o->comps[i].type);

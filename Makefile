@@ -11,7 +11,7 @@
 #   src/engine/   engine library (renderer, scene objects, math, play sessions, default game module)
 #   src/player/   player.exe: runs a scene with the engine's play session
 #   src/editor/   editor UI and tools - talks to the game only through GameModule (the engine's default unless a game links its own)
-#   third_party/  Lua 5.5 source (compiled into libengine.a)
+#   third_party/  Lua 5.5 and Box3D sources (compiled into libengine.a)
 #   tools/        small helper programs (make_models.c writes the sample .glb files)
 #   tests/        test programs (make test); tests/docs/ holds the docs' code examples
 #   build/        intermediate object files and libengine.a
@@ -31,6 +31,14 @@ LUA_DIR    := third_party/lua/src
 LUA_SRC    := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c, $(wildcard $(LUA_DIR)/*.c))
 LUA_OBJ    := $(patsubst $(LUA_DIR)/%.c, build/lua/%.o, $(LUA_SRC))
 
+BOX3D_DIR  := third_party/box3d
+BOX3D_SRC  := $(wildcard $(BOX3D_DIR)/src/*.c)
+BOX3D_OBJ  := $(patsubst $(BOX3D_DIR)/src/%.c, build/box3d/%.o, $(BOX3D_SRC))
+# Box3D is C17, built as a release build (NDEBUG: no internal asserts). The warnings turned
+# off are ones its own code triggers with gcc.
+BOX3D_CFLAGS := -std=gnu17 -O2 -DNDEBUG -Wall -Wextra -Wno-unused-value -Wno-unknown-pragmas \
+                -Wno-cast-function-type -Wno-maybe-uninitialized -I$(BOX3D_DIR)/include
+
 ENGINE_SRC := $(wildcard src/engine/*.c)
 PLAYER_SRC := $(wildcard src/player/*.c)
 EDITOR_SRC := $(wildcard src/editor/*.c)
@@ -48,8 +56,8 @@ endif
 
 all: player.exe editor.exe
 
-# The engine library includes Lua, so programs link only -lengine
-$(ENGINE_LIB): $(ENGINE_OBJ) $(LUA_OBJ)
+# The engine library includes Lua and Box3D, so programs link only -lengine
+$(ENGINE_LIB): $(ENGINE_OBJ) $(LUA_OBJ) $(BOX3D_OBJ)
 	ar rcs $@ $^
 
 player.exe: $(PLAYER_OBJ) $(ENGINE_LIB)
@@ -63,7 +71,7 @@ editor.exe: $(EDITOR_OBJ) $(ENGINE_LIB)
 
 # Each layer only sees the headers it is allowed to use
 build/engine/%.o: src/engine/%.c src/engine/engine.h src/engine/internal.h | build/engine
-	$(CC) $(CFLAGS) -I$(LUA_DIR) -c $< -o $@
+	$(CC) $(CFLAGS) -I$(LUA_DIR) -I$(BOX3D_DIR)/include -c $< -o $@
 
 build/player/%.o: src/player/%.c src/engine/engine.h | build/player
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -75,7 +83,11 @@ build/lua/%.o: $(LUA_DIR)/%.c | build/lua
 build/editor/%.o: src/editor/%.c src/editor/ui.h src/engine/engine.h | build/editor
 	$(CC) $(CFLAGS) -Isrc/editor -c $< -o $@
 
-build/engine build/player build/editor build/lua:
+# Box3D (third_party/box3d), compiled with its own settings
+build/box3d/%.o: $(BOX3D_DIR)/src/%.c | build/box3d
+	$(CC) $(BOX3D_CFLAGS) -c $< -o $@
+
+build/engine build/player build/editor build/lua build/box3d:
 	mkdir -p $@
 
 run: player.exe
@@ -94,7 +106,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model comp scene prefab script play lamp proc collision drive world project audio docs
+TESTS       ?= model comp scene prefab script play lamp proc collision drive world project audio physics docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

@@ -288,6 +288,22 @@ static void CallHook(int id, const char *fn, int nargs)
     }
 }
 
+void Script_CallContactHook(int id, const char *hook, int other, const Vector3 *point, const Vector3 *normal, float speed)
+{
+    if (!L || id < 0 || id >= MAX_OBJECTS || !inst[id].used || !inst[id].started || inst[id].failed || !Scene_Get(id)) return;
+    if (other >= 0 && Scene_Get(other)) Script_PushNode(L, other); else lua_pushnil(L);
+    int n = 1;
+    if (point)
+    {
+        Script_PushVec3(L, *point);
+        Script_PushVec3(L, normal ? *normal : (Vector3){ 0, 1, 0 });
+        lua_pushnumber(L, speed);
+        n = 4;
+    }
+    CallHook(id, hook, n);
+    lua_settop(L, 0);
+}
+
 // ----------------------------------------------------------------------------
 // Lua API: vec3 and color
 // ----------------------------------------------------------------------------
@@ -835,6 +851,52 @@ static int InputBind(lua_State *S)                 // input.bind(action, "key:sp
 }
 
 // ----------------------------------------------------------------------------
+// Lua API: physics (physics.c). Functions taking a node do nothing for nodes without a body.
+// ----------------------------------------------------------------------------
+static const Vector3 *OptPoint(lua_State *S, int idx, Vector3 *buf)
+{
+    if (lua_isnoneornil(S, idx)) return NULL;
+    *buf = Script_ToVec3(S, idx);
+    return buf;
+}
+static int PhysApplyImpulse(lua_State *S) { Vector3 p; Physics_ApplyImpulse(Script_ToNode(S, 1), Script_ToVec3(S, 2), OptPoint(S, 3, &p)); return 0; }
+static int PhysApplyForce(lua_State *S) { Vector3 p; Physics_ApplyForce(Script_ToNode(S, 1), Script_ToVec3(S, 2), OptPoint(S, 3, &p)); return 0; }
+static int PhysApplyTorque(lua_State *S) { Physics_ApplyTorque(Script_ToNode(S, 1), Script_ToVec3(S, 2)); return 0; }
+static int PhysApplyAngularImpulse(lua_State *S) { Physics_ApplyAngularImpulse(Script_ToNode(S, 1), Script_ToVec3(S, 2)); return 0; }
+static int PhysVelocity(lua_State *S) { Script_PushVec3(S, Physics_Velocity(Script_ToNode(S, 1))); return 1; }
+static int PhysSetVelocity(lua_State *S) { Physics_SetVelocity(Script_ToNode(S, 1), Script_ToVec3(S, 2)); return 0; }
+static int PhysAngularVelocity(lua_State *S) { Script_PushVec3(S, Physics_AngularVelocity(Script_ToNode(S, 1))); return 1; }
+static int PhysSetAngularVelocity(lua_State *S) { Physics_SetAngularVelocity(Script_ToNode(S, 1), Script_ToVec3(S, 2)); return 0; }
+static int PhysMass(lua_State *S) { lua_pushnumber(S, Physics_Mass(Script_ToNode(S, 1))); return 1; }
+static int PhysWake(lua_State *S) { Physics_Wake(Script_ToNode(S, 1)); return 0; }
+static int PhysIsAwake(lua_State *S) { lua_pushboolean(S, Physics_IsAwake(Script_ToNode(S, 1))); return 1; }
+static int PhysHasBody(lua_State *S) { lua_pushboolean(S, Physics_HasBody(Script_ToNode(S, 1))); return 1; }
+static int PhysGravity(lua_State *S) { Script_PushVec3(S, Physics_Gravity()); return 1; }
+static int PhysSetGravity(lua_State *S) { Physics_SetGravity(Script_ToVec3(S, 1)); return 0; }
+static int PhysBodyCount(lua_State *S) { lua_pushinteger(S, Physics_BodyCount()); return 1; }
+static int PhysExplode(lua_State *S)               // physics.explode(center, radius, impulse)
+{
+    Physics_Explode(Script_ToVec3(S, 1), CheckPositive(S, 2, "radius"), (float)luaL_checknumber(S, 3));
+    return 0;
+}
+// physics.raycast(origin, direction, max_distance [, layers]): nil, or { node, point, normal, distance }
+// (no node when the ground is hit)
+static int PhysRaycast(lua_State *S)
+{
+    Ray r = { Script_ToVec3(S, 1), Script_ToVec3(S, 2) };
+    float maxDist = CheckPositive(S, 3, "max_distance");
+    unsigned layers = (unsigned)luaL_optinteger(S, 4, 0);
+    CollisionHit h;
+    if (!Physics_Raycast(r, maxDist, layers, &h)) { lua_pushnil(S); return 1; }
+    lua_createtable(S, 0, 4);
+    if (h.id >= 0 && Scene_Get(h.id)) { Script_PushNode(S, h.id); lua_setfield(S, -2, "node"); }
+    Script_PushVec3(S, h.point); lua_setfield(S, -2, "point");
+    Script_PushVec3(S, h.normal); lua_setfield(S, -2, "normal");
+    lua_pushnumber(S, h.distance); lua_setfield(S, -2, "distance");
+    return 1;
+}
+
+// ----------------------------------------------------------------------------
 // Lua API: audio (engine.h: Audio_*)
 // ----------------------------------------------------------------------------
 static int AudioPlay(lua_State *S) { lua_pushboolean(S, Audio_Play(Script_ToNode(S, 1))); return 1; }
@@ -1075,6 +1137,12 @@ static void OpenApi(lua_State *S, bool build)
         { "push_sphere", CollisionPushSphere }, { "push_capsule", CollisionPushCapsule }, { NULL, NULL } };
     static const luaL_Reg hudFns[] = { { "text", HudText }, { "text_width", HudTextWidth }, { "rect", HudRect }, { "rect_lines", HudRectLines },
         { "circle", HudCircle }, { "circle_lines", HudCircleLines }, { "line", HudLine }, { NULL, NULL } };
+    static const luaL_Reg physicsFns[] = { { "apply_impulse", PhysApplyImpulse }, { "apply_force", PhysApplyForce },
+        { "apply_torque", PhysApplyTorque }, { "apply_angular_impulse", PhysApplyAngularImpulse }, { "velocity", PhysVelocity },
+        { "set_velocity", PhysSetVelocity }, { "angular_velocity", PhysAngularVelocity }, { "set_angular_velocity", PhysSetAngularVelocity },
+        { "mass", PhysMass }, { "wake", PhysWake }, { "is_awake", PhysIsAwake }, { "has_body", PhysHasBody }, { "raycast", PhysRaycast },
+        { "gravity", PhysGravity }, { "set_gravity", PhysSetGravity }, { "explode", PhysExplode }, { "body_count", PhysBodyCount }, { NULL, NULL } };
+    SetFuncs(S, "physics", physicsFns);
     SetFuncs(S, "hud", hudFns);
     SetFuncs(S, "collision", collisionFns);
     SetFuncs(S, "scene", sceneFns);
@@ -1109,6 +1177,7 @@ void Script_Begin(void)
     hudView = (Rectangle){ 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
     Input_Update();
     Audio_Begin();                  // the session's sounds
+    Physics_Begin();                // bodies for the scene as it is now (synced)
 }
 
 static void DropInstance(int id)
@@ -1181,6 +1250,7 @@ void Script_Update(float dt, bool input)
     for (int id = 0; id < cap; id++)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) { lua_pushnumber(L, dt); CallHook(id, "on_update", 1); }
     lua_settop(L, 0);
+    Physics_Update(dt);             // after the scripts: they may push bodies or move nodes; calls contact hooks
     Audio_Update();                 // after the scripts: autoplay of nodes they created, sounds of nodes they deleted
 }
 
@@ -1207,6 +1277,7 @@ void Script_End(void)
     for (int id = 0; id < MAX_OBJECTS; id++)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) CallHook(id, "on_stop", 0);
     Audio_End();
+    Physics_End();
     lua_close(L);
     L = NULL;
     memset(inst, 0, sizeof(inst));
