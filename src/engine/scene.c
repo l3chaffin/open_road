@@ -1,7 +1,7 @@
 // Scene: objects with a class hierarchy, properties, per-object geometry and chunked
 // batching for fast rendering. Classes beyond Node/Node3D come from the game.
 // Saving and loading are in prefab.c.
-#include "engine.h"
+#include "internal.h"
 
 // ----------------------------------------------------------------------------
 // Class registry
@@ -54,7 +54,9 @@ static const ClassInfo procClass = {
     .desc = "A mesh made by a Lua build script, with parameters you set in the Inspector."
 };
 
-static const ClassInfo *classes[MAX_CLASSES] = { &nodeClass, &node3dClass, &modelClass, &shapeClass, &lightClass, &procClass };
+extern const ClassInfo Engine_TerrainClass, Engine_PathClass, Engine_EnvironmentClass, Engine_WaterClass;   // world.c
+static const ClassInfo *classes[MAX_CLASSES] = { &nodeClass, &node3dClass, &modelClass, &shapeClass, &lightClass, &procClass,
+                                                 &Engine_TerrainClass, &Engine_PathClass, &Engine_EnvironmentClass, &Engine_WaterClass };
 static int classCount = CLS_ENGINE_COUNT;
 
 int Scene_RegisterClass(const ClassInfo *ci)
@@ -110,7 +112,10 @@ extern const ComponentInfo Engine_ShapeComponent;      // nodes.c
 extern const ComponentInfo Engine_LightComponent;      // nodes.c
 extern const ComponentInfo Engine_ProcMeshComponent;   // script.c
 extern const ComponentInfo Engine_ColliderComponent;   // collision.c
-static const ComponentInfo *compTypes[MAX_COMPONENT_TYPES] = { &Engine_ModelComponent, &Engine_ScriptComponent, &Engine_ShapeComponent, &Engine_LightComponent, &Engine_ProcMeshComponent, &Engine_ColliderComponent };
+extern const ComponentInfo Engine_PropComponent;       // nodes.c
+extern const ComponentInfo Engine_TerrainComponent, Engine_PathComponent, Engine_EnvironmentComponent, Engine_WaterComponent;   // world.c
+static const ComponentInfo *compTypes[MAX_COMPONENT_TYPES] = { &Engine_ModelComponent, &Engine_ScriptComponent, &Engine_ShapeComponent, &Engine_LightComponent, &Engine_ProcMeshComponent, &Engine_ColliderComponent, &Engine_PropComponent,
+                                                                &Engine_TerrainComponent, &Engine_PathComponent, &Engine_EnvironmentComponent, &Engine_WaterComponent };
 static int compTypeCount = COMP_ENGINE_COUNT;
 
 int Comp_Register(const ComponentInfo *ci)
@@ -283,7 +288,12 @@ static float worldHalf = 300.0f;
 static void (*syncCallback)(void) = NULL;
 
 void Scene_SetGroundFunc(float (*height)(float x, float z)) { groundFunc = height; }
-float Scene_GroundHeight(float x, float z) { return groundFunc ? groundFunc(x, z) : 0.0f; }
+float Scene_GroundHeight(float x, float z)
+{
+    if (groundFunc) return groundFunc(x, z);
+    float h;
+    return Terrain_HeightAt(x, z, &h) ? h : 0.0f;     // world.c
+}
 void Scene_SetExtent(float half) { worldHalf = fmaxf(half, 1.0f); }
 float Scene_Extent(void) { return worldHalf; }
 void Scene_SetSyncCallback(void (*fn)(void)) { syncCallback = fn; }
@@ -303,7 +313,15 @@ typedef struct ObjCache {
     int chunk;
     bool inChunk, chunkCast;
     Matrix chunkWorld;
+    // Moving objects are drawn on their own, so a chunk is not rebuilt every frame
+    Matrix lastWorld;
+    bool worldSeen, movedLast;  // movedLast: it moved in the sync before
+    int movedAt;                // frameStamp of the last sync that moved it (after moving in the one before too)
+    bool dynamic, dynCast;
+    Mesh dynMesh;               // uploaded copy of geo.mesh while dynamic
 } ObjCache;
+
+#define DYNAMIC_SYNCS 60        // an object that has not moved for this many syncs goes back into its chunk
 
 static Object objs[MAX_OBJECTS];
 static ObjCache cache[MAX_OBJECTS];
@@ -447,8 +465,14 @@ void Scene_UniqueName(int id)
 
 void Scene_Clear(void)
 {
-    for (int i = 0; i < objCount; i++) { MB_Free(&cache[i].geo.mesh); Obj_Release(&objs[i]); }
+    for (int i = 0; i < objCount; i++)
+    {
+        MB_Free(&cache[i].geo.mesh);
+        if (cache[i].dynMesh.vertexCount) UnloadMesh(cache[i].dynMesh);
+        Obj_Release(&objs[i]);
+    }
     memset(cache, 0, sizeof(cache));
+    World_Clear();
     objCount = 0;
     nextOrder = 1;
     for (int c = 0; c < CH_N*CH_N; c++)
@@ -654,6 +678,13 @@ static int ChunkOf(Matrix w)
     return cz*CH_N + cx;
 }
 
+static void DropDynamic(ObjCache *c)
+{
+    if (c->dynMesh.vertexCount) UnloadMesh(c->dynMesh);
+    memset(&c->dynMesh, 0, sizeof(Mesh));
+    c->dynamic = false;
+}
+
 static void UpdateObjectChunk(int i)
 {
     Object *o = &objs[i];
@@ -662,8 +693,17 @@ static void UpdateObjectChunk(int i)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
         if (c->hasGeom || c->keyValid) { MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geo.glowCount = 0; }
+        DropDynamic(c);
+        c->worldSeen = false;
         return;
     }
+    // Moving? Two syncs in a row: a single jump (a terrain change under it, a teleport) only rebuilds its chunk.
+    // (The first sync only records where it is.)
+    bool moved = c->worldSeen && memcmp(&c->world, &c->lastWorld, sizeof(Matrix)) != 0;
+    if (moved && c->movedLast) c->movedAt = frameStamp;
+    c->movedLast = moved;
+    c->lastWorld = c->world;
+    c->worldSeen = true;
     bool geomChanged = false;
     if (ObjBuilds(o))
     {
@@ -684,10 +724,26 @@ static void UpdateObjectChunk(int i)
     if (!want)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
+        DropDynamic(c);
         return;
     }
-    int ch = ChunkOf(c->world);
     bool cast = CastsShadow(o);
+    if (c->movedAt && frameStamp - c->movedAt < DYNAMIC_SYNCS)
+    {
+        if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
+        if (!c->dynamic || geomChanged)
+        {
+            DropDynamic(c);
+            MeshBuilder b; MB_Init(&b);
+            MB_AppendBuilder(&b, &c->geo.mesh, MatrixIdentity());
+            c->dynMesh = MB_Build(&b);
+            c->dynamic = true;
+        }
+        c->dynCast = cast;
+        return;
+    }
+    if (c->dynamic) DropDynamic(c);         // still again: back into its chunk
+    int ch = ChunkOf(c->world);
     if (!c->inChunk || geomChanged || ch != c->chunk || memcmp(&c->world, &c->chunkWorld, sizeof(Matrix)) != 0 || cast != c->chunkCast)
     {
         if (c->inChunk) chunks[c->chunk].dirty = true;
@@ -713,12 +769,16 @@ static void RebuildChunk(int ch)
     chunkRebuilds++;
 }
 
-void Collision_Gather(void);       // collision.c: the colliders of visible nodes, in world space
 
 void Scene_Sync(void)
 {
     frameStamp++;
     for (int i = 0; i < objCount; i++) if (objs[i].alive) ComputeWorld(i, 0);
+    if (World_Update())                         // the terrain changed: snapped nodes move with it
+    {
+        frameStamp++;
+        for (int i = 0; i < objCount; i++) if (objs[i].alive) ComputeWorld(i, 0);
+    }
     for (int i = 0; i < objCount; i++) UpdateObjectChunk(i);
     for (int ch = 0; ch < CH_N*CH_N; ch++) if (chunks[ch].dirty) RebuildChunk(ch);
     Collision_Gather();
@@ -757,6 +817,11 @@ void Scene_Draw(Vector3 camPos, float glow)
     {
         DrawPart(chunks[c].cast, I, WHITE);
         if (!shadow) DrawPart(chunks[c].nocast, I, WHITE);
+    }
+    for (int i = 0; i < objCount; i++)          // moving objects
+    {
+        const ObjCache *c = &cache[i];
+        if (c->dynamic && c->dynMesh.vertexCount && (c->dynCast || !shadow)) DrawPart(c->dynMesh, c->world, WHITE);
     }
     DrawGlowParts(camPos, glow);
     // Per-frame draw hooks (things that move every frame and so are not batched)

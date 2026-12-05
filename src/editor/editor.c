@@ -1566,11 +1566,11 @@ static bool RibbonButton(int id, int icon, const char *label, const char *tip, b
 
 static const char *ClassLabel(int cls) { const ClassInfo *ci = Scene_Class(cls); return ci->label ? ci->label : ci->name; }
 
-// Classes the user can create: the engine's basic nodes (Group, Shape, Light, Model), then any
+// Classes the user can create: the engine's basic nodes (Group, Shape, Light, Model, ... Water, Environment), then any
 // creatable game classes in registration order, then Node (if withNode). Game objects are prefabs.
 static int CreatableClasses(int *out, int max, bool withNode)
 {
-    static const int basic[] = { CLS_NODE3D, CLS_SHAPE, CLS_LIGHT, CLS_MODEL, CLS_PROC_MESH };
+    static const int basic[] = { CLS_NODE3D, CLS_SHAPE, CLS_LIGHT, CLS_MODEL, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_WATER, CLS_ENVIRONMENT };
     int n = 0;
     for (int i = 0; i < (int)(sizeof(basic) / sizeof(basic[0])) && n < max; i++) out[n++] = basic[i];
     for (int c = CLS_ENGINE_COUNT; c < Scene_ClassCount() && n < max; c++) if (Scene_Class(c)->creatable) out[n++] = c;
@@ -2767,7 +2767,7 @@ int main(int argc, char **argv)
             frame++;
             if (frame == 30) { int t = ShotFind("House1"); Select(t >= 0 ? t : cid); FocusSelection(); tool = TOOL_MOVE; }
             if (frame == 90) TakeScreenshot(SHOT_DIR "/editor_shot1.png");
-            if (frame == 91) { Select(cid); FocusSelection(); tool = TOOL_ROTATE; leftTab = 1; bottomTab = 2; previewHour = 20.5f; previewFollow = false; }
+            if (frame == 91) { int c = ShotFind("Car"); Select(c >= 0 ? c : cid); FocusSelection(); tool = TOOL_ROTATE; leftTab = 1; bottomTab = 2; previewHour = 20.5f; previewFollow = false; }
             if (frame == 150) TakeScreenshot(SHOT_DIR "/editor_shot2.png");
             if (frame == 151) { PlayInViewport(); }
             if (frame == 220) TakeScreenshot(SHOT_DIR "/editor_shot3.png");

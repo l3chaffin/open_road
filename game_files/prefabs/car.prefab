@@ -7,12 +7,511 @@ position = 0 0 0
 rotation = 0 0 0
 scale = 1 1 1
 visible = true
-[component type="Car"]
-paint = 190 18 28 255
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+[component type="Collider"]
+shape = 0
+center = 0 0.75 0
+size = 1.84 1.4 4.6
+layer = 0
+trigger = false
+enabled = true
+[component type="Script"]
+script = "scripts/car.lua"
 top_speed = 50
 acceleration = 12.5
 grip = 9
 headlights = true
-[component type="Script"]
-script = "scripts/car.lua"
 
+[node id=1 class="Node3D" parent=0 order=2]
+name = "Body"
+position = 0 0.55 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=2 class="ProceduralMesh" parent=1 order=3]
+name = "Shell"
+position = 0 -0.55 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="ProceduralMesh"]
+script = "scripts/car_body.lua"
+cast_shadow = true
+paint = 190 18 28 255
+
+[node id=3 class="Shape" parent=1 order=4]
+name = "HeadlampL"
+position = 0.585 0.2 2.2
+rotation = -20 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.3 0.13 0.1
+color = 235 235 225 255
+glow = 3
+glow_color = 255 245 220 255
+cast_shadow = false
+
+[node id=4 class="Shape" parent=1 order=5]
+name = "TaillightL"
+position = 0.6 0.33 -2.27
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.32 0.09 0.06
+color = 110 12 12 255
+glow = 1.5
+glow_color = 255 40 30 255
+cast_shadow = false
+
+[node id=5 class="Shape" parent=1 order=6]
+name = "PaintMirrorL"
+position = 1 0.53 0.6
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.14 0.12 0.22
+color = 190 18 28 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=6 class="Shape" parent=1 order=7]
+name = "MirrorArmL"
+position = 0.93 0.5 0.62
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.14 0.04 0.06
+color = 26 26 30 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=7 class="Light" parent=1 order=8]
+name = "HeadLightL"
+position = 0.6 0.2 2.35
+rotation = -80 0 0
+scale = 1 1 1
+visible = true
+[component type="Light"]
+color = 255 240 210 255
+intensity = 4
+range = 40
+spot_angle = 28
+night_only = true
+
+[node id=8 class="Shape" parent=1 order=9]
+name = "HeadlampR"
+position = -0.585 0.2 2.2
+rotation = -20 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.3 0.13 0.1
+color = 235 235 225 255
+glow = 3
+glow_color = 255 245 220 255
+cast_shadow = false
+
+[node id=9 class="Shape" parent=1 order=10]
+name = "TaillightR"
+position = -0.6 0.33 -2.27
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.32 0.09 0.06
+color = 110 12 12 255
+glow = 1.5
+glow_color = 255 40 30 255
+cast_shadow = false
+
+[node id=10 class="Shape" parent=1 order=11]
+name = "PaintMirrorR"
+position = -1 0.53 0.6
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.14 0.12 0.22
+color = 190 18 28 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=11 class="Shape" parent=1 order=12]
+name = "MirrorArmR"
+position = -0.93 0.5 0.62
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.14 0.04 0.06
+color = 26 26 30 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=12 class="Light" parent=1 order=13]
+name = "HeadLightR"
+position = -0.6 0.2 2.35
+rotation = -80 0 0
+scale = 1 1 1
+visible = true
+[component type="Light"]
+color = 255 240 210 255
+intensity = 4
+range = 40
+spot_angle = 28
+night_only = true
+
+[node id=13 class="Node3D" parent=0 order=14]
+name = "WheelFL"
+position = 0.79 0.34 1.35
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=14 class="Node3D" parent=13 order=15]
+name = "SpinFL"
+position = 
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=15 class="Shape" parent=14 order=16]
+name = "TireFL"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.68 0.24 0.68
+color = 30 30 33 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=16 class="Shape" parent=14 order=17]
+name = "RimFL"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.44 0.25 0.44
+color = 200 200 205 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=17 class="Shape" parent=14 order=18]
+name = "SpokeAFL"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=18 class="Shape" parent=14 order=19]
+name = "SpokeBFL"
+position = 0 0 0
+rotation = 90 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=19 class="Shape" parent=14 order=20]
+name = "HubFL"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.12 0.27 0.12
+color = 215 215 220 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=20 class="Node3D" parent=0 order=21]
+name = "WheelFR"
+position = -0.79 0.34 1.35
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=21 class="Node3D" parent=20 order=22]
+name = "SpinFR"
+position = 
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=22 class="Shape" parent=21 order=23]
+name = "TireFR"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.68 0.24 0.68
+color = 30 30 33 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=23 class="Shape" parent=21 order=24]
+name = "RimFR"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.44 0.25 0.44
+color = 200 200 205 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=24 class="Shape" parent=21 order=25]
+name = "SpokeAFR"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=25 class="Shape" parent=21 order=26]
+name = "SpokeBFR"
+position = 0 0 0
+rotation = 90 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=26 class="Shape" parent=21 order=27]
+name = "HubFR"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.12 0.27 0.12
+color = 215 215 220 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=27 class="Node3D" parent=0 order=28]
+name = "WheelRL"
+position = 0.79 0.34 -1.35
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=28 class="Node3D" parent=27 order=29]
+name = "SpinRL"
+position = 
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=29 class="Shape" parent=28 order=30]
+name = "TireRL"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.68 0.24 0.68
+color = 30 30 33 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=30 class="Shape" parent=28 order=31]
+name = "RimRL"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.44 0.25 0.44
+color = 200 200 205 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=31 class="Shape" parent=28 order=32]
+name = "SpokeARL"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=32 class="Shape" parent=28 order=33]
+name = "SpokeBRL"
+position = 0 0 0
+rotation = 90 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=33 class="Shape" parent=28 order=34]
+name = "HubRL"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.12 0.27 0.12
+color = 215 215 220 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=34 class="Node3D" parent=0 order=35]
+name = "WheelRR"
+position = -0.79 0.34 -1.35
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=35 class="Node3D" parent=34 order=36]
+name = "SpinRR"
+position = 
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=36 class="Shape" parent=35 order=37]
+name = "TireRR"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.68 0.24 0.68
+color = 30 30 33 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=37 class="Shape" parent=35 order=38]
+name = "RimRR"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.44 0.25 0.44
+color = 200 200 205 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=38 class="Shape" parent=35 order=39]
+name = "SpokeARR"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=39 class="Shape" parent=35 order=40]
+name = "SpokeBRR"
+position = 0 0 0
+rotation = 90 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.26 0.4 0.06
+color = 120 120 125 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=40 class="Shape" parent=35 order=41]
+name = "HubRR"
+position = 0 0 0
+rotation = 0 0 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.12 0.27 0.12
+color = 215 215 220 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true

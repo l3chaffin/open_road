@@ -44,7 +44,6 @@ static const char *boxes =
 int main(void)
 {
     Test_Open("proc_test");
-    Game_Init();
     Script_SetLogFunc(LogCb);
     Scene_Clear();
     Scene_Create(CLS_NODE3D, -1);

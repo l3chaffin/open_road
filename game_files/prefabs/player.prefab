@@ -7,16 +7,550 @@ position = 0 0 0
 rotation = 0 0 0
 scale = 1 1 1
 visible = true
-[component type="Character"]
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+[component type="Script"]
+script = "scripts/player.lua"
 walk_speed = 4.5
 run_speed = 9
 jump_velocity = 7.5
-skin = 226 178 142 255
-hair = 70 45 30 255
-shirt = 240 100 60 255
-shirt_stripe = 255 210 80 255
-pants = 50 70 130 255
-shoes = 245 245 245 255
-[component type="Script"]
-script = "scripts/player.lua"
 
+[node id=1 class="Node3D" parent=0 order=2]
+name = "Body"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=2 class="Node3D" parent=1 order=3]
+name = "HipL"
+position = 0.1 0.95 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=3 class="Shape" parent=2 order=4]
+name = "ThighL"
+position = 0 -0.23 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.17 0.48 0.17
+color = 50 70 130 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=4 class="Node3D" parent=2 order=5]
+name = "KneeL"
+position = 0 -0.46 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=5 class="Shape" parent=4 order=6]
+name = "ShinL"
+position = 0 -0.22 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.13 0.44 0.13
+color = 50 70 130 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=6 class="Shape" parent=4 order=7]
+name = "ShoeL"
+position = 0 -0.46 0.06
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.12 0.09 0.27
+color = 245 245 245 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=7 class="Shape" parent=4 order=8]
+name = "SoleL"
+position = 0 -0.505 0.06
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.125 0.025 0.28
+color = 60 60 70 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=8 class="Node3D" parent=1 order=9]
+name = "HipR"
+position = -0.1 0.95 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=9 class="Shape" parent=8 order=10]
+name = "ThighR"
+position = 0 -0.23 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.17 0.48 0.17
+color = 50 70 130 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=10 class="Node3D" parent=8 order=11]
+name = "KneeR"
+position = 0 -0.46 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=11 class="Shape" parent=10 order=12]
+name = "ShinR"
+position = 0 -0.22 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.13 0.44 0.13
+color = 50 70 130 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=12 class="Shape" parent=10 order=13]
+name = "ShoeR"
+position = 0 -0.46 0.06
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.12 0.09 0.27
+color = 245 245 245 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=13 class="Shape" parent=10 order=14]
+name = "SoleR"
+position = 0 -0.505 0.06
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.125 0.025 0.28
+color = 60 60 70 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=14 class="Node3D" parent=1 order=15]
+name = "Spine"
+position = 0 0.92 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=15 class="Shape" parent=14 order=16]
+name = "Hips"
+position = 0 0.03 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.36 0.26 0.26
+color = 50 70 130 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=16 class="Shape" parent=14 order=17]
+name = "Torso"
+position = 0 0.33 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.42 0.68 0.28
+color = 240 100 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=17 class="Shape" parent=14 order=18]
+name = "Stripe"
+position = 0 0.4 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.425 0.1 0.285
+color = 255 210 80 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=18 class="Shape" parent=14 order=19]
+name = "Belt"
+position = 0 0.07 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.375 0.06 0.27
+color = 40 30 25 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=19 class="Shape" parent=14 order=20]
+name = "ShoulderPadL"
+position = 0.22 0.5 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.17 0.15 0.17
+color = 240 100 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=20 class="Node3D" parent=14 order=21]
+name = "ShoulderL"
+position = 0.22 0.5 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=21 class="Shape" parent=20 order=22]
+name = "UpperArmL"
+position = 0 -0.15 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.115 0.31 0.115
+color = 240 100 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=22 class="Node3D" parent=20 order=23]
+name = "ElbowL"
+position = 0 -0.3 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=23 class="Shape" parent=22 order=24]
+name = "ForearmL"
+position = 0 -0.14 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.095 0.29 0.095
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=24 class="Shape" parent=22 order=25]
+name = "HandL"
+position = 0 -0.31 0.01
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.1 0.13 0.08
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=25 class="Shape" parent=14 order=26]
+name = "ShoulderPadR"
+position = -0.22 0.5 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.17 0.15 0.17
+color = 240 100 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=26 class="Node3D" parent=14 order=27]
+name = "ShoulderR"
+position = -0.22 0.5 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=27 class="Shape" parent=26 order=28]
+name = "UpperArmR"
+position = 0 -0.15 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.115 0.31 0.115
+color = 240 100 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=28 class="Node3D" parent=26 order=29]
+name = "ElbowR"
+position = 0 -0.3 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=29 class="Shape" parent=28 order=30]
+name = "ForearmR"
+position = 0 -0.14 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.095 0.29 0.095
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=30 class="Shape" parent=28 order=31]
+name = "HandR"
+position = 0 -0.31 0.01
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.1 0.13 0.08
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=31 class="Shape" parent=14 order=32]
+name = "Neck"
+position = 0 0.66 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.1 0.16 0.1
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=32 class="Node3D" parent=14 order=33]
+name = "Head"
+position = 0 0.82 0.01
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=33 class="Shape" parent=32 order=34]
+name = "Face"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.21 0.25 0.23
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=34 class="Shape" parent=32 order=35]
+name = "Jaw"
+position = 0 -0.07 0.03
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.16 0.12 0.16
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=35 class="Shape" parent=32 order=36]
+name = "Hair"
+position = 0 0.035 -0.012
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.226 0.22 0.24
+color = 70 45 30 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=36 class="Shape" parent=32 order=37]
+name = "HairBack"
+position = 0 -0.01 -0.05
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.2 0.2 0.16
+color = 70 45 30 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=37 class="Shape" parent=32 order=38]
+name = "EyeL"
+position = 0.038 0.005 0.1
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.042 0.034 0.024
+color = 255 255 255 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=38 class="Shape" parent=32 order=39]
+name = "PupilL"
+position = 0.038 0.005 0.109
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.02 0.024 0.012
+color = 50 90 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=39 class="Shape" parent=32 order=40]
+name = "BrowL"
+position = 0.038 0.035 0.108
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.04 0.008 0.01
+color = 70 45 30 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=40 class="Shape" parent=32 order=41]
+name = "EyeR"
+position = -0.038 0.005 0.1
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.042 0.034 0.024
+color = 255 255 255 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=41 class="Shape" parent=32 order=42]
+name = "PupilR"
+position = -0.038 0.005 0.109
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.02 0.024 0.012
+color = 50 90 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=42 class="Shape" parent=32 order=43]
+name = "BrowR"
+position = -0.038 0.035 0.108
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.04 0.008 0.01
+color = 70 45 30 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=43 class="Shape" parent=32 order=44]
+name = "Nose"
+position = 0 -0.025 0.118
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 1
+size = 0.032 0.048 0.04
+color = 226 178 142 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=44 class="Shape" parent=32 order=45]
+name = "Mouth"
+position = 0 -0.068 0.098
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.035 0.007 0.01
+color = 160 80 75 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true

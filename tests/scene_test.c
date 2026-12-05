@@ -1,4 +1,5 @@
-// Scene test: the default world has what it should, and save -> load -> save gives the same
+// Scene test: a big world (the sample world plus a grid of prefab instances) has what it
+// should, and save -> load -> save gives the same
 // world (same nodes, prefab instances, geometry, obstacles and lights); a loaded world saves
 // to the same file every time.
 #include "test.h"
@@ -38,14 +39,26 @@ static bool Same(Stats a, Stats b)
 int main(void)
 {
     Test_Open("scene_test");
-    Game_Init();
-    Classes_GenerateDefault();
+    Play_DefaultScene();
+    // A big world: the sample plus a grid of scenery instances, some with overrides
+    static const char *const kinds[] = { "prefabs/pine_tree.prefab", "prefabs/broadleaf_tree.prefab", "prefabs/bush.prefab",
+                                         "prefabs/rock.prefab", "prefabs/house.prefab", "prefabs/street_lamp.prefab" };
+    int grid = Scene_Create(CLS_NODE3D, Scene_Root());
+    snprintf(Scene_Get(grid)->name, OBJ_NAME, "Grid");
+    for (int i = 0; i < 180; i++)
+    {
+        Object *o = Scene_Get(Prefab_Instantiate(kinds[i % 6], grid));
+        if (!o) continue;
+        o->pos = (Vector3){ -50.0f + (i % 15)*7, 0, -50.0f + (i/15)*8 };
+        o->rot.y = (float)(i*37 % 360);
+        if (i % 7 == 0) o->scale = (Vector3){ 1.3f, 1.3f, 1.3f };
+        Scene_UniqueName(o->id);
+    }
     Scene_Sync();
     Stats def = GetStats();
     Print("default", def);
-    CHECK(def.objects > 1000 && def.instances > 100, "the default world is mostly prefab instances");
+    CHECK(def.objects > 1000 && def.instances > 150, "the world is mostly prefab instances");
     CHECK(def.vertices > 0 && def.obstacles > 50 && def.lights >= 20, "geometry, collision and street lamps");
-    CHECK(Scene_FindComp(COMP_CHARACTER) >= 0 && Scene_FindComp(COMP_CAR) >= 0, "player and car");
 
     const char *a = DATA_DIR "/_scene_a.scene", *b = DATA_DIR "/_scene_b.scene";
     CHECK(Scene_Save(a));

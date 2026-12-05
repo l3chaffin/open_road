@@ -1,0 +1,25 @@
+// Functions shared between engine files that are not part of the public API (engine.h).
+#ifndef ENGINE_INTERNAL_H
+#define ENGINE_INTERNAL_H
+#include "engine.h"
+
+// collision.c: the colliders of visible nodes, in world space (Scene_Sync)
+void Collision_Gather(void);
+
+// world.c
+bool World_Update(void);        // Scene_Sync, after transforms: terrain and paths; true if the ground changed
+void World_Clear(void);         // Scene_Clear: frees every cached terrain and path
+
+// script.c: Lua files with a params table, used by components other than ProceduralMesh
+void Script_SyncParams(const char *path, ProcParam *params, int *count);
+int Script_ParamProps(const char *path, const ProcParam *params, int count, size_t base, PropDesc *out, int max);
+int Script_FileVersion(const char *path);           // changes each time the file is run again (it was saved)
+bool Script_HasFunction(const char *path, const char *fn);
+const char *Script_FileError(const char *path);     // the latest error running the file, "" if none
+// Calls height(node, x, z) of the file for every point of an n x n grid starting at (x0, z0)
+bool Script_EvalHeights(int id, const char *path, int n, float x0, float z0, float step, float *out);
+// Calls ground_color(node, x, z, h, slope, path) of the file for every point of the grid
+bool Script_EvalColors(int id, const char *path, int n, float x0, float z0, float step,
+                       const float *h, const float *slope, const float *pathDist, Color *out);
+
+#endif

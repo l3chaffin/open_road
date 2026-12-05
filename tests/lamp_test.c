@@ -4,7 +4,6 @@
 int main(void)
 {
     Test_Open("lamp_test");
-    Game_Init();                                        // registers the classes, writes missing prefabs
     Scene_Clear();
     Scene_Create(CLS_NODE3D, -1);                       // an empty world: just a root
     int lamp = Prefab_Instantiate("prefabs/street_lamp.prefab", Scene_Root());

@@ -2,7 +2,7 @@
 // that test against colliders: raycast, sphere overlap, and pushing a sphere or capsule out.
 // Scene_Sync calls Collision_Gather, which turns every enabled collider of a visible node into a
 // world-space entry; the queries only read those entries.
-#include "engine.h"
+#include "internal.h"
 
 // ----------------------------------------------------------------------------
 // The component

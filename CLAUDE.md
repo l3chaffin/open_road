@@ -1,11 +1,11 @@
 # Project: open-road
-Small C99 game engine (raylib 6.2, Lua 5.5 scripting) with an editor, and a third-person driving game built on it.
-- Build: `make`   Game: `./game`   Editor: `make edit`
+Small general-purpose C99 game engine (raylib 6.2, Lua 5.5 scripting) with an editor and a scene player.
+- Build: `make`   Player: `make run`   Editor: `make edit`
 - Tests: `make test`, or a subset: `make test TESTS="prefab collision"`. `docs` checks the docs' code examples.
 - Layout:
-  - `src/engine/`: engine library, no game code. Public API is `engine.h`.
-  - `src/game/`: the game (car, player, world, classes)
-  - `src/editor/`: the editor; it reaches the game only through `GameModule` (in `src/game/session.c`)
+  - `src/engine/`: engine library, no game code. Public API is `engine.h`. `play.c` is the generic play session; `default_module.c` is the default `GameModule`.
+  - `src/editor/`: the editor; it reaches the game only through `GameModule` (`GameModule_Get`: the engine's default unless a game links its own)
+  - `src/player/`: `player.exe`, runs a scene with the play session
   - `third_party/lua/`: Lua 5.5 source, unmodified. Don't read or edit.
   - `game_files/`: scenes, prefabs, Lua scripts, models (`make models` regenerates models via `tools/`)
   - `docs/`: HTML engine docs. Don't read or edit unless asked; use `/update-docs`.

@@ -10,7 +10,7 @@
 // Build scripts run in a second Lua state that lives as long as the program. Their build(node,
 // mesh) function is called whenever a node's geometry is rebuilt; it can read nodes but not
 // change them. A changed build file is run again and every node that uses it is rebuilt.
-#include "engine.h"
+#include "internal.h"
 #include <stdarg.h>
 #include "lua.h"
 #include "lauxlib.h"
@@ -22,10 +22,11 @@
 #define VEC3_MT "engine.Vec3"
 #define MESH_MT "engine.Mesh"
 
-// A parameter declared in a build file's params table
+// A parameter declared in a file's params table (build scripts and node scripts)
 typedef struct ParamDecl {
     char label[32];
     float min, max, step;
+    bool runtime;               // live state: not saved, not shown in the Inspector
     ProcParam def;              // key, type and default value
 } ParamDecl;
 
@@ -210,19 +211,20 @@ bool Script_NewBuildFile(const char *path) { return NewFileFrom(path, buildTempl
 // ----------------------------------------------------------------------------
 #define HOOK_STEP   1000
 #define HOOK_LIMIT  20000       // x HOOK_STEP instructions per call (about 20 million)
+static int budgetLimit = HOOK_LIMIT;    // world generators get more
 
 static void CountHook(lua_State *S, lua_Debug *ar)
 {
     (void)ar;
-    if (++budget > HOOK_LIMIT) luaL_error(S, "script ran too long (an endless loop?)");
+    if (++budget > budgetLimit) luaL_error(S, "script ran too long (an endless loop?)");
 }
 
-// Calls the function below nargs arguments in state S; on error copies the message
-static bool PCall(lua_State *S, int nargs, char *err, int errSize)
+// Calls the function below nargs arguments in state S, keeping nres results; on error copies the message
+static bool PCallR(lua_State *S, int nargs, int nres, char *err, int errSize)
 {
     budget = 0;
     lua_sethook(S, CountHook, LUA_MASKCOUNT, HOOK_STEP);
-    int r = lua_pcall(S, nargs, 0, 0);
+    int r = lua_pcall(S, nargs, nres, 0);
     lua_sethook(S, NULL, 0, 0);
     if (r == LUA_OK) return true;
     const char *m = lua_tostring(S, -1);
@@ -230,6 +232,7 @@ static bool PCall(lua_State *S, int nargs, char *err, int errSize)
     lua_pop(S, 1);
     return false;
 }
+static bool PCall(lua_State *S, int nargs, char *err, int errSize) { return PCallR(S, nargs, 0, err, errSize); }
 
 // Runs a file in state S into a fresh environment table; returns its registry ref, or LUA_NOREF with err set
 static int RunFileIn(lua_State *S, const char *path, char *err, int errSize)
@@ -588,6 +591,7 @@ static int SceneCreate(lua_State *S)
     if (cls < 0) luaL_error(S, "no class named '%s'", name);
     int parent = lua_isnoneornil(S, 2) ? Scene_Root() : Script_ToNode(S, 2);
     int id = Scene_Create(cls, parent);
+    if (id >= 0 && lua_isstring(S, 3)) snprintf(Scene_Get(id)->name, OBJ_NAME, "%s", lua_tostring(S, 3));
     if (id < 0) luaL_error(S, "the scene is full (%d nodes)", MAX_OBJECTS);
     Scene_UniqueName(id);
     Script_PushNode(S, id);
@@ -600,6 +604,7 @@ static int SceneInstantiate(lua_State *S)
     int parent = lua_isnoneornil(S, 2) ? Scene_Root() : Script_ToNode(S, 2);
     if (!Prefab_Loaded(path)) luaL_error(S, "could not load prefab '%s'", path);
     int id = Prefab_Instantiate(path, parent);
+    if (id >= 0 && lua_isstring(S, 3)) snprintf(Scene_Get(id)->name, OBJ_NAME, "%s", lua_tostring(S, 3));
     if (id < 0) luaL_error(S, "the scene is full (%d nodes)", MAX_OBJECTS);
     Scene_UniqueName(id);
     Script_PushNode(S, id);
@@ -608,6 +613,51 @@ static int SceneInstantiate(lua_State *S)
 
 static int SceneRoot(lua_State *S) { Script_PushNode(S, Scene_Root()); return 1; }
 static int SceneGround(lua_State *S) { lua_pushnumber(S, Scene_GroundHeight((float)luaL_checknumber(S, 1), (float)luaL_checknumber(S, 2))); return 1; }
+static int SceneGroundNormal(lua_State *S) { Script_PushVec3(S, Scene_GroundNormal((float)luaL_checknumber(S, 1), (float)luaL_checknumber(S, 2))); return 1; }
+static int SceneSync(lua_State *S) { (void)S; Scene_Sync(); return 0; }
+
+// scene.nearest_path(pos): the closest visible Path node and the horizontal distance to it, or nil
+static int SceneNearestPath(lua_State *S)
+{
+    float d;
+    int id = Path_Nearest(Script_ToVec3(S, 1), &d);
+    if (id < 0) { lua_pushnil(S); return 1; }
+    Script_PushNode(S, id);
+    lua_pushnumber(S, d);
+    return 2;
+}
+
+// node:path_length(), node:path_point(s) -> position, direction, node:path_closest(pos) -> distance, point, s
+static int NodePathLength(lua_State *S) { Object *o = CheckNode(S, 1); lua_pushnumber(S, Path_Length(o->id)); return 1; }
+static int NodePathPoint(lua_State *S)
+{
+    Object *o = CheckNode(S, 1);
+    float s = (float)luaL_checknumber(S, 2);
+    Vector3 p, t;
+    if (!Path_PointAt(o->id, s, &p, &t)) { lua_pushnil(S); return 1; }
+    Script_PushVec3(S, p);
+    Script_PushVec3(S, t);
+    return 2;
+}
+static int NodePathClosest(lua_State *S)
+{
+    Object *o = CheckNode(S, 1);
+    Vector3 q;
+    float s, d = Path_Closest(o->id, Script_ToVec3(S, 2), &q, &s);
+    if (d < 0) { lua_pushnil(S); return 1; }
+    lua_pushnumber(S, d);
+    Script_PushVec3(S, q);
+    lua_pushnumber(S, s);
+    return 3;
+}
+
+// noise(x, z) and fbm(x, z[, octaves]): Noise_Value and Noise_Fbm (5 octaves by default)
+static int LuaNoise(lua_State *S) { lua_pushnumber(S, Noise_Value((float)luaL_checknumber(S, 1), (float)luaL_checknumber(S, 2))); return 1; }
+static int LuaFbm(lua_State *S)
+{
+    lua_pushnumber(S, Noise_Fbm((float)luaL_checknumber(S, 1), (float)luaL_checknumber(S, 2), (int)luaL_optinteger(S, 3, 5)));
+    return 1;
+}
 
 // ----------------------------------------------------------------------------
 // Lua API: collision (collision.c). Options table: { ignore = node, layers = mask }
@@ -738,6 +788,61 @@ static int LogText(lua_State *S, int level)
 static int LogInfo(lua_State *S) { return LogText(S, LOG_INFO); }
 static int LogWarn(lua_State *S) { return LogText(S, LOG_WARNING); }
 
+// ----------------------------------------------------------------------------
+// Lua API: hud (2D drawing, only inside on_hud; coordinates in pixels from the view's top left)
+// ----------------------------------------------------------------------------
+static bool hudOn = false;
+static Rectangle hudView;
+
+static void HudCheck(lua_State *S) { if (!hudOn) luaL_error(S, "hud functions work only inside on_hud"); }
+static Color HudColor(lua_State *S, int idx) { return lua_isnoneornil(S, idx) ? WHITE : ToColor(S, idx); }
+static float HudX(lua_State *S, int idx) { return hudView.x + (float)luaL_checknumber(S, idx); }
+static float HudY(lua_State *S, int idx) { return hudView.y + (float)luaL_checknumber(S, idx); }
+
+static int HudText(lua_State *S)          // hud.text(text, x, y [, size [, color]])
+{
+    HudCheck(S);
+    const char *t = luaL_checkstring(S, 1);
+    int size = (int)luaL_optinteger(S, 4, 20);
+    DrawText(t, (int)HudX(S, 2), (int)HudY(S, 3), size, HudColor(S, 5));
+    return 0;
+}
+static int HudTextWidth(lua_State *S)     // hud.text_width(text [, size])
+{
+    lua_pushinteger(S, MeasureText(luaL_checkstring(S, 1), (int)luaL_optinteger(S, 2, 20)));
+    return 1;
+}
+static int HudRect(lua_State *S)          // hud.rect(x, y, w, h [, color])
+{
+    HudCheck(S);
+    DrawRectangleRec((Rectangle){ HudX(S, 1), HudY(S, 2), (float)luaL_checknumber(S, 3), (float)luaL_checknumber(S, 4) }, HudColor(S, 5));
+    return 0;
+}
+static int HudRectLines(lua_State *S)     // hud.rect_lines(x, y, w, h [, color])
+{
+    HudCheck(S);
+    DrawRectangleLinesEx((Rectangle){ HudX(S, 1), HudY(S, 2), (float)luaL_checknumber(S, 3), (float)luaL_checknumber(S, 4) }, 1, HudColor(S, 5));
+    return 0;
+}
+static int HudCircle(lua_State *S)        // hud.circle(x, y, radius [, color])
+{
+    HudCheck(S);
+    DrawCircleV((Vector2){ HudX(S, 1), HudY(S, 2) }, (float)luaL_checknumber(S, 3), HudColor(S, 4));
+    return 0;
+}
+static int HudCircleLines(lua_State *S)   // hud.circle_lines(x, y, radius [, color])
+{
+    HudCheck(S);
+    DrawCircleLinesV((Vector2){ HudX(S, 1), HudY(S, 2) }, (float)luaL_checknumber(S, 3), HudColor(S, 4));
+    return 0;
+}
+static int HudLine(lua_State *S)          // hud.line(x1, y1, x2, y2 [, thickness [, color]])
+{
+    HudCheck(S);
+    DrawLineEx((Vector2){ HudX(S, 1), HudY(S, 2) }, (Vector2){ HudX(S, 3), HudY(S, 4) }, (float)luaL_optnumber(S, 5, 1), HudColor(S, 6));
+    return 0;
+}
+
 static int LuaHash(lua_State *S)          // hash(x, y): a number 0..1 that depends only on two integers
 {
     double x = floor(luaL_checknumber(S, 1)), y = floor(luaL_checknumber(S, 2));
@@ -759,12 +864,19 @@ static ObjGeometry *CheckMesh(lua_State *S)
 
 static Vector3 FaceNormal(Vector3 a, Vector3 b, Vector3 c) { return Vector3Normalize(Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a))); }
 
-// mesh:triangle(a, b, c, color [, normal]): the normal defaults to the face's, with a, b, c counter-clockwise seen from outside
+// mesh:triangle(a, b, c, color [, normal | na, nb, nc]): the normal defaults to the face's, with
+// a, b, c counter-clockwise seen from outside; three normals (one per corner) give smooth shading
 static int MeshTriangle(lua_State *S)
 {
     ObjGeometry *g = CheckMesh(S);
     Vector3 a = Script_ToVec3(S, 2), b = Script_ToVec3(S, 3), c = Script_ToVec3(S, 4);
     Color col = ToColor(S, 5);
+    if (!lua_isnoneornil(S, 7))
+    {
+        Vector3 na = Vector3Normalize(Script_ToVec3(S, 6)), nb = Vector3Normalize(Script_ToVec3(S, 7)), nc = Vector3Normalize(Script_ToVec3(S, 8));
+        MB_Tri(&g->mesh, a, b, c, na, nb, nc, col, col, col);
+        return 0;
+    }
     Vector3 n = lua_isnoneornil(S, 6) ? FaceNormal(a, b, c) : Vector3Normalize(Script_ToVec3(S, 6));
     MB_Tri(&g->mesh, a, b, c, n, n, n, col, col, col);
     return 0;
@@ -835,8 +947,10 @@ static void OpenApi(lua_State *S, bool build)
     static const luaL_Reg methods[] = {
         { "has", NodeHas }, { "add", NodeAdd }, { "remove", NodeRemove }, { "children", NodeChildren }, { "find", NodeFind },
         { "destroy", NodeDestroy }, { "exists", NodeExists }, { "world_position", NodeWorldPos },
-        { "set_world_position", NodeSetWorldPos }, { NULL, NULL } };
-    static const luaL_Reg readMethods[] = { { "has", NodeHas }, { "children", NodeChildren }, { "find", NodeFind }, { "exists", NodeExists }, { NULL, NULL } };
+        { "set_world_position", NodeSetWorldPos }, { "path_length", NodePathLength }, { "path_point", NodePathPoint },
+        { "path_closest", NodePathClosest }, { NULL, NULL } };
+    static const luaL_Reg readMethods[] = { { "has", NodeHas }, { "children", NodeChildren }, { "find", NodeFind }, { "exists", NodeExists },
+        { "path_length", NodePathLength }, { "path_point", NodePathPoint }, { "path_closest", NodePathClosest }, { NULL, NULL } };
     if (build) luaL_newlib(S, readMethods); else luaL_newlib(S, methods);
     lua_pushcclosure(S, NodeIndex, 1);
     lua_setfield(S, -2, "__index");
@@ -848,6 +962,8 @@ static void OpenApi(lua_State *S, bool build)
     lua_register(S, "print", LogInfo);
     lua_register(S, "warn", LogWarn);
     lua_register(S, "hash", LuaHash);
+    lua_register(S, "noise", LuaNoise);
+    lua_register(S, "fbm", LuaFbm);
     if (build)
     {
         luaL_newmetatable(S, MESH_MT);
@@ -858,11 +974,15 @@ static void OpenApi(lua_State *S, bool build)
         return;
     }
     // modules
-    static const luaL_Reg sceneFns[] = { { "find", SceneFind }, { "all", SceneAll }, { "create", SceneCreate }, { "instantiate", SceneInstantiate }, { "root", SceneRoot }, { "ground_height", SceneGround }, { NULL, NULL } };
+    static const luaL_Reg sceneFns[] = { { "find", SceneFind }, { "all", SceneAll }, { "create", SceneCreate }, { "instantiate", SceneInstantiate }, { "root", SceneRoot }, { "ground_height", SceneGround },
+        { "ground_normal", SceneGroundNormal }, { "nearest_path", SceneNearestPath }, { "sync", SceneSync }, { NULL, NULL } };
     static const luaL_Reg inputFns[] = { { "down", InputDown }, { "pressed", InputPressed }, { NULL, NULL } };
     static const luaL_Reg timeFns[] = { { "now", TimeNow }, { NULL, NULL } };
     static const luaL_Reg collisionFns[] = { { "raycast", CollisionRaycast }, { "overlap_sphere", CollisionOverlap },
         { "push_sphere", CollisionPushSphere }, { "push_capsule", CollisionPushCapsule }, { NULL, NULL } };
+    static const luaL_Reg hudFns[] = { { "text", HudText }, { "text_width", HudTextWidth }, { "rect", HudRect }, { "rect_lines", HudRectLines },
+        { "circle", HudCircle }, { "circle_lines", HudCircleLines }, { "line", HudLine }, { NULL, NULL } };
+    SetFuncs(S, "hud", hudFns);
     SetFuncs(S, "collision", collisionFns);
     SetFuncs(S, "scene", sceneFns);
     SetFuncs(S, "input", inputFns);
@@ -965,6 +1085,23 @@ void Script_Update(float dt, bool input)
     lua_settop(L, 0);
 }
 
+void Script_DrawHud(Rectangle view)
+{
+    if (!L) return;
+    hudOn = true;
+    hudView = view;
+    int cap = Scene_Capacity();
+    for (int id = 0; id < cap; id++)
+        if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id))
+        {
+            lua_pushnumber(L, view.width);
+            lua_pushnumber(L, view.height);
+            CallHook(id, "on_hud", 2);
+        }
+    hudOn = false;
+    lua_settop(L, 0);
+}
+
 void Script_End(void)
 {
     if (!L) return;
@@ -998,13 +1135,16 @@ static void ScriptDescribe(const Object *o, const void *data, char *buf, int siz
     else if (L && in->used && in->failed) snprintf(buf, size, "Stopped by an error:\n%s", sf->runError);
     else if (L && in->used) snprintf(buf, size, "Running.");
     else if (sf->runError[0]) snprintf(buf, size, "Last run stopped with an error:\n%s", sf->runError);
+    else if (sf->buildError[0]) snprintf(buf, size, "Its params could not be read (the top level of the file runs in the editor, without scene, input or game):\n%s", sf->buildError);
     else snprintf(buf, size, "Runs while the game plays.");
 }
 
+static int ScriptDataProps(void *data, PropDesc *out, int max);
+
 const ComponentInfo Engine_ScriptComponent = {
-    .name = "Script", .desc = "Runs a Lua script on this node while the game plays.",
+    .name = "Script", .desc = "Runs a Lua script on this node while the game plays. The script's params table adds properties.",
     .size = sizeof(ScriptData), .props = propsScript, .propCount = 1, .addable = true,
-    .describe = ScriptDescribe,
+    .describe = ScriptDescribe, .dataProps = ScriptDataProps,
 };
 
 // ----------------------------------------------------------------------------
@@ -1056,6 +1196,7 @@ static int ParseParams(lua_State *S)
         lua_getfield(S, 2, "min"); d->min = lua_isnumber(S, -1) ? (float)lua_tonumber(S, -1) : -1e6f;
         lua_getfield(S, 2, "max"); d->max = lua_isnumber(S, -1) ? (float)lua_tonumber(S, -1) : 1e6f;
         lua_getfield(S, 2, "step"); d->step = lua_isnumber(S, -1) ? (float)lua_tonumber(S, -1) : (isInt ? 1 : 0.05f);
+        lua_getfield(S, 2, "runtime"); d->runtime = lua_toboolean(S, -1);
         lua_getfield(S, 2, "label");
         if (lua_type(S, -1) == LUA_TSTRING) snprintf(d->label, sizeof(d->label), "%s", lua_tostring(S, -1));
         else                                // "flower_color" -> "Flower color"
@@ -1087,7 +1228,9 @@ static bool ReadDecls(int f, char *err, int errSize)
 
 // The file's index, after running it in the build state if it is new or changed on disk
 // (checked at most once a second). -1 for an empty path or too many files.
-static int BuildFile(const char *path)
+// quiet (node scripts, run only to read their params): a file that never mentions params is not
+// run, and errors are kept for the Inspector instead of being reported.
+static int BuildFile(const char *path, bool quiet)
 {
     if (!path[0]) return -1;
     int f = FileIndex(path);
@@ -1102,6 +1245,15 @@ static int BuildFile(const char *path)
     sf->buildTime = t;
     sf->buildVersion++;
     sf->buildError[0] = 0;
+    if (quiet && t)
+    {
+        char full[OBJ_NAME + 64];
+        FullPath(path, full, sizeof(full));
+        char *text = LoadFileText(full);
+        bool mentions = text && strstr(text, "params") != NULL;
+        UnloadFileText(text);
+        if (!mentions) { sf->declCount = 0; sf->declsKnown = true; sf->hasBuild = false; return f; }
+    }
     if (!B)
     {
         B = luaL_newstate();
@@ -1110,10 +1262,19 @@ static int BuildFile(const char *path)
     }
     char err[256];
     int env = RunFileIn(B, path, err, sizeof(err));
-    if (env == LUA_NOREF) { BuildError(f, err); return f; }     // keeps the last good version
+    if (env == LUA_NOREF)                                       // keeps the last good version
+    {
+        if (quiet) snprintf(sf->buildError, sizeof(sf->buildError), "%s", err);
+        else BuildError(f, err);
+        return f;
+    }
     if (sf->buildEnv != LUA_NOREF) luaL_unref(B, LUA_REGISTRYINDEX, sf->buildEnv);
     sf->buildEnv = env;
-    if (!ReadDecls(f, err, sizeof(err))) BuildError(f, err);
+    if (!ReadDecls(f, err, sizeof(err)))
+    {
+        if (quiet) snprintf(sf->buildError, sizeof(sf->buildError), "%s", err);
+        else BuildError(f, err);
+    }
     lua_rawgeti(B, LUA_REGISTRYINDEX, env);
     lua_getfield(B, -1, "build");
     sf->hasBuild = lua_isfunction(B, -1);
@@ -1121,60 +1282,74 @@ static int BuildFile(const char *path)
     return f;
 }
 
-// Brings the data's parameters in line with what its file declares: same names in the same order,
+// Brings a parameter list in line with what its file declares: same names in the same order,
 // keeping the values of names it already had (numbers convert between int and float)
-static void SyncParams(ProcMeshData *d)
+static void SyncParams(const char *path, ProcParam *params, int *count, bool quiet)
 {
-    if (!d->path[0]) { d->paramCount = 0; return; }
-    int f = BuildFile(d->path);
+    if (!path[0]) { *count = 0; return; }
+    int f = BuildFile(path, quiet);
     if (f < 0 || !files[f].declsKnown) return;          // unknown (missing or broken file): keep what we have
     const ScriptFile *sf = &files[f];
-    bool same = d->paramCount == sf->declCount;
+    bool same = *count == sf->declCount;
     for (int i = 0; i < sf->declCount && same; i++)
-        same = d->params[i].type == sf->decl[i].def.type && strcmp(d->params[i].key, sf->decl[i].def.key) == 0;
+        same = params[i].type == sf->decl[i].def.type && strcmp(params[i].key, sf->decl[i].def.key) == 0;
     if (same) return;
     ProcParam np[PROC_MAX_PARAMS];
     memset(np, 0, sizeof(np));
     for (int i = 0; i < sf->declCount; i++)
     {
         np[i] = sf->decl[i].def;
-        for (int j = 0; j < d->paramCount; j++)
+        for (int j = 0; j < *count; j++)
         {
-            const ProcParam *old = &d->params[j];
+            const ProcParam *old = &params[j];
             if (strcmp(old->key, np[i].key) != 0) continue;
             if (old->type == np[i].type) np[i].value = old->value;
             else if (old->type == PT_INT && np[i].type == PT_FLOAT) np[i].value.f = (float)old->value.i;
             else if (old->type == PT_FLOAT && np[i].type == PT_INT) np[i].value.i = (int)roundf(old->value.f);
         }
     }
-    memcpy(d->params, np, sizeof(np));
-    d->paramCount = sf->declCount;
+    memcpy(params, np, sizeof(np));
+    *count = sf->declCount;
+}
+
+// Property descriptors for a parameter list stored at offset base of the component data
+static int ParamProps(const char *path, const ProcParam *params, int count, size_t base, PropDesc *out, int max)
+{
+    int f = path[0] ? FileIndex(path) : -1;
+    const ScriptFile *sf = f >= 0 ? &files[f] : NULL;
+    int n = 0;
+    for (int i = 0; i < count && n < max; i++)
+    {
+        const ProcParam *p = &params[i];
+        const ParamDecl *dc = (sf && sf->declsKnown && i < sf->declCount && strcmp(sf->decl[i].def.key, p->key) == 0) ? &sf->decl[i] : NULL;
+        bool isInt = p->type == PT_INT;
+        out[n++] = (PropDesc){ p->key, dc ? dc->label : p->key, (PropType)p->type,
+                               (int)(base + i*sizeof(ProcParam) + offsetof(ProcParam, value)),
+                               dc ? dc->min : -1e6f, dc ? dc->max : 1e6f, dc ? dc->step : (isInt ? 1 : 0.05f), NULL, 0,
+                               PROP_PARAM | (dc && dc->runtime ? PROP_RUNTIME : 0) };
+    }
+    return n;
 }
 
 static int ProcDataProps(void *data, PropDesc *out, int max)
 {
     ProcMeshData *d = (ProcMeshData *)data;
-    SyncParams(d);
-    int f = d->path[0] ? FileIndex(d->path) : -1;
-    const ScriptFile *sf = f >= 0 ? &files[f] : NULL;
-    int n = 0;
-    for (int i = 0; i < d->paramCount && n < max; i++)
-    {
-        const ProcParam *p = &d->params[i];
-        const ParamDecl *dc = (sf && sf->declsKnown && i < sf->declCount && strcmp(sf->decl[i].def.key, p->key) == 0) ? &sf->decl[i] : NULL;
-        bool isInt = p->type == PT_INT;
-        out[n++] = (PropDesc){ p->key, dc ? dc->label : p->key, (PropType)p->type,
-                               (int)(offsetof(ProcMeshData, params) + i*sizeof(ProcParam) + offsetof(ProcParam, value)),
-                               dc ? dc->min : -1e6f, dc ? dc->max : 1e6f, dc ? dc->step : (isInt ? 1 : 0.05f), NULL, 0, PROP_PARAM };
-    }
-    return n;
+    SyncParams(d->path, d->params, &d->paramCount, false);
+    return ParamProps(d->path, d->params, d->paramCount, offsetof(ProcMeshData, params), out, max);
+}
+
+static int ScriptDataProps(void *data, PropDesc *out, int max)
+{
+    ScriptData *d = (ScriptData *)data;
+    SyncParams(d->path, d->params, &d->paramCount, true);
+    return ParamProps(d->path, d->params, d->paramCount, offsetof(ScriptData, params), out, max);
 }
 
 static void ProcBuild(const Object *o, const void *data, ObjGeometry *g)
 {
     ProcMeshData *d = (ProcMeshData *)data;       // the scene owns it: SyncParams may update it
-    SyncParams(d);
-    int f = BuildFile(d->path);
+    SyncParams(d->path, d->params, &d->paramCount, false);
+    int f = BuildFile(d->path, false);
     if (f < 0 || !B) return;
     ScriptFile *sf = &files[f];
     if (sf->buildEnv == LUA_NOREF || !sf->hasBuild) return;
@@ -1202,7 +1377,7 @@ static void ProcBuild(const Object *o, const void *data, ObjGeometry *g)
 
 static int ProcVersion(const void *data)
 {
-    int f = BuildFile(((const ProcMeshData *)data)->path);
+    int f = BuildFile(((const ProcMeshData *)data)->path, false);
     return f < 0 ? 0 : files[f].buildVersion*131 + f;
 }
 
@@ -1214,7 +1389,7 @@ static void ProcDescribe(const Object *o, const void *data, char *buf, int size)
     (void)o;
     const ProcMeshData *d = (const ProcMeshData *)data;
     if (!d->path[0]) { snprintf(buf, size, "No build script chosen.\nClick ... to create or pick one."); return; }
-    int f = BuildFile(d->path);
+    int f = BuildFile(d->path, false);
     if (f < 0) { snprintf(buf, size, "Too many script files (%d).", MAX_SCRIPT_FILES); return; }
     const ScriptFile *sf = &files[f];
     if (sf->buildTime == 0) snprintf(buf, size, "File not found:\n%s/%s", DATA_DIR, d->path);
@@ -1234,3 +1409,138 @@ const ComponentInfo Engine_ProcMeshComponent = {
     .defaults = ProcDefaults, .build = ProcBuild, .buildVersion = ProcVersion, .castsShadow = ProcCastsShadow,
     .describe = ProcDescribe, .dataProps = ProcDataProps, .icon = "procedural",
 };
+
+// ----------------------------------------------------------------------------
+// Files with params used by other components (the Terrain's height script, world.c)
+// ----------------------------------------------------------------------------
+void Script_SyncParams(const char *path, ProcParam *params, int *count) { SyncParams(path, params, count, false); }
+int Script_ParamProps(const char *path, const ProcParam *params, int count, size_t base, PropDesc *out, int max)
+{
+    return ParamProps(path, params, count, base, out, max);
+}
+int Script_FileVersion(const char *path) { int f = BuildFile(path, false); return f < 0 ? 0 : files[f].buildVersion*131 + f; }
+const char *Script_FileError(const char *path) { int f = BuildFile(path, false); return f < 0 ? "" : files[f].buildError; }
+
+bool Script_HasFunction(const char *path, const char *fn)
+{
+    int f = BuildFile(path, false);
+    if (f < 0 || !B || files[f].buildEnv == LUA_NOREF) return false;
+    lua_rawgeti(B, LUA_REGISTRYINDEX, files[f].buildEnv);
+    lua_getfield(B, -1, fn);
+    bool has = lua_isfunction(B, -1);
+    lua_pop(B, 2);
+    return has;
+}
+
+// Pushes the file's function fn and the node; returns the file index, or -1 (nothing pushed)
+static int PushGridFunction(int id, const char *path, const char *fn)
+{
+    int f = BuildFile(path, false);
+    if (f < 0 || !B || files[f].buildEnv == LUA_NOREF) return -1;
+    lua_settop(B, 0);
+    lua_rawgeti(B, LUA_REGISTRYINDEX, files[f].buildEnv);
+    lua_getfield(B, -1, fn);
+    lua_remove(B, -2);
+    if (!lua_isfunction(B, -1)) { lua_settop(B, 0); return -1; }
+    Script_PushNode(B, id);
+    return f;
+}
+
+static void GridError(int f, int id, const char *fn, const char *err)
+{
+    ScriptFile *sf = &files[f];
+    if (sf->buildError[0]) return;            // the first error per version of the file
+    const Object *o = Scene_Get(id);
+    char msg[512];
+    bool hasFile = strncmp(err, sf->path, strlen(sf->path)) == 0;
+    snprintf(msg, sizeof(msg), "%.*s%s%.300s (in %s on '%s')", OBJ_NAME, hasFile ? "" : sf->path, hasFile ? "" : ": ", err, fn, o ? o->name : "?");
+    BuildError(f, msg);
+}
+
+bool Script_EvalHeights(int id, const char *path, int n, float x0, float z0, float step, float *out)
+{
+    int f = PushGridFunction(id, path, "height");     // 1: height, 2: node
+    if (f < 0) return false;
+    char err[256];
+    bool ok = true;
+    inBuild = true;
+    for (int iz = 0; iz < n && ok; iz++)
+        for (int ix = 0; ix < n && ok; ix++)
+        {
+            lua_pushvalue(B, 1); lua_pushvalue(B, 2);
+            lua_pushnumber(B, x0 + ix*step); lua_pushnumber(B, z0 + iz*step);
+            if (!PCallR(B, 3, 1, err, sizeof(err))) { ok = false; break; }
+            int isNum = 0;
+            float h = (float)lua_tonumberx(B, -1, &isNum);
+            lua_pop(B, 1);
+            if (!isNum || h != h) { snprintf(err, sizeof(err), "height() must return a number"); ok = false; break; }
+            out[iz*n + ix] = h;
+        }
+    inBuild = false;
+    lua_settop(B, 0);
+    if (!ok) GridError(f, id, "height", err);
+    return ok;
+}
+
+static float ColorField(lua_State *S, const char *name, int pos, float def)
+{
+    if (lua_getfield(S, -1, name) == LUA_TNIL) { lua_pop(S, 1); lua_rawgeti(S, -1, pos); }
+    int isNum = 0;
+    float v = (float)lua_tonumberx(S, -1, &isNum);
+    lua_pop(S, 1);
+    return isNum ? v : def;
+}
+
+bool Script_EvalColors(int id, const char *path, int n, float x0, float z0, float step,
+                       const float *h, const float *slope, const float *pathDist, Color *out)
+{
+    int f = PushGridFunction(id, path, "ground_color");   // 1: ground_color, 2: node
+    if (f < 0) return false;
+    char err[256];
+    bool ok = true;
+    inBuild = true;
+    for (int iz = 0; iz < n && ok; iz++)
+        for (int ix = 0; ix < n && ok; ix++)
+        {
+            int i = iz*n + ix;
+            lua_pushvalue(B, 1); lua_pushvalue(B, 2);
+            lua_pushnumber(B, x0 + ix*step); lua_pushnumber(B, z0 + iz*step);
+            lua_pushnumber(B, h[i]); lua_pushnumber(B, slope[i]); lua_pushnumber(B, pathDist[i]);
+            if (!PCallR(B, 6, 1, err, sizeof(err))) { ok = false; break; }
+            if (!lua_istable(B, -1)) { lua_pop(B, 1); snprintf(err, sizeof(err), "ground_color() must return a color"); ok = false; break; }
+            float c[4] = { ColorField(B, "r", 1, 0), ColorField(B, "g", 2, 0), ColorField(B, "b", 3, 0), ColorField(B, "a", 4, 255) };
+            lua_pop(B, 1);
+            out[i] = (Color){ (unsigned char)Clamp(c[0], 0, 255), (unsigned char)Clamp(c[1], 0, 255), (unsigned char)Clamp(c[2], 0, 255), (unsigned char)Clamp(c[3], 0, 255) };
+        }
+    inBuild = false;
+    lua_settop(B, 0);
+    if (!ok) GridError(f, id, "ground_color", err);
+    return ok;
+}
+
+// ----------------------------------------------------------------------------
+// World generators
+// ----------------------------------------------------------------------------
+bool Script_RunGenerator(const char *path)
+{
+    lua_State *S = luaL_newstate();
+    if (!S) return false;
+    OpenApi(S, false);
+    int saved = budgetLimit;
+    budgetLimit = HOOK_LIMIT*50;
+    char err[256];
+    int env = RunFileIn(S, path, err, sizeof(err));
+    bool ok = env != LUA_NOREF;
+    if (ok)
+    {
+        lua_rawgeti(S, LUA_REGISTRYINDEX, env);
+        lua_getfield(S, -1, "generate");
+        lua_remove(S, -2);
+        if (!lua_isfunction(S, -1)) { snprintf(err, sizeof(err), "%s has no generate() function", path); ok = false; }
+        else ok = PCall(S, 0, err, sizeof(err));
+    }
+    budgetLimit = saved;
+    lua_close(S);
+    if (!ok) ReportError(-1, err);
+    return ok;
+}

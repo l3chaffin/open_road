@@ -93,6 +93,23 @@ const ComponentInfo Engine_LightComponent = {
     .usePickBox = true, .pickBox = { { -0.25f, -0.25f, -0.25f }, { 0.25f, 0.25f, 0.25f } },
 };
 
+// ----------------------------------------------------------------------------
+// Prop
+// ----------------------------------------------------------------------------
+static const PropDesc propsProp[] = {
+    { "snap_to_ground", "Snap To Ground", PT_BOOL, PROP_OFFSET(PropData, snap), 0, 0, 0, NULL, 0, 0 },
+    { "cast_shadow", "Cast Shadow", PT_BOOL, PROP_OFFSET(PropData, castShadow), 0, 0, 0, NULL, 0, 0 },
+};
+static void PropDefaults(void *d) { *(PropData *)d = (PropData){ .snap = true, .castShadow = true }; }
+static bool PropSnaps(const void *d) { return ((const PropData *)d)->snap; }
+static bool PropCastsShadow(const void *d) { return ((const PropData *)d)->castShadow; }
+
+const ComponentInfo Engine_PropComponent = {
+    .name = "Prop", .desc = "Scenery: snaps to the ground and casts a shadow. Put it on the root of a scenery prefab, with a Collider if it should block movement.",
+    .size = sizeof(PropData), .props = propsProp, .propCount = sizeof(propsProp)/sizeof(propsProp[0]), .addable = true,
+    .defaults = PropDefaults, .snapsToGround = PropSnaps, .castsShadow = PropCastsShadow,
+};
+
 int Scene_AddLights(Env *env, Vector3 center, float night, float maxDist)
 {
     static int ids[MAX_OBJECTS];

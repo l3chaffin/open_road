@@ -1,7 +1,6 @@
-// Prefab tests (engine) and the player/car scripts driven with fake keys (game)
+// Prefab tests: instances and overrides, save/load, editing and reloading the prefab file,
+// revert, apply, unpack, making prefabs (nested too) and the Lua prefab API
 #include "test.h"
-#include "lua.h"
-#include "lauxlib.h"
 
 static int errors = 0;
 static void LogCb(int level, const char *t) { printf("  [%d] %s\n", level, t); if (level >= LOG_ERROR) errors++; }
@@ -9,37 +8,14 @@ static void LogCb(int level, const char *t) { printf("  [%d] %s\n", level, t); i
 static int Find(const char *name) { for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i) && strcmp(Scene_Get(i)->name, name) == 0) return i; return -1; }
 static int Alive(void) { int n = 0; for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i)) n++; return n; }
 
-// Fake keys for the test copies of the scripts (input2.down / input2.pressed)
-static char down[64], pressed[64];
-static int FakeDown(lua_State *L) { lua_pushboolean(L, strstr(down, TextFormat(",%s,", luaL_checkstring(L, 1))) != NULL); return 1; }
-static int FakePressed(lua_State *L) { lua_pushboolean(L, strstr(pressed, TextFormat(",%s,", luaL_checkstring(L, 1))) != NULL); return 1; }
-
-static void CopyScript(const char *from, const char *to)
-{
-    char *t = LoadFileText(TextFormat("%s/%s", DATA_DIR, from));
-    char *r = TextReplaceAlloc(t, "input.", "input2.");
-    SaveFileText(TextFormat("%s/%s", DATA_DIR, to), r);
-    MemFree(r);
-    UnloadFileText(t);
-}
-
-static void Run(GameSession *g, float secs) { for (int f = 0; f < (int)(secs*60); f++) { Game_Update(g, 1.0f/60, true); pressed[0] = 0; } }
-
 int main(void)
 {
     Test_Open("prefab_test");
-    // Start from fresh default prefabs (an earlier failed run may have changed them)
-    FilePathList old = LoadDirectoryFilesEx(DATA_DIR "/prefabs", ".prefab", false);
-    for (unsigned int i = 0; i < old.count; i++) remove(old.paths[i]);
-    UnloadDirectoryFiles(old);
-    Game_Init();
+    Play_Init();
     Script_SetLogFunc(LogCb);
-    Script_AddFunction("input2", "down", FakeDown);
-    Script_AddFunction("input2", "pressed", FakePressed);
-    Classes_GenerateDefault();
-    Scene_Sync();
+    Play_DefaultScene();
 
-    // ---- default world ----
+    // ---- sample world ----
     int wm = Find("Windmill"), sails = Find("Sails"), c1 = Find("Crate1"), c3 = Find("Crate3");
     CHECK(wm >= 0 && sails >= 0 && c1 >= 0 && c3 >= 0, "nodes");
     CHECK(strcmp(Scene_Get(wm)->prefab, "prefabs/windmill.prefab") == 0, "windmill prefab");
@@ -56,8 +32,6 @@ int main(void)
     CHECK(strstr(text, "prefab=\"prefabs/windmill.prefab\"") != NULL, "instance header");
     CHECK(strstr(text, "name = \"Sails\"") == NULL, "parts not saved");
     CHECK(strstr(text, "script = \"scripts/hop.lua\"") != NULL, "override saved");
-    CHECK(strstr(text, "walk_speed") == NULL, "player props come from the prefab");
-    CHECK(strstr(text, "wheel_spin") == NULL, "runtime props not saved");
     printf("scene file: %d bytes\n", (int)strlen(text));
     UnloadFileText(text);
     CHECK(Scene_Load(path), "load");
@@ -65,7 +39,6 @@ int main(void)
     c1 = Find("Crate1"); c3 = Find("Crate3"); sails = Find("Sails"); wm = Find("Windmill");
     CHECK(sails >= 0 && Prefab_InstanceRoot(sails) == wm, "sails after load");
     CHECK(!COLLIDER_DATA(Scene_Get(c3))->enabled && Obj_Comp(Scene_Get(c3), COMP_SCRIPT), "crate3 overrides after load");
-    CHECK(fabsf(Scene_GroundHeight(0, 0) - World_Height(0, 0)) < 1e-4f, "ground");
 
     // ---- edit the prefab file: instances update, overrides stay ----
     char *orig = LoadFileText(DATA_DIR "/prefabs/crate.prefab");
@@ -124,76 +97,8 @@ int main(void)
     remove(DATA_DIR "/prefabs/_test_pair.prefab"); remove(DATA_DIR "/prefabs/_test_outer.prefab"); remove(path);
     Prefab_ReloadAll();
 
-    // ---- game: the scripted player and car ----
-    Classes_GenerateDefault();
-    Scene_Sync();
-    CopyScript("scripts/player.lua", "scripts/_player_t.lua");
-    CopyScript("scripts/car.lua", "scripts/_car_t.lua");
-    int pl = Find("Player"), car = Find("Car");
-    snprintf(SCRIPT_DATA(Scene_Get(pl))->path, OBJ_NAME, "scripts/_player_t.lua");
-    snprintf(SCRIPT_DATA(Scene_Get(car))->path, OBJ_NAME, "scripts/_car_t.lua");
-    Scene_Sync();
-    static GameSession g;
-    Game_Begin(&g);
-    g.timePaused = true;
-    Run(&g, 0.5f);
-    CHECK(g.follow == pl, "follows the player");
-    Vector3 p0 = Scene_WorldPos(pl);
-    snprintf(down, sizeof(down), ",w,");
-    Run(&g, 2);
-    Vector3 p1 = Scene_WorldPos(pl);
-    float walked = Vector2Distance((Vector2){ p0.x, p0.z }, (Vector2){ p1.x, p1.z });
-    printf("walked %.2f m, anim speed %.2f\n", walked, CHARACTER_DATA(Scene_Get(pl))->animSpeed);
-    CHECK(walked > 5, "walk");
-    CHECK(fabsf(p1.y - World_Height(p1.x, p1.z)) < 0.05f, "on the ground");
-    down[0] = 0;
-    snprintf(pressed, sizeof(pressed), ",space,");
-    Run(&g, 0.25f);
-    CHECK(Scene_WorldPos(pl).y > World_Height(Scene_WorldPos(pl).x, Scene_WorldPos(pl).z) + 0.3f && CHARACTER_DATA(Scene_Get(pl))->airborne, "jump");
-    Run(&g, 1.5f);
-    CHECK(!CHARACTER_DATA(Scene_Get(pl))->airborne, "landed");
-    // walk back to the car: turn the camera toward it and hold W
-    for (int t = 0; t < 600 && Vector3Distance(Scene_WorldPos(pl), Scene_WorldPos(car)) > 3.0f; t++)
-    {
-        Vector3 d = Vector3Subtract(Scene_WorldPos(car), Scene_WorldPos(pl));
-        g.camYaw = atan2f(d.x, d.z);
-        snprintf(down, sizeof(down), ",w,");
-        Run(&g, 1.0f/60);
-    }
-    down[0] = 0;
-    printf("distance to car %.2f\n", Vector3Distance(Scene_WorldPos(pl), Scene_WorldPos(car)));
-    snprintf(pressed, sizeof(pressed), ",e,");
-    Run(&g, 0.1f);
-    CHECK(g.follow == car && !Scene_Get(pl)->visible && CAR_DATA(Scene_Get(car))->driven, "entered the car");
-    Vector3 c0 = Scene_WorldPos(car);
-    snprintf(down, sizeof(down), ",w,");
-    Run(&g, 3);
-    float speed = CAR_DATA(Scene_Get(car))->speed;
-    Vector3 c1p = Scene_WorldPos(car);
-    printf("car speed %.1f m/s after 3 s, moved %.1f m, wheel spin %.1f\n", speed, Vector3Distance(c0, c1p), CAR_DATA(Scene_Get(car))->wheelSpin);
-    CHECK(speed > 12 && Vector3Distance(c0, c1p) > 15, "drive");
-    snprintf(down, sizeof(down), ",w,a,");
-    float yaw0 = Scene_Get(car)->rot.y;
-    Run(&g, 1);
-    printf("steer %.2f, yaw %.1f -> %.1f, body roll %.3f\n", CAR_DATA(Scene_Get(car))->steer, yaw0, Scene_Get(car)->rot.y, CAR_DATA(Scene_Get(car))->bodyRoll);
-    CHECK(Scene_Get(car)->rot.y > yaw0 + 5, "steer left");
-    snprintf(down, sizeof(down), ",s,");
-    for (int t = 0; t < 600 && CAR_DATA(Scene_Get(car))->speed > 1; t++) Run(&g, 1.0f/60);
-    down[0] = 0;
-    Run(&g, 1);
-    down[0] = 0;
-    printf("speed after braking %.2f\n", CAR_DATA(Scene_Get(car))->speed);
-    snprintf(pressed, sizeof(pressed), ",e,");
-    Run(&g, 0.1f);
-    CHECK(g.follow == pl && Scene_Get(pl)->visible && !CAR_DATA(Scene_Get(car))->driven, "got out");
-    CHECK(Vector3Distance(Scene_WorldPos(pl), Scene_WorldPos(car)) < 3, "beside the car");
-    snprintf(pressed, sizeof(pressed), ",e,");
-    Run(&g, 0.1f);
-    snprintf(pressed, sizeof(pressed), ",c,");
-    Color before = CAR_DATA(Scene_Get(car))->paint;
-    Run(&g, 0.1f);
-    CHECK(!ColorIsEqual(before, CAR_DATA(Scene_Get(car))->paint), "paint");
-    // Lua prefab API
+    // ---- Lua prefab API ----
+    Play_DefaultScene();
     SaveFileText(DATA_DIR "/scripts/_inst_t.lua",
         "function on_start(self)\n"
         "  local c = scene.instantiate('prefabs/crate.prefab')\n"
@@ -207,10 +112,12 @@ int main(void)
     int tn = Scene_Create(CLS_NODE3D, Scene_Root());
     snprintf(((ScriptData *)Obj_AddComp(Scene_Get(tn), COMP_SCRIPT))->path, OBJ_NAME, "scripts/_inst_t.lua");
     int before2 = Alive();
-    Run(&g, 0.1f);
+    static PlaySession s;
+    Play_Begin(&s);
+    for (int f = 0; f < 6; f++) Play_Update(&s, 1.0f/60, false);
     CHECK(Alive() == before2 + 1, "scene.instantiate");
-    Game_End(&g);
-    remove(DATA_DIR "/scripts/_player_t.lua"); remove(DATA_DIR "/scripts/_car_t.lua"); remove(DATA_DIR "/scripts/_inst_t.lua");
+    Play_End(&s);
+    remove(DATA_DIR "/scripts/_inst_t.lua");
 
     CHECK(errors == 0, "%d script errors", errors);
     return Test_Close("prefab_test");

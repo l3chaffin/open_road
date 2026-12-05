@@ -2,12 +2,12 @@
 //
 // Each test is a small program that opens a hidden window, checks things with CHECK and
 // returns non-zero if any check failed. `make test` runs every test inside build/tests/run,
-// which holds a fresh copy of game_files/models and game_files/scripts, so a test may write,
+// which holds a fresh copy of game_files/models, scripts and prefabs, so a test may write,
 // change or delete files under DATA_DIR without touching the real project files.
 #ifndef TEST_H
 #define TEST_H
 
-#include "game.h"
+#include "engine.h"
 #include <stdarg.h>
 #include <stdio.h>
 

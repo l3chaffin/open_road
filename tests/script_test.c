@@ -18,8 +18,8 @@ static int Attach(const char *name, const char *script)
 int main(void)
 {
     Test_Open("script_test");
-    Game_Init();
-    Classes_GenerateDefault();
+    Play_Init();
+    Play_DefaultScene();
     Scene_Sync();
     Script_SetLogFunc(LogCb);
     MakeDirectory(DATA_DIR "/scripts");
@@ -48,7 +48,7 @@ int main(void)
         "  assert(n:has('Light') and not n:has('Shape'), 'has')\n"
         "  assert(self.node:add('Shape'), 'add')\n"
         "  assert(self.node:remove('Shape'), 'remove')\n"
-        "  assert(#scene.all('Light') >= 20, 'all by class ' .. #scene.all('Light'))\n"
+        "  assert(#scene.all('Light') >= 4, 'all by class ' .. #scene.all('Light'))\n"
         "  assert(scene.ground_height(0, 0) ~= nil)\n"
         "  self.count = 0\n"
         "  log('api ok', 1, true, n)\n"

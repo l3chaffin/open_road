@@ -1,4 +1,4 @@
-// Engine public API: math helpers, mesh building, renderer, scene objects and the game-module interface.
+// Engine public API: math helpers, mesh building, renderer, scene objects, play sessions and the game-module interface.
 // Nothing in src/engine may include game or editor headers.
 #ifndef ENGINE_H
 #define ENGINE_H
@@ -179,8 +179,8 @@ void DrawPart(Mesh m, Matrix xf, Color c);
 #define MAX_COMPONENTS       8      // per object
 #define OBJ_NAME             48
 
-enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -459,6 +459,10 @@ typedef struct LightData {
 } LightData;
 #define LIGHT_DATA(o) OBJ_COMP(o, COMP_LIGHT, LightData)
 
+// Prop: scenery settings for a node (put it on the root of a scenery prefab)
+typedef struct PropData { bool snap, castShadow; } PropData;    // ground snap, shadow
+#define PROP_DATA(o) OBJ_COMP(o, COMP_PROP, PropData)
+
 // Adds the visible Light nodes nearest to center to env, until env has MAX_LIGHTS lights or none
 // are left within maxDist. night (0..1) scales lights marked night_only. Returns how many were added.
 int Scene_AddLights(Env *env, Vector3 center, float night, float maxDist);
@@ -515,15 +519,32 @@ bool Collision_FitToGeometry(int id);
 //
 // A play session (Script_Begin .. Script_End) has its own Lua state. Each node with a Script
 // component gets a self table and the functions its file defines are called on it:
-// on_start(self), on_update(self, dt), on_stop(self), on_reload(self). The Lua API (scene,
-// node, vec3, color, input, time, log) is described in docs/scripting.html.
+// on_start(self), on_update(self, dt), on_stop(self), on_reload(self), and on_hud(self, width,
+// height) while the host draws the HUD (Script_DrawHud). The Lua API (scene, node, vec3, color,
+// input, time, log, hud) is described in docs/scripting.html.
 // The host calls Script_Begin when play starts, Script_Update every frame, then Scene_Sync.
+//
+// Parameters: a file's `params` table (as in build scripts) declares properties of the nodes it
+// is on, read and written in Lua as node.<name>. They are edited in the Inspector and saved,
+// except entries marked runtime = true: those are live state that other scripts can read (a
+// car's speed), reset to the default when the scene loads. The file's top level runs in the
+// editor to read params, without the game's tables (scene, input...): use those in functions.
 // ----------------------------------------------------------------------------
 struct lua_State;                                   // from lua.h
 typedef int (*ScriptFn)(struct lua_State *L);       // a lua_CFunction
 
+#define PROC_MAX_PARAMS 16
+#define PROC_PARAM_KEY  20
+typedef struct ProcParam {      // a parameter declared by a script's or build script's params table
+    char key[PROC_PARAM_KEY];
+    int type;                   // PT_FLOAT, PT_INT, PT_BOOL, PT_VEC3 or PT_COLOR
+    union { float f; int i; bool b; Vector3 v; Color c; } value;
+} ProcParam;
+
 typedef struct ScriptData {
     char path[OBJ_NAME];        // .lua file relative to DATA_DIR, e.g. "scripts/spin.lua"
+    int paramCount;
+    ProcParam params[PROC_MAX_PARAMS];   // in the order the file declares them
 } ScriptData;
 #define SCRIPT_DATA(o) OBJ_COMP(o, COMP_SCRIPT, ScriptData)
 extern const char *const Script_Extensions[1];      // ".lua"
@@ -531,6 +552,7 @@ extern const char *const Script_Extensions[1];      // ".lua"
 void Script_Begin(void);                     // start a session (ends a running one first)
 void Script_Update(float dt, bool input);    // start new scripts, call on_update, reload changed files; input = keys reach scripts
 void Script_End(void);                       // call on_stop, close the Lua state
+void Script_DrawHud(Rectangle view);         // call on_hud: scripts draw 2D with the hud table, in view's coordinates
 bool Script_Running(void);
 int Script_InstanceCount(void);              // scripted nodes in the running session
 // Add a C function to a Lua table (created if needed) in every session, e.g. ("game", "player_position", fn).
@@ -540,18 +562,15 @@ void Script_SetLogFunc(void (*fn)(int level, const char *text));   // LOG_INFO, 
 const char *Script_LastError(float *secondsAgo);    // the latest script error, "" if none this session
 bool Script_NewFile(const char *path);       // write a starter script; false if the file exists or cannot be written
 bool Script_NewBuildFile(const char *path);  // write a starter build script (for ProceduralMesh)
+// Runs a world generator: a Lua file with a generate() function that builds the scene with the
+// scene API (scene.create, scene.instantiate, scene.sync...), with a larger instruction budget than
+// node scripts. Errors are reported like script errors. Returns false on an error.
+bool Script_RunGenerator(const char *path);
 
 // The ProceduralMesh component (COMP_PROC_MESH) and class (CLS_PROC_MESH): geometry made by the
 // build(node, mesh) function of a Lua file, in the editor and in the game. The file's `params`
 // table declares parameters; they are stored here, edited in the Inspector, saved like other
 // properties and read in Lua as node.<name>. See docs/procedural.html.
-#define PROC_MAX_PARAMS 8
-#define PROC_PARAM_KEY  20
-typedef struct ProcParam {
-    char key[PROC_PARAM_KEY];
-    int type;                   // PT_FLOAT, PT_INT, PT_BOOL, PT_VEC3 or PT_COLOR
-    union { float f; int i; bool b; Vector3 v; Color c; } value;
-} ProcParam;
 typedef struct ProcMeshData {
     char path[OBJ_NAME];        // .lua file relative to DATA_DIR, e.g. "scripts/rock.lua"
     bool castShadow;
@@ -561,6 +580,85 @@ typedef struct ProcMeshData {
 #define PROC_MESH_DATA(o) OBJ_COMP(o, COMP_PROC_MESH, ProcMeshData)
 extern const char *const ProcMesh_Extensions[1];    // ".lua" (the editor offers a build template for these)
 
+// ----------------------------------------------------------------------------
+// World (world.c): terrain, paths and roads, water, and the environment (time of day, clouds)
+//
+// Terrain: a height field centered on the node (only its position applies). Its heights come from
+// a Lua file with a `height(node, x, z)` function (world coordinates; the result is added to the
+// node's height), and its colors from the file's optional `ground_color(node, x, z, h, slope, path)`
+// function (h: the height from height(), after paths flattened it; slope: 0 flat .. 1 vertical;
+// path: the distance to the nearest flattening path). The file's `params` table adds
+// properties, as in build scripts. When no game ground function is set, Scene_GroundHeight is
+// the terrain's surface, so nodes that snap stand on it.
+//
+// Path: a smooth curve (Catmull-Rom) through the node's children, in the order of the scene tree.
+// It can follow the terrain (smoothed, never below min_height), flatten the terrain around it and
+// draw a road. Scripts ask where it goes with node:path_point(s), node:path_closest(pos) and
+// scene.nearest_path(pos).
+//
+// Water: a flat transparent plane. WorldEnvironment: the start hour and length of a day, fog,
+// light levels and clouds, read by the play session (play.c).
+// The terrain and paths update in Scene_Sync when their values, their points or the file change.
+// ----------------------------------------------------------------------------
+typedef struct TerrainData {
+    char path[OBJ_NAME];        // .lua file with height(node, x, z), e.g. "scripts/terrain.lua"; "" = flat
+    float size;                 // full width in meters (square)
+    int resolution;             // cells per side
+    Color color;                // when the file has no color function: the grass color
+    bool castShadow;
+    int paramCount;
+    ProcParam params[PROC_MAX_PARAMS];
+} TerrainData;
+#define TERRAIN_DATA(o) OBJ_COMP(o, COMP_TERRAIN, TerrainData)
+
+typedef struct PathData {
+    bool closed;                // a loop: the last point joins the first
+    float spacing;              // meters between samples along the curve
+    bool followTerrain;         // heights come from the terrain below (smoothed), not from the points
+    float smoothing;            // meters averaged along the path when following the terrain
+    float minHeight;            // the path never goes lower (world height), e.g. above water
+    bool flatten;               // the terrain meets the path's height around it
+    float falloff;              // meters beyond the road's shoulders over which the terrain blends back
+    bool road;                  // draw a road along it
+    float width;                // road width (asphalt) in meters
+    float shoulder;             // gravel strip on each side, in meters
+    Color asphalt, gravel, edgeLine, centerLine;
+} PathData;
+#define PATH_DATA(o) OBJ_COMP(o, COMP_PATH, PathData)
+
+typedef struct WaterData {
+    float size;                 // full width in meters (square, centered on the node)
+    Color color;                // alpha = opacity
+} WaterData;
+#define WATER_DATA(o) OBJ_COMP(o, COMP_WATER, WaterData)
+
+typedef struct EnvironmentData {
+    float startHour;            // time of day when play starts, 0..24
+    float dayMinutes;           // real minutes per game day
+    bool timeFlows;
+    float fogDensity;
+    float sunIntensity, ambientIntensity;   // 1 = normal
+    int clouds;                 // number of cloud clusters
+    int cloudSeed;
+    float cloudHeight;          // meters above the node
+    float cloudSpread;          // radius in meters
+} EnvironmentData;
+#define ENVIRONMENT_DATA(o) OBJ_COMP(o, COMP_ENVIRONMENT, EnvironmentData)
+
+float Noise_Value(float x, float z);             // smooth value noise, -1..1, features about 1 unit apart
+float Noise_Fbm(float x, float z, int octaves);  // Noise_Value summed over octaves (frequency x2.03, amplitude x0.5), about -1..1
+Vector3 Scene_GroundNormal(float x, float z);    // from Scene_GroundHeight around (x, z)
+bool Terrain_HeightAt(float x, float z, float *h);   // the surface of the terrain under (x, z); false if none
+float Path_Length(int id);                       // meters along a Path node's curve; 0 if not a path (or no points)
+// The point s meters along the path (wrapped on a loop, clamped otherwise) and the horizontal direction there
+bool Path_PointAt(int id, float s, Vector3 *pos, Vector3 *tangent);
+// Horizontal distance from p to the path, the closest point on it and how far along it lies; -1 if not a path
+float Path_Closest(int id, Vector3 p, Vector3 *point, float *s);
+int Path_Nearest(Vector3 p, float *dist);        // the visible Path node closest to p, or -1
+const EnvironmentData *Scene_Environment(void);  // the first visible WorldEnvironment's data, or NULL
+// Clouds of the environment and Water nodes, after the opaque scene (inside Render_MainBegin/End)
+void Scene_DrawTransparent(const Env *env);
+
 // For ScriptFn functions: Lua values the engine uses
 void Script_PushVec3(struct lua_State *L, Vector3 v);
 Vector3 Script_ToVec3(struct lua_State *L, int idx);     // a vec3 or a table with x, y, z; raises a Lua error otherwise
@@ -568,7 +666,48 @@ void Script_PushNode(struct lua_State *L, int id);       // nil if id is not a l
 int Script_ToNode(struct lua_State *L, int idx);         // the node's id; raises a Lua error if it is not a live node
 
 // ----------------------------------------------------------------------------
-// Game module: what a game provides so the editor can host it (implemented by the game)
+// Play (play.c): a ready-made way to run a scene - a daylight sky, an orbit camera, the scene's
+// scripts and a small HUD. Used by the default game module and player.exe; a game may use it,
+// or write its own session with the Render_* and Script_* functions.
+//
+// Lua functions it adds, in the table "game" (Play_Init):
+//   game.follow(node[, distance])  the camera orbits node (nil: free camera, WASD moves it)
+//   game.player_position()         the followed node's position, else the camera's target
+//   game.camera_yaw(), game.set_camera_yaw(r)       radians; 0 looks along +Z
+//   game.camera_pitch(), game.set_camera_pitch(r)   radians above the horizon
+//   game.camera_idle()             seconds since the mouse last turned the camera
+//   game.set_fov(degrees)          vertical field of view the camera eases to (default 60)
+//   game.hour(), game.set_hour(h)  time of day, 0..24
+// Scripts draw on the HUD in on_hud(self, width, height) (Script_DrawHud).
+// ----------------------------------------------------------------------------
+typedef struct PlaySession {
+    int follow;                 // node the camera orbits; -1: free camera
+    float camYaw, camPitch, camDist;
+    float camIdle;              // seconds since the mouse moved the camera
+    float fovTarget;
+    Vector3 camTarget;
+    Camera3D cam;
+    float timeOfDay;            // hours, 0..24
+    float dayMinutes;           // real minutes per game day
+    bool timePaused;
+    bool cursorLocked;
+} PlaySession;
+
+Env Play_SkyEnv(float hour);                         // sun, sky, ambient and fog for the hour
+// Shadow pass + sky + the lit scene (with its Light nodes) into the given screen rectangle
+void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCenter);
+void Play_Init(void);                                // adds the "game" Lua functions (once)
+void Play_DefaultScene(void);                        // replaces the scene with a small sample world
+// Replaces the scene with what a generator script builds (Script_RunGenerator), e.g. "scripts/world.lua";
+// if the file is missing or fails, with Play_DefaultScene. True if the script built it.
+bool Play_GenerateScene(const char *script);
+void Play_Begin(PlaySession *s);                     // also starts the node scripts
+void Play_Update(PlaySession *s, float dt, bool input);   // camera, time of day, scripts, Scene_Sync
+void Play_Render(PlaySession *s, Rectangle view);    // the scene and the HUD
+void Play_End(PlaySession *s);                       // stops the node scripts
+
+// ----------------------------------------------------------------------------
+// Game module: what a game provides so the editor can host it
 // ----------------------------------------------------------------------------
 typedef struct GameModule {
     const char *name;                   // shown in window titles
@@ -589,6 +728,9 @@ typedef struct GameModule {
     void (*playEnd)(void);              // play stopped (may be NULL); the editor then restores the scene
 } GameModule;
 
+// The module the editor hosts. A game defines it to plug itself in. If no object file of the
+// program defines it, the linker takes the engine's default from libengine.a (default_module.c):
+// it edits game_files/main.scene and plays it with the Play_* functions and player.exe.
 const GameModule *GameModule_Get(void);
 
 #endif

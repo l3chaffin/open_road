@@ -2,7 +2,7 @@
 // cylinders (distance, point, normal), rays that start inside, triggers, disabled and hidden
 // colliders, layers, ignore (a node and its children), scale and rotation, sphere overlap,
 // pushing a sphere and a capsule out, wireframes, Fit to Geometry, save/load, the Lua
-// collision table, and the colliders of the default world.
+// collision table, and the colliders of the sample world (Play_DefaultScene).
 #include "test.h"
 
 static char logText[4096];
@@ -66,7 +66,6 @@ static const char *probe =
 int main(void)
 {
     Test_Open("collision_test");
-    Game_Init();
     Script_SetLogFunc(LogCb);
     Scene_Clear();
     int root = Scene_Create(CLS_NODE3D, -1);
@@ -228,22 +227,18 @@ int main(void)
     CHECK(Near((float)LogNum("capsule_y"), 0) && LogNum("cn_y") > 0.7, "Lua push_capsule");
     CHECK(strstr(logText, "bad_radius false") && strstr(logText, "above 0"), "Lua argument check");
 
-    // ---- the default world ----
-    Scene_Clear();
-    Classes_GenerateDefault();
-    Scene_Sync();
-    CHECK(Collision_ColliderCount() > 100, "the default world has colliders (%d)", Collision_ColliderCount());
-    const char *edges[4] = { "EdgeNorth", "EdgeSouth", "EdgeEast", "EdgeWest" };
-    for (int i = 0; i < 4; i++)
+    // ---- the sample world (Play_DefaultScene) ----
+    Play_DefaultScene();
+    CHECK(Collision_ColliderCount() > 10, "the sample world has colliders (%d)", Collision_ColliderCount());
+    int ground = Find("Ground");
+    CHECK(ground >= 0 && Cast((Vector3){ 30, 5, 30 }, (Vector3){ 0, -1, 0 }, 10, 0, -1, &h) && h.id == ground && Near(h.distance, 5),
+          "the ground slab blocks (%d, %.2f)", h.id, h.distance);
+    int house = Find("House1");
+    if (house >= 0)
     {
-        int e = Find(edges[i]);
-        CHECK(e >= 0 && COLLIDER_DATA(Scene_Get(e)), "%s has a collider", edges[i]);
-        if (e < 0) continue;
-        Vector3 ep = Scene_WorldPos(e);
-        Vector3 out = Vector3Normalize((Vector3){ ep.x, 0, ep.z });           // from the world's middle to the wall
-        Vector3 from = Vector3Subtract(ep, Vector3Scale(out, 8));
-        from.y = Scene_GroundHeight(from.x, from.z) + 1;
-        CHECK(Cast(from, out, 20, 0, -1, &h) && h.id == e && Near(h.distance, 3), "%s blocks (%d, %.2f)", edges[i], h.id, h.distance);
+        Vector3 hp = Scene_WorldPos(house);
+        CHECK(Cast(Vector3Add(hp, (Vector3){ 0, 1, 20 }), (Vector3){ 0, 0, -1 }, 30, 0, -1, &h) && (h.id == house || Scene_IsAncestor(house, h.id)),
+              "the house blocks (%d)", h.id);
     }
     int c1 = Find("Crate1"), c3 = Find("Crate3");
     CHECK(c1 >= 0 && COLLIDER_DATA(Scene_Get(c1)) && COLLIDER_DATA(Scene_Get(c1))->enabled, "Crate1 is solid");
@@ -255,16 +250,17 @@ int main(void)
         Vector3 f = Collision_PushCapsule(Vector3Subtract(h.point, (Vector3){ 0, 0.1f, 0 }), 0.35f, 1.8f, 0, -1, &hit, &nrm);
         CHECK(hit && nrm.y > 0.7f && Near(f.y, h.point.y), "the player can stand on the crates (%.2f)", f.y - h.point.y);
     }
-    int car = Find("Car");
-    if (car >= 0)
+    if (c1 >= 0)
     {
-        Vector3 cp = Scene_WorldPos(car);
-        n = Collision_OverlapSphere(Vector3Add(cp, (Vector3){ 0, 0.8f, 0 }), 0.5f, 0, -1, found, 16);
+        Vector3 cp = Scene_WorldPos(c1);
+        n = Collision_OverlapSphere(Vector3Add(cp, (Vector3){ 0, 0.5f, 0 }), 0.3f, 0, -1, found, 16);
         bool self = false;
-        for (int i = 0; i < n; i++) self |= found[i] == car;
-        CHECK(self, "the car has a collider");
-        n = Collision_OverlapSphere(Vector3Add(cp, (Vector3){ 0, 0.8f, 0 }), 0.5f, 0, car, found, 16);
-        CHECK(n == 0, "and ignore = the car skips it (%d)", n);
+        for (int i = 0; i < n; i++) self |= found[i] == c1;
+        CHECK(self, "overlap finds Crate1");
+        n = Collision_OverlapSphere(Vector3Add(cp, (Vector3){ 0, 0.5f, 0 }), 0.3f, 0, c1, found, 16);
+        self = false;
+        for (int i = 0; i < n; i++) self |= found[i] == c1;
+        CHECK(!self, "and ignore = Crate1 skips it");
     }
 
     remove(DATA_DIR "/scripts/_probe.lua");

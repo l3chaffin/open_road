@@ -8,7 +8,6 @@ static int Lights(float night) { Env e = { 0 }; return Scene_AddLights(&e, (Vect
 int main(void)
 {
     Test_Open("comp_test");
-    Game_Init();
     Scene_Clear();
     int root = Scene_Create(CLS_NODE3D, -1);
     int g = Scene_Create(CLS_NODE3D, root);
@@ -101,7 +100,7 @@ int main(void)
     CHECK(layer && pd->type == PT_INT && layer == &COLLIDER_DATA(Scene_Get(t))->layer);
     CHECK(Obj_FindProp(Scene_Get(t), "position", &pd) == &Scene_Get(t)->pos);
     CHECK(Obj_FindProp(Scene_Get(t), "no_such_key", &pd) == NULL);
-    CHECK(Scene_FindComp(COMP_LIGHT) == L && Scene_FindComp(COMP_CAR) == -1);
+    CHECK(Scene_FindComp(COMP_LIGHT) == L);
     CHECK(strcmp(Scene_NodeIcon(t), "shape") == 0 && strcmp(Scene_NodeIcon(L), "light") == 0);
     Obj_AddComp(Scene_Get(root), COMP_PROC_MESH);       // a group shows the icon of its first component that has one
     CHECK(strcmp(Scene_NodeIcon(root), "procedural") == 0);

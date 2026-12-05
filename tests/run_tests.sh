@@ -1,13 +1,13 @@
 #!/bin/sh
 # Runs the tests that `make test` built, inside build/tests/run: a fresh copy of
-# game_files/models and game_files/scripts, so tests can write files freely.
+# game_files/models, scripts and prefabs, so tests can write files freely.
 # Usage (from the project folder): sh tests/run_tests.sh model comp ... docs
 # Each test's full output goes to build/tests/<name>.log; only failures are printed in full.
 
 cd build/tests || exit 1
 rm -rf run
 mkdir -p run/game_files || exit 1
-cp -r ../../game_files/models ../../game_files/scripts run/game_files/ || exit 1
+cp -r ../../game_files/models ../../game_files/scripts ../../game_files/prefabs run/game_files/ || exit 1
 cd run
 
 failed=""
@@ -29,7 +29,7 @@ for t in "$@"; do
     if [ "$t" = docs ]; then
         run lua_doc_test ../lua_doc_test.exe ../../../docs
         run doc_check ../doc_check.exe ../../../docs ../../../tests/docs/*.c ../../../tests/*.c \
-            ../../../tests/*.h ../../../src/engine/engine.h ../../../src/game/game.h ../../../Makefile
+            ../../../tests/*.h ../../../src/engine/engine.h ../../../Makefile
     else
         run "${t}_test" "../${t}_test.exe"
     fi
