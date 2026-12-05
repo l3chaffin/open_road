@@ -98,6 +98,39 @@ int main(void)
     remove(Data_Path("prefabs/_test_pair.prefab")); remove(Data_Path("prefabs/_test_outer.prefab")); remove(path);
     Prefab_ReloadAll();
 
+    // ---- edit a prefab file as a scene of its own (the editor's prefab tabs) ----
+    Play_DefaultScene();
+    count = Alive();
+    int cap = Scene_Capacity();
+    Object *keep = (Object *)calloc(cap, sizeof(Object));       // the scene put away, as the editor does
+    for (int i = 0; i < cap; i++) Obj_CopyInto(&keep[i], Scene_Slot(i));
+    PrefabOverrides *po = Prefab_CaptureOverrides();            // against the prefab as it is now
+    orig = LoadFileText(Data_Path("prefabs/crate.prefab"));
+    CHECK(Scene_Load(Data_Path("prefabs/crate.prefab")), "prefab loads as a scene");
+    int proot = Scene_Root();
+    CHECK(proot >= 0 && !Scene_Get(proot)->prefab[0] && !Scene_Get(proot)->prefabPart, "prefab root is a plain scene root");
+    CHECK(strcmp(Scene_Path(), "prefabs/crate.prefab") == 0, "scene path %s", Scene_Path());
+    COLLIDER_DATA(Scene_Get(proot))->layer = 5;
+    Scene_Get(proot)->pos = (Vector3){ 3, 0, 0 };               // not saved: the root's transform is each instance's own
+    CHECK(Prefab_Save(proot, "prefabs/crate.prefab"), "save the prefab scene");
+    Prefab_ReloadAll();         // the prefab tab rereads the files (its change poll): the old crate is forgotten
+    int gen0 = Prefab_Generation();
+    Scene_Clear();
+    for (int i = 0; i < cap; i++) { Scene_SetSlot(i, &keep[i]); Obj_Release(&keep[i]); }
+    free(keep);
+    n = Prefab_RebuildFrom(po);
+    CHECK(Prefab_Generation() > gen0, "generation goes up");
+    c1 = Find("Crate1"); c3 = Find("Crate3");
+    CHECK(n > 0 && c1 >= 0 && COLLIDER_DATA(Scene_Get(c1))->layer == 5, "instance took the prefab scene's edit");
+    CHECK(c3 >= 0 && !COLLIDER_DATA(Scene_Get(c3))->enabled, "override kept");
+    CHECK(Alive() == count, "count after prefab edit %d vs %d", Alive(), count);
+    text = LoadFileText(Data_Path("prefabs/crate.prefab"));
+    CHECK(strstr(text, "position = 0 0 0") != NULL, "root position not saved");
+    UnloadFileText(text);
+    SaveFileText(Data_Path("prefabs/crate.prefab"), orig);
+    UnloadFileText(orig);
+    Prefab_ReloadAll();
+
     // ---- Lua prefab API ----
     Play_DefaultScene();
     SaveFileText(Data_Path("scripts/_inst_t.lua"),

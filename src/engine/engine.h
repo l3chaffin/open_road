@@ -481,6 +481,16 @@ void Prefab_Unpack(int root);                    // the instance becomes plain n
 int Prefab_ReloadAll(void);                      // reread every prefab file and update all instances (keeping overrides); returns how many
 int Prefab_PollChanges(void);                    // Prefab_ReloadAll if a prefab file changed on disk (checks once per second); returns how many
 bool Prefab_Loaded(const char *path);            // the file could be read
+int Prefab_Generation(void);                     // goes up each time prefab files are reread (ReloadAll, PollChanges, Apply, RebuildFrom)
+// Instances keep only what differs from their prefab, so a scene put away (the editor's other
+// tabs) captures its overrides while the prefab files it was built from are still loaded; after
+// the files changed, RebuildFrom gives each instance the new prefab plus its own overrides.
+typedef struct PrefabOverrides PrefabOverrides;
+PrefabOverrides *Prefab_CaptureOverrides(void);  // every instance of the current scene; NULL if out of memory
+int Prefab_RebuildFrom(PrefabOverrides *po);     // rereads the prefab files and rebuilds the captured instances (same scene, same ids); frees po; returns how many
+void Prefab_FreeOverrides(PrefabOverrides *po);
+// A prefab file has the scene format: Scene_Load opens one as a scene of its own (the prefab's
+// root is the scene root) and Prefab_Save(Scene_Root(), path) writes it back.
 
 // ----------------------------------------------------------------------------
 // Resources (resource.c): model files loaded once and shared by every node that uses them

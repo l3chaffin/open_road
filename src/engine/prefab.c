@@ -647,17 +647,56 @@ static int CollectInstances(int *out)
 
 // Rereads every prefab file and rebuilds all instances, keeping their overrides.
 // fresh: an instance rebuilt with only its root's class properties (-1: none).
+static int prefabGeneration = 0;
+int Prefab_Generation(void) { return prefabGeneration; }
+
+// Every instance's overrides as text, against the prefab files as loaded now
+struct PrefabOverrides { int n; int *roots; Out *texts; };
+
+static PrefabOverrides *Capture(int fresh)
+{
+    PrefabOverrides *po = (PrefabOverrides *)calloc(1, sizeof(PrefabOverrides));
+    int *roots = (int *)malloc(sizeof(int)*MAX_OBJECTS);
+    if (!po || !roots) { free(po); free(roots); return NULL; }
+    po->n = CollectInstances(roots);
+    po->roots = roots;
+    po->texts = (Out *)calloc(po->n > 0 ? po->n : 1, sizeof(Out));
+    if (!po->texts) { free(roots); free(po); return NULL; }
+    for (int k = 0; k < po->n; k++) WriteInstance(&po->texts[k], roots[k], 0, -1, Scene_Get(roots[k])->order, roots[k] == fresh);
+    return po;
+}
+
+void Prefab_FreeOverrides(PrefabOverrides *po)
+{
+    if (!po) return;
+    for (int k = 0; k < po->n; k++) free(po->texts[k].s);
+    free(po->texts); free(po->roots); free(po);
+}
+
+PrefabOverrides *Prefab_CaptureOverrides(void) { return Capture(-1); }
+
+int Prefab_RebuildFrom(PrefabOverrides *po)
+{
+    if (!po) return 0;
+    prefabGeneration++;
+    ClearTemplates();                   // the files as they are now
+    int n = 0;
+    for (int k = 0; k < po->n; k++)
+    {
+        const Object *r = Scene_Get(po->roots[k]);
+        if (!r || !r->prefab[0] || r->prefabPart || !po->texts[k].s) continue;
+        CommitText(po->roots[k], po->texts[k].s);
+        n++;
+    }
+    Prefab_FreeOverrides(po);
+    return n;
+}
+
 static int Reload(int fresh)
 {
-    static int roots[MAX_OBJECTS];
-    int n = CollectInstances(roots);
-    Out *texts = (Out *)calloc(n > 0 ? n : 1, sizeof(Out));
-    if (!texts) return 0;
-    for (int k = 0; k < n; k++) WriteInstance(&texts[k], roots[k], 0, -1, Scene_Get(roots[k])->order, roots[k] == fresh);   // against the old prefab
-    ClearTemplates();
-    for (int k = 0; k < n; k++) { if (texts[k].s) CommitText(roots[k], texts[k].s); free(texts[k].s); }
-    free(texts);
-    return n;
+    PrefabOverrides *po = Capture(fresh);       // against the old prefab
+    if (!po) return 0;
+    return Prefab_RebuildFrom(po);
 }
 
 int Prefab_ReloadAll(void) { return Reload(-1); }

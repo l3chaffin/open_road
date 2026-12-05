@@ -5,7 +5,10 @@
 //           Shift+MMB = pan, Ctrl+MMB / wheel = zoom, LMB = select / use gizmo, F = focus
 // Tools:    Q select, W move, E rotate, R scale, T local/global, Y snap (hold Ctrl to snap)
 // Edit:     Ctrl+S save, Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+D duplicate, Del delete, F2 rename
-// Prefabs:  right-click a node > Save as Prefab; + > Prefab... or drop a .prefab file to place one
+// Prefabs:  right-click a node > Save as Prefab; + > Prefab... or drop a .prefab file to place one;
+//           Edit (inspector) or right-click > Edit Prefab opens the prefab file as a scene of its own
+// Files:    scenes and prefabs open in tabs above the viewport: Open / New (ribbon or the tab bar's +),
+//           drop a .scene file, Ctrl+Tab next tab, Ctrl+W close, Ctrl+Shift+S save all
 // Play:     F5 play in a new window, F6 play in the viewport, F8 / Esc stop
 #include "engine.h"
 #include "ui.h"
@@ -13,8 +16,8 @@
 #include <ctype.h>
 
 static const GameModule *gm;                       // the hosted game
-static char scenePath[DATA_PATH_MAX], playPath[DATA_PATH_MAX];   // set in main
-#define SCENE_PATH scenePath
+static char playPath[DATA_PATH_MAX];               // set in main
+#define SCENE_PATH (docs[curDoc].path)
 #define PLAY_PATH  playPath
 static const char *GameName(void) { return gm->name ? gm->name : Project_Get()->name; }
 
@@ -27,6 +30,7 @@ static bool docksUserSized = false;
 #define RIBBON_H 84
 #define TOP_H (TITLE_H + RIBBON_H)
 #define TAB_H 28
+#define DOCBAR_H 28        // the document tabs above the viewport
 #define SPLIT 6
 #define GUTTER 6           // space around the dock cards
 static Rectangle vpRect, leftRect, rightRect, bottomRect;
@@ -240,6 +244,37 @@ static void ClearUndo(void)
 }
 
 // ----------------------------------------------------------------------------
+// Documents: the scene and prefab files open in tabs. Only the active one is in the engine's
+// scene; the others keep a copy of their nodes with their own undo history, selection and camera.
+// ----------------------------------------------------------------------------
+enum { DOC_SCENE, DOC_PREFAB };
+typedef struct EdDoc {
+    int kind;
+    char path[DATA_PATH_MAX];       // full path of the file
+    char rel[OBJ_NAME];             // the same, relative to the data folder
+    long modTime;                   // the file's time when last loaded or saved (0: no file yet)
+    // kept while the document is not the active one
+    Object *objs; int objCount;
+    UndoEntry *undo; int undoCount, undoPos;
+    int sel; bool dirty;
+    EdCam ec; float previewHour; bool previewFollow; float treeScroll;
+    int prefabGen;                  // Prefab_Generation when it was put away: prefab files reread since then
+    PrefabOverrides *overrides;     // its instances' overrides against the prefabs as they were then
+    bool expanded[MAX_OBJECTS];
+} EdDoc;
+#define MAX_DOCS 12
+static EdDoc docs[MAX_DOCS];
+static int docCount = 1, curDoc = 0;
+static bool IsPrefabDoc(void) { return docs[curDoc].kind == DOC_PREFAB; }
+static bool DocDirty(int i) { return i == curDoc ? dirty : docs[i].dirty; }
+static bool OpenDoc(const char *rel, int kind);
+static void OpenFileMenu(int menuId, Vector2 pos);
+static void ActivateDoc(int i);
+static void RequestCloseDoc(int i);
+static void SaveAllDocs(void);
+static void NewSceneDoc(void);
+
+// ----------------------------------------------------------------------------
 // Scene tree helpers
 // ----------------------------------------------------------------------------
 static int sortedIds[MAX_OBJECTS], childStart[MAX_OBJECTS], childCount[MAX_OBJECTS];
@@ -350,36 +385,71 @@ static void FocusSelection(void)
 // ----------------------------------------------------------------------------
 // Operations
 // ----------------------------------------------------------------------------
+// Saves the active document: a scene file, or a prefab file (its root and subtree; instances in
+// the open scenes update from it)
 static void SaveScene(void)
 {
     TrackCommit();
-    if (Scene_Save(SCENE_PATH))
+    EdDoc *d = &docs[curDoc];
+    bool prefab = d->kind == DOC_PREFAB;
+    bool ok = prefab ? Prefab_Save(Scene_Root(), d->rel) : Scene_Save(SCENE_PATH);
+    if (ok)
     {
         dirty = false;
-        char rel[OBJ_NAME];
-        if (Data_RelativePath(SCENE_PATH, rel, sizeof(rel))) Scene_SetPath(rel);   // a generated scene now has a file
-        Log(LOG_OK_C, "Saved scene to %s", SCENE_PATH);
+        d->modTime = GetFileModTime(SCENE_PATH);
+        if (!prefab) Scene_SetPath(d->rel);             // a generated scene now has a file
+        Log(LOG_OK_C, prefab ? "Saved prefab %s (its instances update)" : "Saved scene to %s", SCENE_PATH);
     }
     else Log(LOG_ERR_C, "Could not save %s", SCENE_PATH);
 }
 
-static void LoadScene(void)
+// After the scene was replaced: nothing selected, no undo history, the root opened in the tree
+static void ResetSceneView(void)
 {
-    if (FileExists(SCENE_PATH) && Scene_Load(SCENE_PATH))
-        Log(LOG_OK_C, "Loaded %s", SCENE_PATH);
-    else
-    {
-        gm->generateDefaultScene();
-        Log(LOG_WARN_C, "%s not found - generated the default world (Ctrl+S to save it).", SCENE_PATH);
-    }
     sel = -1; TrackReset();
     ClearUndo();
     memset(expanded, 0, sizeof(expanded));
     int root = Scene_Root();
     if (root >= 0) expanded[root] = true;
-    dirty = !FileExists(SCENE_PATH);
     if (gm->defaultPreviewHour) previewHour = gm->defaultPreviewHour();
     previewFollow = true;
+}
+
+// A scene with only a root group (new scene files)
+static void EmptyScene(void)
+{
+    Scene_Clear();
+    int root = Scene_Create(CLS_NODE3D, -1);
+    if (root >= 0) snprintf(Scene_Get(root)->name, OBJ_NAME, "World");
+    Scene_SetPath(docs[curDoc].rel);
+}
+
+// The game's own scene (the default world is generated for it when its file is missing)
+static bool IsMainScene(const EdDoc *d)
+{
+    return d->kind == DOC_SCENE && strcmp(d->rel, gm->sceneFile ? gm->sceneFile : Project_Get()->mainScene) == 0;
+}
+
+// Reads the active document's file again
+static void LoadScene(void)
+{
+    EdDoc *d = &docs[curDoc];
+    bool exists = FileExists(SCENE_PATH);
+    if (exists && Scene_Load(SCENE_PATH))
+        Log(LOG_OK_C, "Loaded %s", SCENE_PATH);
+    else if (IsMainScene(d))
+    {
+        gm->generateDefaultScene();
+        Log(LOG_WARN_C, "%s not found - generated the default world (Ctrl+S to save it).", SCENE_PATH);
+    }
+    else
+    {
+        if (exists || d->kind == DOC_PREFAB) Log(LOG_ERR_C, "%s could not be read - showing an empty scene (saving would replace the file).", SCENE_PATH);
+        EmptyScene();
+    }
+    d->modTime = exists ? GetFileModTime(SCENE_PATH) : 0;
+    ResetSceneView();
+    dirty = !exists;
 }
 
 // The node new objects go under when `parent` is picked: groups and transforms, not
@@ -478,6 +548,7 @@ static void USnapCreated(void)
 static int InstantiateAt(const char *path, int parent, Vector2 at)
 {
     if (!Prefab_Loaded(path)) { Log(LOG_ERR_C, "%s/%s could not be read (see the log for the reason).", Data_Dir(), path); return -1; }
+    if (IsPrefabDoc() && strcmp(path, docs[curDoc].rel) == 0) { Log(LOG_WARN_C, "A prefab cannot contain an instance of itself."); return -1; }
     parent = ParentFor(parent);
     TrackCommit();
     UBegin();
@@ -640,6 +711,14 @@ static void ImportDroppedFiles(void)
     {
         const char *path = files.paths[i];
         const char *ext = GetFileExtension(path);
+        if (ext && SameNoCase(ext, ".scene", -1))
+        {
+            char rel[OBJ_NAME + 64];
+            if (!Data_RelativePath(path, rel, sizeof(rel)) || strlen(rel) >= OBJ_NAME)
+                Log(LOG_WARN_C, "%s: scenes must be inside %s.", GetFileName(path), Data_Dir());
+            else OpenDoc(rel, DOC_SCENE);
+            continue;
+        }
         if (ext && SameNoCase(ext, Prefab_Extensions[0], -1))
         {
             char rel[OBJ_NAME + 64];
@@ -662,7 +741,7 @@ static void ImportDroppedFiles(void)
         }
         bool known = false;
         for (int k = 0; k < 3; k++) if (ext && SameNoCase(ext, Res_ModelExtensions[k], -1)) known = true;
-        if (!known) { Log(LOG_WARN_C, "%s: not a model, sound or prefab file (use .glb, .gltf, .obj, .wav, .ogg, .mp3, .flac or .prefab).", GetFileName(path)); continue; }
+        if (!known) { Log(LOG_WARN_C, "%s: not a model, sound, prefab or scene file (use .glb, .gltf, .obj, .wav, .ogg, .mp3, .flac, .prefab or .scene).", GetFileName(path)); continue; }
         if (playing) { Log(LOG_WARN_C, "Stop playing before importing models."); break; }
         char rel[OBJ_NAME + 64];
         if (!Data_RelativePath(path, rel, sizeof(rel)))
@@ -879,7 +958,7 @@ static void StopPlaying(void)
 // Icons (drawn with shapes)
 // ----------------------------------------------------------------------------
 enum { IC_SAVE, IC_RELOAD, IC_NEW, IC_UNDO, IC_REDO, IC_DUP, IC_DELETE, IC_SELECT, IC_MOVE, IC_ROTATE, IC_SCALE,
-       IC_LOCAL, IC_SNAP, IC_FOCUS, IC_TOP, IC_PLAY, IC_PLAYVP, IC_STOP, IC_ADD, IC_PREFAB };
+       IC_LOCAL, IC_SNAP, IC_FOCUS, IC_TOP, IC_PLAY, IC_PLAYVP, IC_STOP, IC_ADD, IC_PREFAB, IC_FILE_NEW, IC_OPEN };
 
 static void Arrow(Vector2 a, Vector2 b, float w, Color c)
 {
@@ -984,6 +1063,16 @@ static void Icon(int k, Vector2 c, float s, Color col)
             DrawRectangleLinesEx((Rectangle){ c.x - s, c.y - s, s*1.25f, s*1.25f }, 2, pc);
             DrawRectangleRec((Rectangle){ c.x - s*0.25f, c.y - s*0.25f, s*1.25f, s*1.25f }, pc);
         } break;
+        case IC_FILE_NEW:  // a page with a plus
+            DrawRectangleLinesEx((Rectangle){ c.x - s*0.75f, c.y - s, s*1.5f, s*2 }, 2, col);
+            DrawRectangle((int)(c.x - s*0.45f), (int)(c.y - 1), (int)(s*0.9f), 2, col);
+            DrawRectangle((int)(c.x - 1), (int)(c.y - s*0.45f), 2, (int)(s*0.9f), col);
+            break;
+        case IC_OPEN:      // a folder
+            DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.75f, s*0.9f, s*0.5f }, 0.3f, 3, col);
+            DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.45f, s*2, s*1.35f }, 0.15f, 3, col);
+            DrawRectangle((int)(c.x - s*0.8f), (int)(c.y - s*0.15f), (int)(s*1.6f), 2, COL_PANEL);
+            break;
     }
 }
 
@@ -1557,7 +1646,11 @@ static void Shortcuts(void)
         return;
     }
     if (UI_IsTyping() || freelook || gd.mode != GZ_NONE || quitRequested) return;
-    if (ctrl && IsKeyPressed(KEY_S)) SaveScene();
+    if (ctrl && IsKeyPressed(KEY_S)) { if (shift) SaveAllDocs(); else SaveScene(); }
+    if (ctrl && IsKeyPressed(KEY_TAB) && docCount > 1) ActivateDoc((curDoc + (shift ? docCount - 1 : 1)) % docCount);
+    if (ctrl && IsKeyPressed(KEY_W)) RequestCloseDoc(curDoc);
+    if (ctrl && IsKeyPressed(KEY_O)) OpenFileMenu(0x9200, (Vector2){ vpRect.x, vpRect.y });
+    if (ctrl && IsKeyPressed(KEY_N)) NewSceneDoc();
     if (ctrl && IsKeyPressed(KEY_Z)) { if (shift) DoRedo(); else DoUndo(); }
     if (ctrl && IsKeyPressed(KEY_Y)) DoRedo();
     if (ctrl && IsKeyPressed(KEY_D)) DuplicateSelected();
@@ -1590,6 +1683,21 @@ static float rbLevelW[3];          // width each step needed when last drawn (0:
 static float rbScroll = 0;
 static bool rbCompact = false;     // icon-only buttons (step 2)
 static bool rbArrowHit = false;    // mouse is on a scroll arrow
+
+// Tooltips are queued and drawn by DrawTooltip after every panel, so no dock covers them
+static char tipText[256];
+static Vector2 tipPos;
+static void Tooltip(const char *text, Vector2 pos) { snprintf(tipText, sizeof(tipText), "%s", text); tipPos = pos; }
+static void DrawTooltip(void)
+{
+    if (!tipText[0]) return;
+    float tw = UI_TextWidth(tipText, 15) + 16;
+    Rectangle tr = { Clamp(tipPos.x, 4, GetScreenWidth() - tw - 4), fminf(tipPos.y, GetScreenHeight() - 28.0f), tw, 24 };
+    UI_RoundRect((Rectangle){ tr.x + 1, tr.y + 2, tr.width, tr.height }, UI_RADIUS, Fade(BLACK, 0.4f));
+    UI_RoundRect(tr, UI_RADIUS, COL_PANEL2);
+    UI_TextIn(tipText, tr, 15, COL_TEXT, 1);
+    tipText[0] = 0;
+}
 
 static float RibbonButtonWidth(const char *label) { return rbCompact ? 38 : fmaxf(50, UI_TextWidth(label, 13) + 14); }
 static int rbGroupStart;
@@ -1627,14 +1735,7 @@ static bool RibbonButton(int id, int icon, const char *label, const char *tip, b
         static float hoverTime = 0; static int hoverId = 0;
         if (hoverId != id) { hoverId = id; hoverTime = 0; }
         hoverTime += GetFrameTime();
-        if (hoverTime > 0.5f)
-        {
-            float tw = UI_TextWidth(tip, 15) + 16;
-            Rectangle tr = { fminf(r.x, GetScreenWidth() - tw - 4), r.y + r.height + 26, tw, 24 };
-            UI_RoundRect((Rectangle){ tr.x + 1, tr.y + 2, tr.width, tr.height }, UI_RADIUS, Fade(BLACK, 0.4f));
-            UI_RoundRect(tr, UI_RADIUS, COL_PANEL2);
-            UI_TextIn(tip, tr, 15, COL_TEXT, 1);
-        }
+        if (hoverTime > 0.5f) Tooltip(tip, (Vector2){ r.x, r.y + r.height + 26 });
     }
     return clicked;
 }
@@ -1647,8 +1748,9 @@ static int CreatableClasses(int *out, int max, bool withNode)
 {
     static const int basic[] = { CLS_NODE3D, CLS_SHAPE, CLS_LIGHT, CLS_MODEL, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_WATER, CLS_ENVIRONMENT };
     int n = 0;
-    for (int i = 0; i < (int)(sizeof(basic) / sizeof(basic[0])) && n < max; i++) out[n++] = basic[i];
-    for (int c = CLS_ENGINE_COUNT; c < Scene_ClassCount() && n < max; c++) if (Scene_Class(c)->creatable) out[n++] = c;
+    bool prefab = IsPrefabDoc();        // a prefab cannot hold a node the game allows only once
+    for (int i = 0; i < (int)(sizeof(basic) / sizeof(basic[0])) && n < max; i++) if (!prefab || !Scene_Class(basic[i])->singleton) out[n++] = basic[i];
+    for (int c = CLS_ENGINE_COUNT; c < Scene_ClassCount() && n < max; c++) if (Scene_Class(c)->creatable && (!prefab || !Scene_Class(c)->singleton)) out[n++] = c;
     if (withNode && n < max) out[n++] = CLS_NODE;
     return n;
 }
@@ -1707,7 +1809,7 @@ static void DrawRibbon(void)
     DrawPoly(logo, 4, 8, 0, COL_ACCENT);
     DrawPolyLinesEx(logo, 4, 5.5f, 0, 1.2f, COL_ON_ACCENT);
     UI_Text(title, 32, 5, 15, COL_TEXT);
-    UI_Text(TextFormat("%s%s", SCENE_PATH, dirty ? "  (unsaved)" : ""), 32 + titleW + 24, 5, 15, dirty ? COL_ACCENT : COL_DIM);
+    UI_Text(TextFormat("%s%s%s", IsPrefabDoc() ? "Prefab: " : "", SCENE_PATH, dirty ? "  (unsaved)" : ""), 32 + titleW + 24, 5, 15, dirty ? COL_ACCENT : COL_DIM);
     const char *st = playing ? "PLAYING" : TextFormat("%d FPS", GetFPS());
     UI_Text(st, sw - UI_TextWidth(st, 15) - 12, 5, 15, playing ? (Color){ 120, 220, 120, 255 } : COL_DIM);
 
@@ -1732,14 +1834,18 @@ static void DrawRibbon(void)
     rbArrowHit = mp.y >= TITLE_H && mp.y < TOP_H &&
                  ((rbScroll > 0 && mp.x < 22) || (rbLevel == 2 && rbScroll < overflow && mp.x >= sw - 22));
 
-    RibbonGroupBegin("Scene");
-    if (RibbonButton(1, IC_SAVE, "Save", "Save scene (Ctrl+S)", false, true)) SaveScene();
-    if (RibbonButton(2, IC_RELOAD, "Revert", "Reload the scene from disk (discards unsaved changes)", false, !playing))
+    RibbonGroupBegin("File");
+    if (RibbonButton(34, IC_FILE_NEW, "New", "New scene in a new tab (Ctrl+N)", false, !playing)) NewSceneDoc();
+    float ox = rbX;
+    if (RibbonButton(35, IC_OPEN, "Open", "Open a scene or a prefab in a new tab (Ctrl+O)", false, !playing)) OpenFileMenu(0x9200, (Vector2){ fmaxf(ox, 0), TOP_H });
+    if (RibbonButton(1, IC_SAVE, "Save", IsPrefabDoc() ? "Save the prefab file: its instances update (Ctrl+S; Ctrl+Shift+S saves all tabs)"
+                                                     : "Save scene (Ctrl+S; Ctrl+Shift+S saves all tabs)", false, true)) SaveScene();
+    if (RibbonButton(2, IC_RELOAD, "Revert", "Reload this tab's file from disk (discards unsaved changes)", false, !playing))
     {
-        static const char *items[] = { "Revert to saved scene", "Cancel" };
+        static const char *items[] = { "Revert to saved file", "Cancel" };
         UI_OpenMenu(0x9001, (Vector2){ 60, TOP_H }, items, 2);
     }
-    if (RibbonButton(3, IC_NEW, "Default", "Replace the scene with the generated default world", false, !playing))
+    if (!IsPrefabDoc() && RibbonButton(3, IC_NEW, "Default", "Replace the scene with the generated default world", false, !playing))
     {
         static const char *items[] = { "Regenerate default world", "Cancel" };
         UI_OpenMenu(0x9002, (Vector2){ 120, TOP_H }, items, 2);
@@ -2015,8 +2121,8 @@ static void DrawSceneTree(Rectangle r)
         {
             Select(id);
             contextId = id;
-            static const char *items[] = { "Add Child Node...", "Rename (F2)", "Duplicate (Ctrl+D)", "Delete (Del)", "Save as Prefab...", "-", "Focus in Viewport (F)", "Expand All", "Collapse All" };
-            UI_OpenMenu(0x3200, m, items, 9);
+            static const char *items[] = { "Add Child Node...", "Rename (F2)", "Duplicate (Ctrl+D)", "Delete (Del)", "Save as Prefab...", "-", "Focus in Viewport (F)", "Expand All", "Collapse All", "Edit Prefab" };
+            UI_OpenMenu(0x3200, m, items, Prefab_InstanceRoot(id) >= 0 ? 10 : 9);   // Edit Prefab: in an instance
         }
         if (treeDragId >= 0 && hover)
         {
@@ -2061,6 +2167,7 @@ static void DrawSceneTree(Rectangle r)
             case 6: FocusSelection(); break;
             case 7: { static int sub[MAX_OBJECTS]; int n = 0; CollectSubtree(contextId, sub, &n, MAX_OBJECTS); for (int i = 0; i < n; i++) expanded[sub[i]] = true; } break;
             case 8: { static int sub[MAX_OBJECTS]; int n = 0; CollectSubtree(contextId, sub, &n, MAX_OBJECTS); for (int i = 0; i < n; i++) expanded[sub[i]] = false; } break;
+            case 9: { int r = Prefab_InstanceRoot(contextId); if (r >= 0) OpenDoc(Scene_Get(r)->prefab, DOC_PREFAB); } break;
         }
     }
     if (!UI_IsTyping() && !playing && IsKeyPressed(KEY_F2) && Scene_Get(sel))
@@ -2326,14 +2433,17 @@ static float DrawPrefabSection(const Object *o, int inst, Rectangle area, float 
         UI_TextIn(!Prefab_Loaded(root->prefab) ? "The file is missing or unreadable: values saved in the scene are kept."
                   : n ? TextFormat("%d override%s (marked in violet)", n, n == 1 ? "" : "s") : "Matches the prefab",
                   (Rectangle){ box.x + 10, cy + 24, box.width - 16, 18 }, 13, COL_DIM, 0);
-        float bw = (box.width - 28)/3;
-        Rectangle b0 = { box.x + 10, cy + 50, bw, 28 }, b1 = { b0.x + bw + 4, b0.y, bw, 28 }, b2 = { b1.x + bw + 4, b0.y, bw, 28 };
+        float bw = (box.width - 32)/4;
+        Rectangle b0 = { box.x + 10, cy + 50, bw, 28 }, b1 = { b0.x + bw + 4, b0.y, bw, 28 }, b2 = { b1.x + bw + 4, b0.y, bw, 28 }, b3 = { b2.x + bw + 4, b0.y, bw, 28 };
+        bool edit = UI_Button(0x6404, b3, "Edit", false) && !playing;
         if (UI_Button(0x6400, b0, "Apply", false) && !playing) ApplyInstance(inst);
         if (UI_Button(0x6401, b1, "Revert", false) && !playing) RevertInstance(inst);
         if (UI_Button(0x6402, b2, "Unpack", false) && !playing) UnpackInstance(inst);
         if (UI_Hover(b0)) UI_TextIn("Save this instance into the prefab file: every instance updates", (Rectangle){ box.x + 10, cy + box.height, box.width, 18 }, 13, COL_DIM, 0);
         if (UI_Hover(b1)) UI_TextIn("Drop the overrides (keeps name and transform)", (Rectangle){ box.x + 10, cy + box.height, box.width, 18 }, 13, COL_DIM, 0);
         if (UI_Hover(b2)) UI_TextIn("Turn the instance into plain nodes, no longer linked", (Rectangle){ box.x + 10, cy + box.height, box.width, 18 }, 13, COL_DIM, 0);
+        if (UI_Hover(b3)) UI_TextIn("Open the prefab file in its own tab", (Rectangle){ box.x + 10, cy + box.height, box.width, 18 }, 13, COL_DIM, 0);
+        if (edit) { char p[OBJ_NAME]; snprintf(p, sizeof(p), "%s", root->prefab); OpenDoc(p, DOC_PREFAB); return cy + box.height + 22; }
         return cy + box.height + 22;
     }
     UI_TextIn(TextFormat("Part of '%s' (%s)", root->name, root->prefab), (Rectangle){ box.x + 10, cy + 4, box.width - 16, 20 }, 15, COL_PREFAB_PART, 0);
@@ -2586,7 +2696,7 @@ static void Layout(void)
     rightRect = (Rectangle){ sw - rightW, TOP_H + GUTTER, rightW - GUTTER, sh - TOP_H - 2*GUTTER };
     float cx = leftW + SPLIT, cw = sw - leftW - rightW - 2*SPLIT;
     bottomRect = (Rectangle){ cx, sh - bottomH, cw, bottomH - GUTTER };
-    vpRect = (Rectangle){ cx, TOP_H + GUTTER, cw, sh - TOP_H - GUTTER - bottomH - SPLIT };
+    vpRect = (Rectangle){ cx, TOP_H + GUTTER + DOCBAR_H, cw, sh - TOP_H - GUTTER - DOCBAR_H - bottomH - SPLIT };   // the tab bar above it
     if (vpRect.width < 50) vpRect.width = 50;
     if (vpRect.height < 50) vpRect.height = 50;
 }
@@ -2711,6 +2821,12 @@ static void DrawViewport(float dt)
         UI_Chip((Rectangle){ chx, vpRect.y + 10, cw, 22 }, chips[k], lit ? COL_ACCENT : Fade(COL_BG, 0.7f), lit ? COL_ON_ACCENT : COL_TEXT);
         chx += cw + 6;
     }
+    if (IsPrefabDoc())      // editing a prefab file: the root's position and rotation are not saved
+    {
+        const char *pt = TextFormat("Prefab %s  -  Ctrl+S updates every instance", docs[curDoc].rel);
+        float cw = UI_TextWidth(pt, 13) + 20;
+        UI_Chip((Rectangle){ chx + 6, vpRect.y + 10, cw, 22 }, pt, Fade(COL_PREFAB, 0.85f), COL_ON_ACCENT);
+    }
     if (freelook)
         UI_Text(TextFormat("Freelook  -  speed %.0f m/s (wheel to change)", ec.flySpeed), vpRect.x + 16, vpRect.y + vpRect.height - 28, 15, WHITE);
     else
@@ -2729,6 +2845,359 @@ static void DrawViewport(float dt)
 }
 
 // ----------------------------------------------------------------------------
+// Document tabs
+// ----------------------------------------------------------------------------
+// Requests from the UI run at the end of the frame (DocRequests), once nothing still draws the
+// scene that is being swapped out
+enum { REQ_NONE, REQ_OPEN, REQ_NEW, REQ_ACTIVATE, REQ_CLOSE, REQ_SAVE_CLOSE, REQ_SAVE_ALL, REQ_SAVE_ALL_QUIT };
+static int docReq = REQ_NONE, docReqIndex = -1, docReqKind = DOC_SCENE;
+static char docReqRel[OBJ_NAME];
+static int closeAsk = -1;                   // the tab whose "unsaved changes" menu is open
+
+static bool OpenDoc(const char *rel, int kind)
+{
+    if (playing) { Log(LOG_WARN_C, "Stop playing before opening another file."); return false; }
+    docReq = REQ_OPEN; docReqKind = kind;
+    snprintf(docReqRel, sizeof(docReqRel), "%s", rel);
+    return true;
+}
+static void ActivateDoc(int i) { if (!playing && i != curDoc && i >= 0 && i < docCount) { docReq = REQ_ACTIVATE; docReqIndex = i; } }
+static void NewSceneDoc(void) { if (!playing) docReq = REQ_NEW; }
+static void SaveAllDocs(void) { docReq = REQ_SAVE_ALL; }
+
+static void RequestCloseDoc(int i)
+{
+    if (playing || i < 0 || i >= docCount) return;
+    if (docCount == 1) { Log(LOG_INFO_C, "The last tab stays open: open another file first."); return; }
+    if (!DocDirty(i)) { docReq = REQ_CLOSE; docReqIndex = i; return; }
+    closeAsk = i;
+    static const char *items[] = { "Save and Close", "Close Without Saving", "Cancel" };
+    UI_OpenMenu(0x9201, GetMousePosition(), items, 3);
+}
+
+// Puts the active document away: a copy of its nodes and its editor state
+static void StashDoc(EdDoc *d)
+{
+    TrackCommit();
+    d->objCount = Scene_Capacity();
+    d->objs = (Object *)calloc(d->objCount ? d->objCount : 1, sizeof(Object));
+    for (int i = 0; i < d->objCount; i++) Obj_CopyInto(&d->objs[i], Scene_Slot(i));
+    d->undo = (UndoEntry *)malloc(sizeof(UndoEntry)*(undoCount ? undoCount : 1));
+    memcpy(d->undo, undoStack, sizeof(UndoEntry)*undoCount);    // the entries move over with their snapshots
+    d->undoCount = undoCount; d->undoPos = undoPos;
+    undoCount = undoPos = 0;
+    d->sel = sel; d->dirty = dirty; d->ec = ec;
+    d->previewHour = previewHour; d->previewFollow = previewFollow; d->treeScroll = treeScroll;
+    d->prefabGen = Prefab_Generation();
+    d->overrides = Prefab_CaptureOverrides();
+    memcpy(d->expanded, expanded, sizeof(expanded));
+}
+
+static void FreeStash(EdDoc *d)
+{
+    for (int i = 0; i < d->objCount; i++) Obj_Release(&d->objs[i]);
+    free(d->objs); d->objs = NULL; d->objCount = 0;
+    if (d->undo) for (int i = 0; i < d->undoCount; i++) FreeUndoItems(d->undo[i].items, d->undo[i].count);
+    free(d->undo); d->undo = NULL; d->undoCount = d->undoPos = 0;
+    Prefab_FreeOverrides(d->overrides); d->overrides = NULL;
+}
+
+// Per-frame UI state that points at nodes of the scene being replaced
+static void ResetTreeState(void)
+{
+    renameId = contextId = treeDragId = treePressId = lastClickId = -1;
+    inspScroll = 0;
+    UI_ClearFocus();
+    UI_ClosePopup();
+}
+
+// Makes a put-away document the engine's scene again
+static void RestoreDoc(EdDoc *d)
+{
+    Scene_Clear();
+    for (int i = 0; i < d->objCount; i++) { Scene_SetSlot(i, &d->objs[i]); Obj_Release(&d->objs[i]); }
+    free(d->objs); d->objs = NULL; d->objCount = 0;
+    Scene_SetPath(d->rel);
+    ClearUndo();
+    memcpy(undoStack, d->undo, sizeof(UndoEntry)*d->undoCount);
+    undoCount = d->undoCount; undoPos = d->undoPos;
+    free(d->undo); d->undo = NULL; d->undoCount = d->undoPos = 0;
+    sel = Scene_Get(d->sel) ? d->sel : -1; dirty = d->dirty; ec = d->ec;
+    previewHour = d->previewHour; previewFollow = d->previewFollow; treeScroll = d->treeScroll;
+    memcpy(expanded, d->expanded, sizeof(expanded));
+    ResetTreeState();
+    TrackReset();
+    // Prefab files reread while it was away (saved from a prefab tab, Apply...): each instance
+    // takes the new prefab, keeping only the values it had changed (captured when put away)
+    PrefabOverrides *po = d->overrides;
+    d->overrides = NULL;
+    if (d->prefabGen == Prefab_Generation()) Prefab_FreeOverrides(po);
+    else
+    {
+        int n = po ? Prefab_RebuildFrom(po) : Prefab_ReloadAll();
+        if (n > 0)
+        {
+            ClearUndo();
+            if (!Scene_Get(sel)) sel = -1;
+            TrackReset();
+            Log(LOG_OK_C, "%s: prefab files changed - updated %d instance%s (undo history cleared).", d->rel, n, n == 1 ? "" : "s");
+        }
+    }
+    // The file itself changed on disk (Apply wrote this prefab, another program...)
+    long mod = FileExists(d->path) ? GetFileModTime(d->path) : 0;
+    if (d->modTime && mod && mod != d->modTime)
+    {
+        if (!dirty) { Log(LOG_INFO_C, "%s changed on disk: reloading it.", d->rel); LoadScene(); }
+        else Log(LOG_WARN_C, "%s changed on disk, and this tab has unsaved changes: Revert loads the file, Save replaces it.", d->rel);
+        d->modTime = mod;
+    }
+}
+
+// Frames the whole scene (a prefab's nodes) in the viewport
+static void FrameScene(void)
+{
+    int root = Scene_Root();
+    if (root < 0) return;
+    Scene_Sync();
+    BoundingBox b = Scene_SubtreeBounds(root);
+    Matrix w = Scene_World(root);
+    Vector3 c = Vector3Transform(Vector3Scale(Vector3Add(b.min, b.max), 0.5f), w);
+    float r = Vector3Length(Vector3Subtract(b.max, b.min))*0.5f;
+    ec.pivot = c;
+    ec.dist = Clamp(r*2.6f + 2.0f, 4, 400);
+    ec.yaw = 0.6f; ec.pitch = 0.45f;
+}
+
+static int FindDoc(const char *rel)
+{
+    for (int i = 0; i < docCount; i++) if (SameNoCase(docs[i].rel, rel, -1)) return i;
+    return -1;
+}
+
+static void DoOpen(const char *relIn, int kind)
+{
+    char rel[OBJ_NAME];
+    snprintf(rel, sizeof(rel), "%s", relIn);
+    int have = FindDoc(rel);
+    if (have >= 0)
+    {
+        if (have != curDoc) { StashDoc(&docs[curDoc]); curDoc = have; RestoreDoc(&docs[curDoc]); }
+        return;
+    }
+    if (docCount == MAX_DOCS) { Log(LOG_WARN_C, "At most %d tabs can be open: close one first.", MAX_DOCS); return; }
+    char full[DATA_PATH_MAX];
+    snprintf(full, sizeof(full), "%s", Data_Path(rel));
+    bool exists = FileExists(full);
+    if (!exists && kind == DOC_PREFAB) { Log(LOG_ERR_C, "%s not found.", full); return; }
+    StashDoc(&docs[curDoc]);
+    int prev = curDoc;
+    EdDoc *d = &docs[docCount];
+    memset(d, 0, sizeof(*d));
+    d->kind = kind;
+    snprintf(d->path, sizeof(d->path), "%s", full);
+    snprintf(d->rel, sizeof(d->rel), "%s", rel);
+    if (exists && !Scene_Load(full))
+    {
+        Log(LOG_ERR_C, "%s could not be read (see the log for the reason).", full);
+        RestoreDoc(&docs[prev]);
+        return;
+    }
+    curDoc = docCount++;
+    if (!exists) EmptyScene();
+    d->modTime = exists ? GetFileModTime(full) : 0;
+    ResetSceneView();
+    ResetTreeState();
+    dirty = !exists;
+    FrameScene();
+    if (kind == DOC_PREFAB)
+        Log(LOG_OK_C, "Editing the prefab %s: Ctrl+S saves the file, and every instance in the open scenes updates.", rel);
+    else Log(LOG_OK_C, exists ? "Opened %s" : "New scene %s (Ctrl+S saves it).", rel);
+}
+
+static void DoNew(void)
+{
+    char rel[OBJ_NAME] = "";
+    for (int k = 1; k < 1000; k++)
+    {
+        if (k == 1) snprintf(rel, sizeof(rel), "new_scene.scene");
+        else snprintf(rel, sizeof(rel), "new_scene_%d.scene", k);
+        if (!FileExists(Data_Path(rel)) && FindDoc(rel) < 0) break;
+    }
+    DoOpen(rel, DOC_SCENE);
+}
+
+// Closes tab i (its changes are lost: save first if wanted)
+static void DoClose(int i)
+{
+    if (docCount <= 1 || i < 0 || i >= docCount) return;
+    if (i == curDoc)
+    {
+        TrackCommit();
+        ClearUndo();
+        int next = i > 0 ? i - 1 : 1;
+        curDoc = next;
+        RestoreDoc(&docs[next]);
+    }
+    else FreeStash(&docs[i]);
+    Log(LOG_INFO_C, "Closed %s", docs[i].rel);
+    memmove(&docs[i], &docs[i + 1], sizeof(EdDoc)*(docCount - i - 1));
+    docCount--;
+    if (curDoc > i) curDoc--;
+}
+
+// Saves every tab with unsaved changes; false if one could not be saved
+static bool DoSaveAll(void)
+{
+    int keep = curDoc;
+    bool ok = true;
+    for (int i = 0; i < docCount; i++)
+    {
+        if (!DocDirty(i)) continue;
+        if (i != curDoc) { StashDoc(&docs[curDoc]); curDoc = i; RestoreDoc(&docs[i]); }
+        SaveScene();
+        if (dirty) ok = false;
+    }
+    if (curDoc != keep) { StashDoc(&docs[curDoc]); curDoc = keep; RestoreDoc(&docs[keep]); }
+    return ok;
+}
+
+static void DocRequests(void)
+{
+    int req = docReq;
+    docReq = REQ_NONE;
+    if (playing && req != REQ_SAVE_ALL_QUIT) return;
+    switch (req)
+    {
+        case REQ_OPEN: DoOpen(docReqRel, docReqKind); break;
+        case REQ_NEW: DoNew(); break;
+        case REQ_ACTIVATE:
+            if (docReqIndex >= 0 && docReqIndex < docCount && docReqIndex != curDoc)
+            { StashDoc(&docs[curDoc]); curDoc = docReqIndex; RestoreDoc(&docs[curDoc]); }
+            break;
+        case REQ_SAVE_CLOSE:
+            if (docReqIndex < 0 || docReqIndex >= docCount) break;
+            if (docReqIndex != curDoc) { StashDoc(&docs[curDoc]); curDoc = docReqIndex; RestoreDoc(&docs[curDoc]); }
+            SaveScene();
+            if (!dirty) DoClose(curDoc);
+            break;
+        case REQ_CLOSE: DoClose(docReqIndex); break;
+        case REQ_SAVE_ALL: DoSaveAll(); break;
+        case REQ_SAVE_ALL_QUIT: if (playing) StopPlaying(); if (DoSaveAll()) quitNow = true; else quitRequested = false; break;
+    }
+}
+
+static bool AnyDocDirty(void)
+{
+    for (int i = 0; i < docCount; i++) if (DocDirty(i)) return true;
+    return false;
+}
+
+// The Open menu: a new scene, then the project's scene and prefab files
+#define MAX_OPEN_MENU 64
+static char openMenuPaths[MAX_OPEN_MENU][OBJ_NAME];
+static const char *openMenuNames[MAX_OPEN_MENU + 2];
+static char openMenuLabels[MAX_OPEN_MENU][OBJ_NAME + 16];
+static int openMenuKind[MAX_OPEN_MENU], openMenuCount = 0;
+
+static void OpenFileMenu(int menuId, Vector2 pos)
+{
+    if (playing) return;
+    static const char *const sceneExt[1] = { ".scene" };
+    int n = 0;
+    char files[MAX_OPEN_MENU][OBJ_NAME];
+    int ns = Res_ListFiles(sceneExt, 1, files, MAX_OPEN_MENU);
+    for (int i = 0; i < ns && n < MAX_OPEN_MENU; i++)
+    {
+        if (strcmp(GetFileName(files[i]), GetFileName(PLAY_PATH)) == 0) continue;     // written by Play
+        memcpy(openMenuPaths[n], files[i], OBJ_NAME); openMenuKind[n++] = DOC_SCENE;
+    }
+    int np = Res_ListFiles(Prefab_Extensions, 1, files, MAX_OPEN_MENU);
+    for (int i = 0; i < np && n < MAX_OPEN_MENU; i++) { memcpy(openMenuPaths[n], files[i], OBJ_NAME); openMenuKind[n++] = DOC_PREFAB; }
+    openMenuCount = n;
+    openMenuNames[0] = "New Scene (Ctrl+N)";
+    openMenuNames[1] = "-";
+    for (int i = 0; i < n; i++)
+    {
+        snprintf(openMenuLabels[i], sizeof(openMenuLabels[i]), "%.*s%s", OBJ_NAME, openMenuPaths[i], FindDoc(openMenuPaths[i]) >= 0 ? "   (open)" : "");
+        openMenuNames[i + 2] = openMenuLabels[i];
+    }
+    UI_OpenMenu(menuId, pos, openMenuNames, n + 2);
+}
+
+// The tab bar above the viewport
+static void DrawDocTabs(void)
+{
+    Rectangle bar = { vpRect.x, vpRect.y - DOCBAR_H, vpRect.width, DOCBAR_H };
+    Vector2 m = GetMousePosition();
+    float plusW = 28;
+    float avail = bar.width - plusW - 6;
+    float w[MAX_DOCS], total = 0;
+    char label[MAX_DOCS][OBJ_NAME + 4];
+    for (int i = 0; i < docCount; i++)
+    {
+        snprintf(label[i], sizeof(label[i]), "%s%s", GetFileName(docs[i].rel), DocDirty(i) ? " *" : "");
+        w[i] = UI_TextWidth(label[i], 14) + 44 + (docCount > 1 ? 22 : 0);
+        total += w[i] + 3;
+    }
+    float k = total > avail ? avail/total : 1;      // too many: every tab gets narrower
+    float x = bar.x;
+    int hoverTab = -1;
+    UI_PushClip(bar);           // the tabs' rounded bottoms are cut off at the viewport's top edge
+    for (int i = 0; i < docCount; i++)
+    {
+        float tw = fmaxf(w[i]*k, 60);
+        Rectangle t = { x, bar.y + 2, tw, DOCBAR_H - 2 };
+        bool act = i == curDoc, h = UI_Hover(t);
+        if (h) hoverTab = i;
+        Color bg = act ? COL_PANEL : (h ? COL_HOVER : COL_PANEL2);
+        UI_RoundRect((Rectangle){ t.x, t.y, t.width, t.height + 6 }, UI_RADIUS, bg);
+        if (act) UI_RoundRect((Rectangle){ t.x + 6, t.y, t.width - 12, 3 }, 1.5f, docs[i].kind == DOC_PREFAB ? COL_PREFAB : COL_ACCENT);
+        // a small mark: a violet box for prefabs, an amber diamond for scenes
+        Vector2 ic = { t.x + 13, t.y + t.height/2 + 1 };
+        if (docs[i].kind == DOC_PREFAB) DrawRectangleRec((Rectangle){ ic.x - 4, ic.y - 4, 8, 8 }, act ? COL_PREFAB : Fade(COL_PREFAB, 0.6f));
+        else DrawPoly(ic, 4, 5, 0, act ? COL_ACCENT : Fade(COL_ACCENT, 0.6f));
+        bool closable = docCount > 1;
+        Rectangle xr = { t.x + t.width - 20, t.y + (t.height - 16)/2, 16, 16 };
+        Rectangle lr = { t.x + 24, t.y, t.width - 24 - (closable ? 22 : 6), t.height };
+        UI_TextIn(label[i], lr, 14, act ? COL_TEXT : COL_DIM, 0);
+        if (closable && (act || h))
+        {
+            bool xh = UI_Hover(xr);
+            if (xh) UI_RoundRect(xr, 3, COL_PRESS);
+            Color xc = xh ? COL_TEXT : COL_DIM;
+            DrawLineEx((Vector2){ xr.x + 4.5f, xr.y + 4.5f }, (Vector2){ xr.x + 11.5f, xr.y + 11.5f }, 1.5f, xc);
+            DrawLineEx((Vector2){ xr.x + 11.5f, xr.y + 4.5f }, (Vector2){ xr.x + 4.5f, xr.y + 11.5f }, 1.5f, xc);
+            if (xh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) RequestCloseDoc(i);
+            else if (h && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ActivateDoc(i);
+        }
+        else if (h && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ActivateDoc(i);
+        if (h && closable && IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE)) RequestCloseDoc(i);
+        x += tw + 3;
+    }
+    Rectangle pr = { x + 2, bar.y + 4, plusW - 4, DOCBAR_H - 8 };
+    bool ph = UI_Hover(pr);
+    if (ph) UI_RoundRect(pr, 4, COL_HOVER);
+    Vector2 pc = { pr.x + pr.width/2, pr.y + pr.height/2 };
+    DrawRectangle((int)pc.x - 5, (int)pc.y - 1, 10, 2, ph ? COL_TEXT : COL_DIM);
+    DrawRectangle((int)pc.x - 1, (int)pc.y - 5, 2, 10, ph ? COL_TEXT : COL_DIM);
+    UI_PopClip();
+    if (ph && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) OpenFileMenu(0x9200, (Vector2){ pr.x, bar.y + DOCBAR_H });
+    if (hoverTab >= 0 && !UI_PopupOpen())     // the full path as a tooltip
+        Tooltip(TextFormat("%s%s", docs[hoverTab].kind == DOC_PREFAB ? "Prefab: " : "", docs[hoverTab].rel), (Vector2){ m.x + 12, m.y + 18 });
+
+    int r = UI_MenuResult(0x9200);
+    if (r == 0) NewSceneDoc();
+    else if (r >= 2 && r - 2 < openMenuCount) OpenDoc(openMenuPaths[r - 2], openMenuKind[r - 2]);
+    int c = UI_MenuResult(0x9201);
+    if (c >= 0 && closeAsk >= 0 && closeAsk < docCount)
+    {
+        if (c == 0) { docReq = REQ_SAVE_CLOSE; docReqIndex = closeAsk; }
+        else if (c == 1) { docReq = REQ_CLOSE; docReqIndex = closeAsk; }
+        closeAsk = -1;
+    }
+}
+
+// ----------------------------------------------------------------------------
 // --shot mode: the first node with this name
 static int ShotFind(const char *name)
 {
@@ -2740,7 +3209,12 @@ int main(int argc, char **argv)
 {
     bool projectOk = Project_LoadFromArgs(argc, argv);   // also makes the executable's folder current
     gm = GameModule_Get();
-    snprintf(scenePath, sizeof(scenePath), "%s", Data_Path(gm->sceneFile ? gm->sceneFile : Project_Get()->mainScene));
+    {   // the first tab: the game's scene
+        const char *rel = gm->sceneFile ? gm->sceneFile : Project_Get()->mainScene;
+        docs[0].kind = DOC_SCENE;
+        snprintf(docs[0].rel, sizeof(docs[0].rel), "%s", rel);
+        snprintf(docs[0].path, sizeof(docs[0].path), "%s", Data_Path(rel));
+    }
     snprintf(playPath, sizeof(playPath), "%s", Data_Path("editor_play.scene"));
     // HIGHDPI: all layout is in DPI-independent units, so the UI keeps its size at 150%/200% scaling
     SetConfigFlags(Window_MsaaFlag() | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
@@ -2786,13 +3260,14 @@ int main(int argc, char **argv)
     {
         if (WindowShouldClose())
         {
-            if (dirty && !quitRequested)
+            bool anyDirty = AnyDocDirty();
+            if (anyDirty && !quitRequested)
             {
                 quitRequested = true;
-                static const char *items[] = { "Save and Quit", "Quit Without Saving", "Cancel" };
+                static const char *items[] = { "Save All and Quit", "Quit Without Saving", "Cancel" };
                 UI_OpenMenu(0x9100, (Vector2){ GetScreenWidth()/2.0f - 90, GetScreenHeight()/2.0f - 20 }, items, 3);
             }
-            else if (!dirty) quitNow = true;
+            else if (!anyDirty) quitNow = true;
         }
         float dt = fminf(GetFrameTime(), 1.0f/20.0f);
 
@@ -2814,6 +3289,7 @@ int main(int argc, char **argv)
         BeginDrawing();
         ClearBackground(COL_BG);
         DrawViewport(dt);
+        DrawDocTabs();
         DrawRibbon();
 
         static const char *leftTabs[] = { "Scene", "Classes" };
@@ -2835,18 +3311,22 @@ int main(int argc, char **argv)
         UI_PopClip();
 
         Splitters();
+        DrawTooltip();
 
         if (quitRequested)
         {
             DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.45f));
-            UI_Text("You have unsaved changes.", GetScreenWidth()/2.0f - 90, GetScreenHeight()/2.0f - 50, 18, WHITE);
+            int unsaved = 0;
+            for (int i = 0; i < docCount; i++) if (DocDirty(i)) unsaved++;
+            UI_Text(unsaved > 1 ? TextFormat("%d tabs have unsaved changes.", unsaved) : "You have unsaved changes.", GetScreenWidth()/2.0f - 90, GetScreenHeight()/2.0f - 50, 18, WHITE);
             int r = UI_MenuResult(0x9100);
-            if (r == 0) { SaveScene(); quitNow = true; }
+            if (r == 0) docReq = REQ_SAVE_ALL_QUIT;
             else if (r == 1) quitNow = true;
             else if (r == 2 || !UI_PopupOpen()) quitRequested = false;
         }
         UI_EndFrame();
         EndDrawing();
+        DocRequests();
 
         if (sel >= 0 && !Scene_Get(sel)) { sel = -1; TrackReset(); }
         if (!playing && !UI_MouseCaptured() && !UI_IsTyping() && gd.mode == GZ_NONE && !UI_PopupOpen()) TrackCommit();
@@ -2980,7 +3460,36 @@ int main(int argc, char **argv)
                 sectionClosed[CLS_NODE3D] = true;
             }
             if (frame == 890) TakeScreenshot(Data_Path("screenshots/editor_shot15.png"));
-            if (frame == 891) break;
+            if (frame == 891)       // tabs: the crate prefab open as a scene of its own
+            {
+                int c = ShotFind("Crate1");
+                if (c >= 0) Select(c);
+                inspScroll = 0; sectionClosed[CLS_NODE3D] = false;
+                OpenDoc("prefabs/crate.prefab", DOC_PREFAB);
+            }
+            if (frame == 893) { TraceLog(LOG_WARNING, "SHOT: tabs %d, active %s, root %s", docCount, docs[curDoc].rel, Scene_Get(Scene_Root()) ? Scene_Get(Scene_Root())->name : "?"); Select(Scene_Root()); }
+            if (frame == 950) TakeScreenshot(Data_Path("screenshots/editor_shot16.png"));
+            // a change saved in the prefab tab reaches the scene's instances (the file is put back after)
+            static char *shotCrate = NULL;
+            if (frame == 951)
+            {
+                shotCrate = LoadFileText(Data_Path("prefabs/crate.prefab"));
+                ModelData *md = MODEL_DATA(Scene_Get(Scene_Root()));
+                if (md) md->tint = (Color){ 255, 40, 40, 255 };
+                SaveScene();
+            }
+            if (frame == 1150) ActivateDoc(0);  // after the prefab tab's change poll (once a second) has run
+            if (frame == 1152)
+            {
+                const Object *c1 = Scene_Get(ShotFind("Crate1"));
+                Color t = c1 && MODEL_DATA(c1) ? MODEL_DATA(c1)->tint : (Color){ 0 };
+                TraceLog(LOG_WARNING, "SHOT: back in %s, selected %s, Crate1 tint %d %d %d", docs[curDoc].rel, Scene_Get(sel) ? Scene_Get(sel)->name : "-", t.r, t.g, t.b);
+                RequestCloseDoc(1);
+                if (shotCrate) { SaveFileText(Data_Path("prefabs/crate.prefab"), shotCrate); UnloadFileText(shotCrate); shotCrate = NULL; }
+                Prefab_ReloadAll();
+            }
+            if (frame == 1154) TraceLog(LOG_WARNING, "SHOT: tabs after close %d", docCount);
+            if (frame == 1155) break;
         }
     }
 
