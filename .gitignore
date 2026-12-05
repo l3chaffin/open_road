@@ -15,3 +15,4 @@ thirdparty/
 .claude/settings.local.json
 CLAUDE.local.md
 game_files/saves/
+game_files/main.scene
