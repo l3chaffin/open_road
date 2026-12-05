@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "docs",
+      "runtimeExecutable": "C:/raylib/w64devkit/bin/busybox.exe",
+      "runtimeArgs": ["httpd", "-f", "-v", "-p", "8765", "-h", "docs"],
+      "port": 8765
+    }
+  ]
+}

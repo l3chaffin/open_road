@@ -1,0 +1,132 @@
+; prefab file
+[scene format=2]
+
+[node id=0 class="Node3D" parent=-1 order=1]
+name = "House"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+[component type="Collider"]
+shape = 0
+center = 0 2 0
+size = 7 8 6
+layer = 0
+trigger = false
+enabled = true
+
+[node id=1 class="Shape" parent=0 order=2]
+name = "Walls"
+position = 0 0.8 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 7 5.6 6
+color = 250 220 90 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=2 class="Shape" parent=0 order=3]
+name = "Roof"
+position = 0 4.75 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 5
+size = 7.72 2.4 6.62
+color = 190 55 45 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=3 class="Shape" parent=0 order=4]
+name = "Door"
+position = 0 1.05 3.02
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 1.1 2.1 0.12
+color = 110 70 45 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=4 class="Shape" parent=0 order=5]
+name = "Chimney"
+position = 1.75 4.6 -0.9
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.7 2 0.7
+color = 150 90 70 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=5 class="Shape" parent=0 order=6]
+name = "Window1"
+position = -2.1 1.8 3.03
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 1.2 1 0.08
+color = 120 170 210 255
+glow = 1.6
+glow_color = 255 184 80 255
+cast_shadow = true
+
+[node id=6 class="Shape" parent=0 order=7]
+name = "Window2"
+position = 2.1 1.8 3.03
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 1.2 1 0.08
+color = 120 170 210 255
+glow = 1.6
+glow_color = 255 184 80 255
+cast_shadow = true
+
+[node id=7 class="Shape" parent=0 order=8]
+name = "Window3"
+position = -1.75 1.8 -3.03
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 1.2 1 0.08
+color = 120 170 210 255
+glow = 1.6
+glow_color = 255 184 80 255
+cast_shadow = true
+
+[node id=8 class="Shape" parent=0 order=9]
+name = "Window4"
+position = 1.75 1.8 -3.03
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 1.2 1 0.08
+color = 120 170 210 255
+glow = 1.6
+glow_color = 255 184 80 255
+cast_shadow = true
+

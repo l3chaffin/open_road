@@ -1,0 +1,49 @@
+; scene file
+[scene format=2]
+
+[node id=0 class="Node3D" parent=-1 order=1]
+name = "Node3D"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=1 class="Node3D" parent=0 order=2]
+name = "Node3D"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="House"]
+width = 11
+depth = 6
+height = 3.6
+wall_color = 250 220 90 255
+roof_color = 190 55 45 255
+door_color = 110 70 45 255
+windows_glow = true
+
+[node id=2 class="Tree" parent=0 order=3]
+name = "Tree"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+collision_radius = 0.55
+seed = 2188
+[component type="Tree"]
+kind = 1
+height = 1
+foliage_blobs = 5
+foliage_color = 70 155 60 255
+trunk_color = 110 78 50 255
+
+[node id=9 class="Rock" parent=0 order=50]
+name = "R"
+[component type="Sparkles"]
+size = 3
+[component type="Rock"]
+color = 1 2 3 255

@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./*.scene)",
+      "Read(./game_files/*.scene)",
+      "Read(./third_party/**)",
+      "Read(./build/**)",
+      "Read(./game_files/screenshots/**)",
+      "Read(./**/*.old)",
+      "Read(./*.exe)"
+    ]
+  }
+}

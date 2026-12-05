@@ -1,0 +1,131 @@
+// Basic nodes: the Shape component and class (a primitive mesh) and the Light component and class
+// (a point or spot light). Together with Node3D and Model they are the building blocks of prefabs.
+#include "engine.h"
+
+// ----------------------------------------------------------------------------
+// Shape
+// ----------------------------------------------------------------------------
+static const char *const shapeKinds[SHAPE_KIND_COUNT] = { "Box", "Sphere", "Low-poly Sphere", "Cylinder", "Cone", "Pyramid" };
+
+static const PropDesc propsShape[] = {
+    { "shape", "Shape", PT_ENUM, PROP_OFFSET(ShapeData, kind), 0, 0, 0, shapeKinds, SHAPE_KIND_COUNT, 0 },
+    { "size", "Size", PT_VEC3, PROP_OFFSET(ShapeData, size), 0, 1000, 0.05f, NULL, 0, 0 },
+    { "color", "Color", PT_COLOR, PROP_OFFSET(ShapeData, color), 0, 0, 0, NULL, 0, 0 },
+    { "glow", "Glow", PT_FLOAT, PROP_OFFSET(ShapeData, glow), 0, 20, 0.05f, NULL, 0, 0 },
+    { "glow_color", "Glow Color", PT_COLOR, PROP_OFFSET(ShapeData, glowColor), 0, 0, 0, NULL, 0, 0 },
+    { "cast_shadow", "Cast Shadow", PT_BOOL, PROP_OFFSET(ShapeData, castShadow), 0, 0, 0, NULL, 0, 0 },
+};
+
+static void ShapeDefaults(void *d)
+{
+    *(ShapeData *)d = (ShapeData){ .kind = SHAPE_BOX, .size = { 1, 1, 1 }, .color = { 200, 200, 200, 255 },
+                                   .glowColor = { 255, 200, 120, 255 }, .castShadow = true };
+}
+
+Mesh Shape_Mesh(int kind, Vector3 s, Matrix *xf)
+{
+    Matrix down = MatrixTranslate(0, -0.5f, 0);       // cylinder and cone meshes span y 0..1
+    switch (kind)
+    {
+        case SHAPE_SPHERE: *xf = MatrixScale(s.x*0.5f, s.y*0.5f, s.z*0.5f); return prim.sphere;
+        case SHAPE_LOW_SPHERE: *xf = MatrixScale(s.x*0.5f, s.y*0.5f, s.z*0.5f); return prim.sphereLo;
+        case SHAPE_TINY_SPHERE: *xf = MatrixScale(s.x*0.5f, s.y*0.5f, s.z*0.5f); return prim.sphereTiny;
+        case SHAPE_CYLINDER: *xf = MatrixMultiply(down, MatrixScale(s.x*0.5f, s.y, s.z*0.5f)); return prim.cyl;
+        case SHAPE_TINY_CYLINDER: *xf = MatrixMultiply(down, MatrixScale(s.x*0.5f, s.y, s.z*0.5f)); return prim.cylTiny;
+        case SHAPE_CONE: *xf = MatrixMultiply(down, MatrixScale(s.x*0.5f, s.y, s.z*0.5f)); return prim.cone;
+        case SHAPE_PYRAMID:     // the 4-sided cone has its corners on the axes: turn them to the diagonals
+            *xf = MatrixMultiply(MatrixMultiply(down, MatrixRotateY(PI/4)), MatrixScale(s.x/1.41421f, s.y, s.z/1.41421f));
+            return prim.cone4;
+        default: *xf = MatrixScale(s.x, s.y, s.z); return prim.cube;
+    }
+}
+
+static void ShapeBuild(const Object *o, const void *data, ObjGeometry *g)
+{
+    (void)o;
+    const ShapeData *sd = (const ShapeData *)data;
+    Matrix xf;
+    Mesh m = Shape_Mesh(sd->kind, sd->size, &xf);
+    if (sd->glow > 0)
+    {
+        Vector3 e = { sd->glowColor.r/255.0f*sd->glow, sd->glowColor.g/255.0f*sd->glow, sd->glowColor.b/255.0f*sd->glow };
+        Geo_AddGlowMesh(g, m, xf, sd->color, e, 0.8f, 100.0f, 0.25f);
+    }
+    else MB_Append(&g->mesh, m, xf, sd->color);
+}
+
+static bool ShapeCastsShadow(const void *d) { return ((const ShapeData *)d)->castShadow; }
+
+const ComponentInfo Engine_ShapeComponent = {
+    .name = "Shape", .desc = "A box, sphere, cylinder, cone or pyramid of the given size, centered on the node. Set Glow above 0 for a part that lights up at night.",
+    .size = sizeof(ShapeData), .props = propsShape, .propCount = sizeof(propsShape)/sizeof(propsShape[0]), .addable = true,
+    .defaults = ShapeDefaults, .build = ShapeBuild, .castsShadow = ShapeCastsShadow,
+};
+
+// ----------------------------------------------------------------------------
+// Light
+// ----------------------------------------------------------------------------
+static const PropDesc propsLight[] = {
+    { "color", "Color", PT_COLOR, PROP_OFFSET(LightData, color), 0, 0, 0, NULL, 0, 0 },
+    { "intensity", "Intensity", PT_FLOAT, PROP_OFFSET(LightData, intensity), 0, 20, 0.05f, NULL, 0, 0 },
+    { "range", "Range", PT_FLOAT, PROP_OFFSET(LightData, range), 0.5f, 200, 0.1f, NULL, 0, 0 },
+    { "spot_angle", "Spot Angle (deg)", PT_FLOAT, PROP_OFFSET(LightData, spotAngle), 0, 89, 0.5f, NULL, 0, 0 },
+    { "night_only", "Night Only", PT_BOOL, PROP_OFFSET(LightData, nightOnly), 0, 0, 0, NULL, 0, 0 },
+};
+
+static void LightDefaults(void *d)
+{
+    *(LightData *)d = (LightData){ .color = { 255, 210, 150, 255 }, .intensity = 2, .range = 15, .nightOnly = true };
+}
+
+static void LightDescribe(const Object *o, const void *data, char *buf, int size)
+{
+    (void)o;
+    const LightData *l = (const LightData *)data;
+    if (l->spotAngle > 0) snprintf(buf, size, "Spot light: shines along the node's -Y axis.");
+    else snprintf(buf, size, "Point light: shines in every direction.");
+}
+
+const ComponentInfo Engine_LightComponent = {
+    .name = "Light", .desc = "A point or spot light. The host adds the nearest lights to each frame (Scene_AddLights).",
+    .size = sizeof(LightData), .props = propsLight, .propCount = sizeof(propsLight)/sizeof(propsLight[0]), .addable = true,
+    .defaults = LightDefaults, .describe = LightDescribe,
+    .usePickBox = true, .pickBox = { { -0.25f, -0.25f, -0.25f }, { 0.25f, 0.25f, 0.25f } },
+};
+
+int Scene_AddLights(Env *env, Vector3 center, float night, float maxDist)
+{
+    static int ids[MAX_OBJECTS];
+    static float dist[MAX_OBJECTS];
+    int n = 0;
+    for (int i = 0; i < Scene_Capacity(); i++)
+    {
+        const Object *o = Scene_Get(i);
+        const LightData *l = o ? LIGHT_DATA(o) : NULL;
+        if (!l || !Scene_EffectiveVisible(i) || l->intensity <= 0) continue;
+        if (l->nightOnly && night <= 0.001f) continue;
+        float d = Vector3Distance(Scene_WorldPos(i), center);
+        if (d > maxDist) continue;
+        ids[n] = i; dist[n] = d; n++;
+    }
+    int added = 0;
+    while (env->lightCount < MAX_LIGHTS && added < n)
+    {
+        int best = added;       // selection sort, only as far as needed
+        for (int k = added + 1; k < n; k++) if (dist[k] < dist[best]) best = k;
+        int ti = ids[best]; float td = dist[best];
+        ids[best] = ids[added]; dist[best] = dist[added]; ids[added] = ti; dist[added] = td;
+        const LightData *l = LIGHT_DATA(Scene_Get(ti));
+        Matrix w = Scene_World(ti);
+        float k = l->intensity*(l->nightOnly ? night : 1.0f);
+        PointLight L = { 0 };
+        L.pos = (Vector3){ w.m12, w.m13, w.m14 };
+        L.color = (Vector3){ l->color.r/255.0f*k, l->color.g/255.0f*k, l->color.b/255.0f*k };
+        L.range = l->range;
+        L.dir = Vector3Negate(Vector3Normalize((Vector3){ w.m4, w.m5, w.m6 }));
+        L.cosCone = l->spotAngle > 0 ? cosf(l->spotAngle*DEG2RAD) : -2.0f;
+        env->lights[env->lightCount++] = L;
+        added++;
+    }
+    return added;
+}

@@ -1,0 +1,15 @@
+# Build output
+build/
+*.exe
+*.o
+*.a
+game_files/screenshots/
+docs/
+thirdparty/
+
+# Editor backups
+*.old
+
+# Personal Claude Code settings
+.claude/settings.local.json
+CLAUDE.local.md

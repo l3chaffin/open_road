@@ -1,0 +1,90 @@
+; prefab file
+[scene format=2]
+
+[node id=0 class="Node3D" parent=-1 order=1]
+name = "BroadleafTree"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+[component type="Collider"]
+shape = 2
+center = 0 3.25 0
+size = 1.1 6.5 1.1
+layer = 0
+trigger = false
+enabled = true
+
+[node id=1 class="Shape" parent=0 order=2]
+name = "Trunk"
+position = 0 1.5 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.64 3.6 0.64
+color = 110 78 50 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=2 class="Shape" parent=0 order=3]
+name = "Leaves1"
+position = 0 4.2 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 2
+size = 4.6 3.9 4.6
+color = 70 155 60 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=3 class="Shape" parent=0 order=4]
+name = "Leaves2"
+position = 1.2 4.6 0.3
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 2
+size = 3.4 2.9 3.4
+color = 84 163 75 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=4 class="Shape" parent=0 order=5]
+name = "Leaves3"
+position = -0.8 4 1
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 2
+size = 3 2.55 3
+color = 64 142 55 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=5 class="Shape" parent=0 order=6]
+name = "Leaves4"
+position = -0.5 4.8 -1.1
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 2
+size = 3.2 2.7 3.2
+color = 95 169 87 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+

@@ -1,0 +1,25 @@
+; prefab file
+[scene format=2]
+
+[node id=0 class="ProceduralMesh" parent=-1 order=1]
+name = "Rock"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="ProceduralMesh"]
+script = "scripts/rock.lua"
+cast_shadow = true
+color = 130 122 115 255
+seed = 0
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+[component type="Collider"]
+shape = 1
+center = 0 0 0
+size = 1.9 1.9 1.9
+layer = 0
+trigger = false
+enabled = true
+

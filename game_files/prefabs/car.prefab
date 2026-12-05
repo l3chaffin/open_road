@@ -1,0 +1,18 @@
+; prefab file
+[scene format=2]
+
+[node id=0 class="Node3D" parent=-1 order=1]
+name = "Car"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Car"]
+paint = 190 18 28 255
+top_speed = 50
+acceleration = 12.5
+grip = 9
+headlights = true
+[component type="Script"]
+script = "scripts/car.lua"
+

@@ -1,0 +1,22 @@
+; prefab file
+[scene format=2]
+
+[node id=0 class="Node3D" parent=-1 order=1]
+name = "Player"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Character"]
+walk_speed = 4.5
+run_speed = 9
+jump_velocity = 7.5
+skin = 226 178 142 255
+hair = 70 45 30 255
+shirt = 240 100 60 255
+shirt_stripe = 255 210 80 255
+pants = 50 70 130 255
+shoes = 245 245 245 255
+[component type="Script"]
+script = "scripts/player.lua"
+
