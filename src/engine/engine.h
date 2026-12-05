@@ -442,6 +442,9 @@ bool Scene_IsAncestor(int ancestor, int id);
 void Scene_Clear(void);
 bool Scene_Save(const char *path);               // prefab.c: instances are saved as their prefab path plus overrides
 bool Scene_Load(const char *path);               // replaces the scene; ids are renumbered 0..n-1 in file order
+const char *Scene_Path(void);                    // the last Scene_Load's file, relative to the data folder; "" after Scene_Clear
+void Scene_SetPath(const char *rel);             // e.g. after saving a generated scene, or to put it back
+int Scene_Generation(void);                      // goes up at each Scene_Clear (Scene_Load clears too)
 void Scene_Sync(void);                           // recompute transforms, rebuild changed geometry
 Matrix Scene_World(int id);
 Vector3 Scene_WorldPos(int id);
@@ -867,6 +870,33 @@ void Script_PushNode(struct lua_State *L, int id);       // nil if id is not a l
 int Script_ToNode(struct lua_State *L, int idx);         // the node's id; raises a Lua error if it is not a live node
 
 // ----------------------------------------------------------------------------
+// Saved games (save.c): Lua values kept as text files in the project's "saves" folder. The text
+// looks like a Lua table constructor but is read by a parser that runs no code. Saved: booleans,
+// numbers (integers stay integers), strings, tables (string, number or boolean keys; nil values
+// are left out), vec3 and color. Other metatables are dropped (the fields are kept); functions
+// and nodes cannot be saved.
+//
+// Lua functions, in the table "save" (every play session):
+//   save.write(name, value)        true, or false and a message; raises an error for a value that
+//                                  cannot be saved. name: 1-64 letters, digits, _ or -
+//   save.read(name)                the value, or nil and a message (no such save, or a damaged file)
+//   save.exists(name), save.delete(name), save.list()  (names, sorted)
+//   save.encode(value), save.decode(text)   the same text without a file
+// ----------------------------------------------------------------------------
+#define SAVE_NAME_MAX 64
+const char *Save_Dir(void);                      // <data folder>/saves
+bool Save_ValidName(const char *name);
+// Text for the Lua value at idx, malloc'd (free it); NULL with a message in err if it cannot be saved
+char *Save_Encode(struct lua_State *L, int idx, char *err, int errSize);
+// Pushes the value text holds; false (nothing pushed) with a message in err if the text is not valid
+bool Save_Decode(struct lua_State *L, const char *text, char *err, int errSize);
+bool Save_WriteText(const char *name, const char *text);   // replaces the file safely (a new file, then a rename)
+char *Save_ReadText(const char *name);           // malloc'd (free it), NULL if there is no such save
+bool Save_Exists(const char *name);
+bool Save_Delete(const char *name);
+int Save_List(char out[][SAVE_NAME_MAX + 1], int max);   // save names, sorted; returns the count
+
+// ----------------------------------------------------------------------------
 // Play (play.c): a ready-made way to run a scene - a daylight sky, an orbit camera, the scene's
 // scripts and a small HUD. Used by the default game module and player.exe; a game may use it,
 // or write its own session with the Render_* and Script_* functions.
@@ -879,6 +909,13 @@ int Script_ToNode(struct lua_State *L, int idx);         // the node's id; raise
 //   game.camera_idle()             seconds since the mouse last turned the camera
 //   game.set_fov(degrees)          vertical field of view the camera eases to (default 60)
 //   game.hour(), game.set_hour(h)  time of day, 0..24
+//   game.load_scene(path)          switch to a scene file (relative to the project folder) at the end of
+//                                  this update: on_stop runs, the file replaces the scene, the new scene's
+//                                  scripts start. True, or false and a message if there is no such file.
+//   game.reload_scene()            load the current scene's file again (restart a level)
+//   game.scene()                   the current scene's file, "" if it has none
+//   game.state                     a table that survives game.load_scene (saved and read back with the
+//                                  rules of save.encode); a new, empty table when play starts
 // Scripts draw on the HUD in on_hud(self, width, height) (Script_DrawHud).
 // ----------------------------------------------------------------------------
 typedef struct PlaySession {
@@ -892,6 +929,8 @@ typedef struct PlaySession {
     float dayMinutes;           // real minutes per game day
     bool timePaused;
     bool cursorLocked;
+    char nextScene[OBJ_NAME];   // game.load_scene's file, loaded at the end of the update ("" = none)
+    int sceneLoads;             // scenes loaded by game.load_scene since Play_Begin
 } PlaySession;
 
 Env Play_SkyEnv(float hour);                         // sun, sky, ambient and fog for the hour

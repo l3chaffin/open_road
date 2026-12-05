@@ -465,8 +465,18 @@ void Scene_UniqueName(int id)
     }
 }
 
+// The file the scene was loaded from (relative to the data folder) and how many times it was cleared
+static char scenePath[OBJ_NAME] = "";
+static int sceneGeneration = 0;
+
+const char *Scene_Path(void) { return scenePath; }
+void Scene_SetPath(const char *rel) { snprintf(scenePath, sizeof(scenePath), "%s", rel ? rel : ""); }
+int Scene_Generation(void) { return sceneGeneration; }
+
 void Scene_Clear(void)
 {
+    scenePath[0] = 0;
+    sceneGeneration++;
     for (int i = 0; i < objCount; i++)
     {
         MB_Free(&cache[i].geo.mesh);

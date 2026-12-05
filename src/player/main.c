@@ -33,7 +33,12 @@ int main(int argc, char **argv)
     Play_Init();
     if (generate)
     {
-        if (Play_GenerateScene(pj->generator) && Scene_Save(scenePath)) TraceLog(LOG_INFO, "SCENE: generated and saved %s", scenePath);
+        if (Play_GenerateScene(pj->generator) && Scene_Save(scenePath))
+        {
+            char rel[OBJ_NAME];
+            if (Data_RelativePath(scenePath, rel, sizeof(rel))) Scene_SetPath(rel);     // game.reload_scene loads it
+            TraceLog(LOG_INFO, "SCENE: generated and saved %s", scenePath);
+        }
     }
     else if (!FileExists(scenePath) || !Scene_Load(scenePath))
     {

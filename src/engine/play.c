@@ -1,7 +1,8 @@
 // Play: a ready-made way to run a scene. Daylight sky from the time of day, an orbit camera that
 // follows a node (or flies freely), the scene's Lua scripts, a small HUD, and a sample world.
 // Used by the default game module (default_module.c) and by player.exe; games may use it too.
-#include "engine.h"
+// Scripts can switch to another scene file (game.load_scene); game.state survives the switch.
+#include "internal.h"
 #include "lua.h"
 #include "lauxlib.h"
 
@@ -88,13 +89,11 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCente
 // ----------------------------------------------------------------------------
 // Session
 // ----------------------------------------------------------------------------
-void Play_Begin(PlaySession *s)
+// The camera and the time of day for the scene as it is now (synced): its WorldEnvironment sets
+// the hour, else the hour stays as it is
+static void StartScene(PlaySession *s)
 {
-    memset(s, 0, sizeof(*s));
-    Scene_Sync();
     s->follow = -1;
-    s->timeOfDay = 15.0f;
-    s->dayMinutes = 12.0f;
     const EnvironmentData *ed = Scene_Environment();
     if (ed) { s->timeOfDay = fmodf(fmodf(ed->startHour, 24.0f) + 24.0f, 24.0f); s->dayMinutes = ed->dayMinutes; s->timePaused = !ed->timeFlows; }
     s->camYaw = PI*0.75f;
@@ -105,15 +104,87 @@ void Play_Begin(PlaySession *s)
     s->cam.projection = CAMERA_PERSPECTIVE;
     s->cam.target = s->camTarget;
     s->cam.position = Vector3Add(s->camTarget, (Vector3){ 0, 0, -s->camDist });
+}
+
+// game.state in the session's Lua state: the table text (Save_Encode) decodes to, or a new table
+static void SetGameState(const char *text, char *err, int errSize)
+{
+    lua_State *L = Script_State();
+    if (!L) return;
+    if (lua_getglobal(L, "game") != LUA_TTABLE)
+    {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setglobal(L, "game");
+    }
+    if (!text || !Save_Decode(L, text, err, errSize) || !lua_istable(L, -1))
+    {
+        if (text && lua_gettop(L) > 0 && !lua_istable(L, -1)) lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    lua_setfield(L, -2, "state");
+    lua_pop(L, 1);
+}
+
+// game.state as text, NULL if it is not a table or cannot be saved (err says why)
+static char *GetGameState(char *err, int errSize)
+{
+    lua_State *L = Script_State();
+    if (!L) return NULL;
+    char *text = NULL;
+    if (lua_getglobal(L, "game") == LUA_TTABLE)
+    {
+        lua_getfield(L, -1, "state");
+        if (lua_istable(L, -1)) text = Save_Encode(L, -1, err, errSize);
+        else if (!lua_isnil(L, -1)) snprintf(err, errSize, "game.state is a %s, not a table", luaL_typename(L, -1));
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    return text;
+}
+
+void Play_Begin(PlaySession *s)
+{
+    memset(s, 0, sizeof(*s));
+    Scene_Sync();
+    s->timeOfDay = 15.0f;
+    s->dayMinutes = 12.0f;
+    StartScene(s);
     s->cursorLocked = true;
     active = s;
     Script_Begin();
+    char err[256];
+    SetGameState(NULL, err, sizeof(err));
 }
 
 void Play_End(PlaySession *s)
 {
     Script_End();
     if (active == s) active = NULL;
+}
+
+// The scene game.load_scene asked for: the scripts stop (on_stop), the file replaces the scene,
+// and the scripts of the new scene start with the same game.state
+static void SwitchScene(PlaySession *s)
+{
+    char path[OBJ_NAME], stateErr[256] = "", msg[400] = "";
+    snprintf(path, sizeof(path), "%s", s->nextScene);
+    s->nextScene[0] = 0;
+    char *state = GetGameState(stateErr, sizeof(stateErr));
+    Script_End();
+    if (!Scene_Load(Data_Path(path))) snprintf(msg, sizeof(msg), "game.load_scene: cannot read the scene %s", path);
+    Scene_Sync();
+    StartScene(s);
+    s->sceneLoads++;
+    Script_Begin();             // clears the HUD's error: report after it
+    char decodeErr[256] = "";
+    SetGameState(state, decodeErr, sizeof(decodeErr));
+    free(state);
+    if (msg[0]) Script_Log(LOG_ERROR, msg);
+    if (stateErr[0]) { snprintf(msg, sizeof(msg), "game.state was not kept: %s", stateErr); Script_Log(LOG_ERROR, msg); }
+    if (decodeErr[0]) { snprintf(msg, sizeof(msg), "game.state was not kept: %s", decodeErr); Script_Log(LOG_ERROR, msg); }
+    if (Script_Running()) Script_Log(LOG_INFO, TextFormat("Loaded scene %s", path));
 }
 
 void Play_Update(PlaySession *s, float dt, bool input)
@@ -137,6 +208,7 @@ void Play_Update(PlaySession *s, float dt, bool input)
     // Node scripts move things; Scene_Sync applies what they changed. Spatial sounds are heard from the camera.
     Audio_SetListener(s->cam.position, Vector3Subtract(s->cam.target, s->cam.position));
     Script_Update(dt, input && s->cursorLocked);
+    if (s->nextScene[0]) SwitchScene(s);
     Scene_Sync();
 
     // Orbit camera: around the followed node, else a free target moved with WASD (Q/E down/up)
@@ -244,6 +316,29 @@ static int LuaSetCameraPitch(lua_State *L) { float p = (float)luaL_checknumber(L
 static int LuaCameraIdle(lua_State *L) { lua_pushnumber(L, active ? active->camIdle : 0); return 1; }
 static int LuaSetFov(lua_State *L) { float f = (float)luaL_checknumber(L, 1); if (active) active->fovTarget = Clamp(f, 20.0f, 120.0f); return 0; }
 
+// Asks for a scene switch at the end of this update: true, or false and a message
+static int RequestScene(lua_State *L, const char *path)
+{
+    const char *why = NULL;
+    if (!active) why = "no play session is running";
+    else if (!path[0]) why = "the scene has no file (it was generated or never saved)";
+    else if (strlen(path) >= OBJ_NAME) why = "the path is too long";
+    else if (!FileExists(Data_Path(path))) why = "no such file in the project folder";
+    if (why)
+    {
+        lua_pushboolean(L, 0);
+        lua_pushfstring(L, "cannot load scene '%s': %s", path, why);
+        Script_Log(LOG_WARNING, lua_tostring(L, -1));
+        return 2;
+    }
+    snprintf(active->nextScene, sizeof(active->nextScene), "%s", path);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+static int LuaLoadScene(lua_State *L) { return RequestScene(L, luaL_checkstring(L, 1)); }   // game.load_scene(path)
+static int LuaReloadScene(lua_State *L) { return RequestScene(L, Scene_Path()); }           // game.reload_scene()
+static int LuaScene(lua_State *L) { lua_pushstring(L, Scene_Path()); return 1; }            // game.scene()
+
 void Play_Init(void)
 {
     static bool added = false;
@@ -258,6 +353,9 @@ void Play_Init(void)
     Script_AddFunction("game", "set_camera_pitch", LuaSetCameraPitch);
     Script_AddFunction("game", "camera_idle", LuaCameraIdle);
     Script_AddFunction("game", "set_fov", LuaSetFov);
+    Script_AddFunction("game", "load_scene", LuaLoadScene);
+    Script_AddFunction("game", "reload_scene", LuaReloadScene);
+    Script_AddFunction("game", "scene", LuaScene);
     added = true;
 }
 

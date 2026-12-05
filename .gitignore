@@ -6,6 +6,7 @@ build/
 game_files/screenshots/
 docs/
 thirdparty/
+*.scene
 
 # Editor backups
 *.old
@@ -13,3 +14,4 @@ thirdparty/
 # Personal Claude Code settings
 .claude/settings.local.json
 CLAUDE.local.md
+game_files/saves/

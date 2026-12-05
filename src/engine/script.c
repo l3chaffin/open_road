@@ -18,8 +18,8 @@
 
 #define MAX_SCRIPT_FILES 128
 #define MAX_SCRIPT_FNS   64
-#define NODE_MT "engine.Node"
-#define VEC3_MT "engine.Vec3"
+#define NODE_MT SCRIPT_NODE_MT
+#define VEC3_MT SCRIPT_VEC3_MT
 #define MESH_MT "engine.Mesh"
 
 // A parameter declared in a file's params table (build scripts and node scripts)
@@ -98,6 +98,12 @@ static void ReportError(int f, const char *msg)
 }
 
 void Script_SetLogFunc(void (*fn)(int level, const char *text)) { logFn = fn; }
+
+void Script_Log(int level, const char *text)
+{
+    if (level >= LOG_ERROR) ReportError(-1, text);
+    else Say(level, "%s", text);
+}
 
 const char *Script_LastError(float *secondsAgo)
 {
@@ -356,9 +362,9 @@ static Color ToColor(lua_State *S, int idx)
     return (Color){ u[0], u[1], u[2], u[3] };
 }
 
-// vec3 and color helpers are plain Lua, run when a session starts (VEC3_MT is passed in)
+// vec3 and color helpers are plain Lua, run when a session starts (the VEC3_MT and COLOR_MT metatables are passed in)
 static const char *prelude =
-    "local V = ...\n"
+    "local V, C = ...\n"
     "V.__index = V\n"
     "function vec3(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, V) end\n"
     "V.__add = function(a, b) return vec3(a.x + b.x, a.y + b.y, a.z + b.z) end\n"
@@ -376,7 +382,7 @@ static const char *prelude =
     "function V.dot(a, b) return a.x * b.x + a.y * b.y + a.z * b.z end\n"
     "function V.normalized(a) local l = a:length(); if l == 0 then return vec3() end; return a / l end\n"
     "function V.lerp(a, b, t) return a + (b - a) * t end\n"
-    "local C = { __tostring = function(c) return string.format('color(%d, %d, %d, %d)', c.r, c.g, c.b, c.a) end }\n"
+    "C.__tostring = function(c) return string.format('color(%d, %d, %d, %d)', c.r, c.g, c.b, c.a) end\n"
     "function color(r, g, b, a) return setmetatable({ r = r or 0, g = g or 0, b = b or 0, a = a or 255 }, C) end\n"
     // random(seed): the same seed always gives the same numbers (the engine's Rng, seeded like the C code)
     "local R = {}\n"
@@ -1085,10 +1091,10 @@ static void OpenApi(lua_State *S, bool build)
 {
     luaL_openselectedlibs(S, LUA_GLIBK | LUA_COLIBK | LUA_MATHLIBK | LUA_STRLIBK | LUA_TABLIBK | LUA_UTF8LIBK, 0);
     // vec3 / color / random
-    luaL_newmetatable(S, VEC3_MT);
     if (luaL_loadbuffer(S, prelude, strlen(prelude), "=prelude") != LUA_OK) TraceLog(LOG_FATAL, "SCRIPT: %s", lua_tostring(S, -1));
-    lua_insert(S, -2);
-    lua_call(S, 1, 0);
+    luaL_newmetatable(S, VEC3_MT);
+    luaL_newmetatable(S, SCRIPT_COLOR_MT);
+    lua_call(S, 2, 0);
     // nodes
     luaL_newmetatable(S, NODE_MT);
     static const luaL_Reg methods[] = {
@@ -1149,6 +1155,7 @@ static void OpenApi(lua_State *S, bool build)
     SetFuncs(S, "input", inputFns);
     SetFuncs(S, "audio", audioFns);
     SetFuncs(S, "time", timeFns);
+    Save_OpenLua(S);
     for (int i = 0; i < extraCount; i++)
     {
         luaL_Reg r[2] = { { extraFns[i].name, extraFns[i].fn }, { NULL, NULL } };
@@ -1160,6 +1167,7 @@ static void OpenApi(lua_State *S, bool build)
 // Sessions
 // ----------------------------------------------------------------------------
 bool Script_Running(void) { return L != NULL; }
+lua_State *Script_State(void) { return L; }
 int Script_InstanceCount(void) { return instCount; }
 
 void Script_Begin(void)

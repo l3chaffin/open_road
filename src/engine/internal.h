@@ -31,4 +31,14 @@ bool Script_EvalHeights(int id, const char *path, int n, float x0, float z0, flo
 bool Script_EvalColors(int id, const char *path, int n, float x0, float z0, float step,
                        const float *h, const float *slope, const float *pathDist, Color *out);
 
+// script.c: metatables of the Lua values the engine makes (registry names)
+#define SCRIPT_NODE_MT  "engine.Node"
+#define SCRIPT_VEC3_MT  "engine.Vec3"
+#define SCRIPT_COLOR_MT "engine.Color"
+struct lua_State *Script_State(void);              // the play session's Lua state, NULL outside a session
+void Script_Log(int level, const char *text);      // to the script log (Script_SetLogFunc); errors also show on the HUD
+
+// save.c: adds the "save" table to a play session's Lua state
+void Save_OpenLua(struct lua_State *S);
+
 #endif

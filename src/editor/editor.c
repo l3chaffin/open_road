@@ -353,7 +353,13 @@ static void FocusSelection(void)
 static void SaveScene(void)
 {
     TrackCommit();
-    if (Scene_Save(SCENE_PATH)) { dirty = false; Log(LOG_OK_C, "Saved scene to %s", SCENE_PATH); }
+    if (Scene_Save(SCENE_PATH))
+    {
+        dirty = false;
+        char rel[OBJ_NAME];
+        if (Data_RelativePath(SCENE_PATH, rel, sizeof(rel))) Scene_SetPath(rel);   // a generated scene now has a file
+        Log(LOG_OK_C, "Saved scene to %s", SCENE_PATH);
+    }
     else Log(LOG_ERR_C, "Could not save %s", SCENE_PATH);
 }
 
@@ -805,9 +811,15 @@ static void PlayInWindow(void)
 // Play Here runs scripts that change the scene; a copy taken before play puts everything back
 static Object *playSnap = NULL;
 static int playSnapCount = 0;
+static int playSnapGeneration = 0;      // Scene_Generation when play started: changes if the game loads a scene
+static char playSnapPath[OBJ_NAME];
+static bool playLoadWarned = false;
 
 static void TakePlaySnapshot(void)
 {
+    playSnapGeneration = Scene_Generation();
+    snprintf(playSnapPath, sizeof(playSnapPath), "%s", Scene_Path());
+    playLoadWarned = false;
     playSnapCount = Scene_Capacity();
     playSnap = (Object *)calloc(playSnapCount ? playSnapCount : 1, sizeof(Object));
     for (int i = 0; i < playSnapCount; i++) Obj_CopyInto(&playSnap[i], Scene_Slot(i));
@@ -817,10 +829,21 @@ static void RestorePlaySnapshot(void)
 {
     if (!playSnap) return;
     int changed = 0;
-    for (int i = 0; i < playSnapCount; i++)
-        if (!Obj_Equal(Scene_Slot(i), &playSnap[i])) { Scene_SetSlot(i, &playSnap[i]); changed++; }
-    for (int i = playSnapCount; i < Scene_Capacity(); i++)       // created while playing
-        if (Scene_Get(i)) { Scene_Get(i)->alive = false; changed++; }
+    if (Scene_Generation() != playSnapGeneration)
+    {
+        // The game loaded another scene (game.load_scene): put the whole editor scene back
+        Scene_Clear();
+        for (int i = 0; i < playSnapCount; i++) Scene_SetSlot(i, &playSnap[i]);
+        Scene_SetPath(playSnapPath);
+        changed = playSnapCount;
+    }
+    else
+    {
+        for (int i = 0; i < playSnapCount; i++)
+            if (!Obj_Equal(Scene_Slot(i), &playSnap[i])) { Scene_SetSlot(i, &playSnap[i]); changed++; }
+        for (int i = playSnapCount; i < Scene_Capacity(); i++)       // created while playing
+            if (Scene_Get(i)) { Scene_Get(i)->alive = false; changed++; }
+    }
     for (int i = 0; i < playSnapCount; i++) Obj_Release(&playSnap[i]);
     free(playSnap);
     playSnap = NULL;
@@ -2651,6 +2674,12 @@ static void DrawViewport(float dt)
         if (!gm->playCursorLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), vpRect) && inputOk)
         { gm->playSetCursorLocked(true); DisableCursor(); }
         gm->playUpdate(dt, gm->playCursorLocked() && inputOk);
+        if (!playLoadWarned && Scene_Generation() != playSnapGeneration)
+        {
+            playLoadWarned = true;
+            Log(LOG_INFO_C, dirty ? "The game loaded a scene file; unsaved edits are not in it. Stopping puts your scene back."
+                                  : "The game loaded a scene file. Stopping puts your scene back.");
+        }
         gm->playRender(vpRect);
         const char *msg = gm->playCursorLocked() ? "PLAYING  -  Esc / F8 stop  -  Tab frees the mouse" : "PLAYING (paused input)  -  click the viewport to control the game";
         float w = UI_TextWidth(msg, 15) + 20;

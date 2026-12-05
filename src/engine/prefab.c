@@ -926,5 +926,7 @@ bool Scene_Load(const char *path)
         }
     free(map);
     DocFree(&d);
+    char rel[OBJ_NAME];
+    Scene_SetPath(Data_RelativePath(path, rel, sizeof(rel)) ? rel : GetFileName(path));
     return Scene_Root() >= 0;
 }
