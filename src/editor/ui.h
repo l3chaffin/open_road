@@ -37,6 +37,11 @@ bool UI_PopupOpen(void);
 void UI_ClosePopup(void);         // closes an open menu / picker without a result
 bool UI_InputBlocked(void);       // mouse is over a popup (or the click was consumed)
 void UI_ClearFocus(void);
+void UI_FocusTextField(int id, const char *text, bool selectAll);   // gives a text field keyboard focus
+// Modal dialogs: while one is up, only widgets drawn between UI_ModalBegin/End take the mouse
+void UI_SetModal(bool on);
+void UI_ModalBegin(void);
+void UI_ModalEnd(void);
 
 // Text
 void UI_Text(const char *t, float x, float y, float size, Color c);

@@ -23,6 +23,7 @@ static bool editSelectAll;
 static int editKind;            // 0 text, 1 float, 2 int
 static bool clickConsumed = false;
 static bool inPopup = false;
+static bool modalOn = false, inModal = false;   // a modal dialog is up / is being drawn
 
 // Clip stack
 static Rectangle clips[16];
@@ -149,6 +150,7 @@ void UI_PopClip(void)
 
 bool UI_InputBlocked(void)
 {
+    if (modalOn && !inModal && !inPopup) return true;
     if (inPopup) return false;
     if (clickConsumed) return true;
     return popKind != POP_NONE && CheckCollisionPointRec(GetMousePosition(), popRect);
@@ -167,6 +169,9 @@ bool UI_MouseCaptured(void) { return pressId != 0 || popDragPart != 0; }
 bool UI_PopupOpen(void) { return popKind != POP_NONE; }
 void UI_ClosePopup(void) { popKind = POP_NONE; }
 void UI_ClearFocus(void) { editId = 0; pressId = 0; }
+void UI_SetModal(bool on) { modalOn = on; }
+void UI_ModalBegin(void) { inModal = true; }
+void UI_ModalEnd(void) { inModal = false; }
 
 void UI_BeginFrame(void)
 {
@@ -225,6 +230,8 @@ static void StartEdit(int id, const char *text, int kind)
     editSelectAll = true;
     editKind = kind;
 }
+
+void UI_FocusTextField(int id, const char *text, bool selectAll) { StartEdit(id, text, 0); editSelectAll = selectAll; }
 
 // Returns 1 = committed, -1 = cancelled, 0 = still editing
 static int EditKeys(int maxLen)

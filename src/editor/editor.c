@@ -385,9 +385,9 @@ static void FocusSelection(void)
 // ----------------------------------------------------------------------------
 // Operations
 // ----------------------------------------------------------------------------
-// Saves the active document: a scene file, or a prefab file (its root and subtree; instances in
-// the open scenes update from it)
-static void SaveScene(void)
+// Writes the active document to its file: a scene file, or a prefab file (its root and subtree;
+// instances in the open scenes update from it). SaveScene first asks a new scene for its name.
+static void WriteDoc(void)
 {
     TrackCommit();
     EdDoc *d = &docs[curDoc];
@@ -575,25 +575,11 @@ static bool HasSingleton(int id)
     return false;
 }
 
-// "Save as Prefab...": writes prefabs/<name>.prefab and makes the node an instance of it
-static void SaveAsPrefab(int id)
+// Writes the prefab file rel (relative to the data folder) and makes the node an instance of it
+static void MakePrefab(int id, const char *rel)
 {
     Object *o = Scene_Get(id);
     if (!o || playing) return;
-    if (o->parent < 0) { Log(LOG_WARN_C, "The scene root cannot become a prefab."); return; }
-    if (o->prefabPart) { PartWarning(id, "saved as its own prefab"); return; }
-    if (HasSingleton(id)) { Log(LOG_WARN_C, "'%s' contains a node the game allows only once, so it cannot become a prefab.", o->name); return; }
-    char name[OBJ_NAME] = "prefab";
-    int n = 0;
-    for (const char *s = o->name; *s && n < 28; s++) name[n++] = (isalnum((unsigned char)*s) || *s == '-') ? (char)tolower((unsigned char)*s) : '_';
-    if (n) name[n] = 0;
-    char rel[OBJ_NAME] = "";
-    for (int k = 1; k < 1000; k++)
-    {
-        if (k == 1) snprintf(rel, sizeof(rel), "prefabs/%s.prefab", name);
-        else snprintf(rel, sizeof(rel), "prefabs/%s_%d.prefab", name, k);
-        if (!FileExists(TextFormat("%s/%s", Data_Dir(), rel))) break;
-    }
     TrackCommit();
     UBegin();
     USnapSubtree(id);
@@ -603,6 +589,168 @@ static void SaveAsPrefab(int id)
     UCommit(TextFormat("Save as Prefab: %s", o->name));
     TrackReset();
     Log(LOG_OK_C, "Saved %s/%s. '%s' is now an instance of it: drop the file on the viewport or use + > Prefab... to place more.", Data_Dir(), rel, o->name);
+}
+
+// ----------------------------------------------------------------------------
+// Name dialog: a new scene's first save and "Save as Prefab..." ask for the file's name
+// ----------------------------------------------------------------------------
+enum { NAME_NONE, NAME_SCENE, NAME_PREFAB };
+static int nameAsk = NAME_NONE, nameAskId = -1;     // what is being named (the node, for a prefab)
+static bool nameAskClose = false;                   // close the tab once it is saved (Save and Close)
+static char nameBuf[OBJ_NAME], nameErr[128];
+static int FindDoc(const char *rel);
+static void RequestCloseNow(int i);
+
+static void AskName(int what, int id, const char *suggested)
+{
+    nameAsk = what; nameAskId = id; nameAskClose = false;
+    snprintf(nameBuf, sizeof(nameBuf), "%s", suggested);
+    nameErr[0] = 0;
+    UI_ClosePopup();
+    UI_FocusTextField(0x9300, nameBuf, true);
+    UI_SetModal(true);
+}
+
+static void CloseNameDialog(void)
+{
+    nameAsk = NAME_NONE; nameAskId = -1; nameAskClose = false;
+    UI_ClearFocus();
+    UI_SetModal(false);
+}
+
+// The file path (relative to the data folder) for a typed name: folder + name + ext. False, with
+// the reason in nameErr, if it cannot be a new file. Slashes in the name make subfolders.
+static bool NameToRel(const char *typed, const char *folder, const char *ext, char *rel, int size)
+{
+    char name[OBJ_NAME]; int n = 0;
+    while (*typed == ' ') typed++;
+    for (const char *s = typed; *s && n < OBJ_NAME - 1; s++) name[n++] = *s == '\\' ? '/' : *s;
+    while (n > 0 && name[n - 1] == ' ') n--;
+    name[n] = 0;
+    int el = (int)strlen(ext);
+    if (n > el && SameNoCase(name + n - el, ext, -1)) name[n -= el] = 0;     // typed with the extension
+    if (n == 0) { snprintf(nameErr, sizeof(nameErr), "Type a name."); return false; }
+    for (int i = 0; i < n; i++)
+        if (!isalnum((unsigned char)name[i]) && !strchr(" _-./", name[i]))
+        { snprintf(nameErr, sizeof(nameErr), "'%c' cannot be in a file name.", name[i]); return false; }
+    if (name[0] == '/' || name[n - 1] == '/' || name[n - 1] == '.' || strstr(name, "..") || strstr(name, "//"))
+    { snprintf(nameErr, sizeof(nameErr), "'%s' is not a valid file name.", name); return false; }
+    if (snprintf(rel, size, "%s%s%s", folder, name, ext) >= size)
+    { snprintf(nameErr, sizeof(nameErr), "The name is too long."); return false; }
+    if (FileExists(Data_Path(rel)) || FindDoc(rel) >= 0)
+    { snprintf(nameErr, sizeof(nameErr), "%s already exists: pick another name.", rel); return false; }
+    return true;
+}
+
+static void ConfirmName(void)
+{
+    char rel[OBJ_NAME];
+    if (nameAsk == NAME_SCENE)
+    {
+        if (!NameToRel(nameBuf, "", ".scene", rel, sizeof(rel))) return;
+        EdDoc *d = &docs[curDoc];
+        char oldRel[OBJ_NAME], oldPath[DATA_PATH_MAX];
+        snprintf(oldRel, sizeof(oldRel), "%s", d->rel);
+        snprintf(oldPath, sizeof(oldPath), "%s", d->path);
+        snprintf(d->rel, sizeof(d->rel), "%s", rel);
+        snprintf(d->path, sizeof(d->path), "%s", Data_Path(rel));
+        MakeDirectory(GetDirectoryPath(d->path));
+        Scene_SetPath(d->rel);
+        WriteDoc();
+        if (dirty)      // not written: keep the old name, and the dialog, to try again
+        {
+            snprintf(d->rel, sizeof(d->rel), "%s", oldRel);
+            snprintf(d->path, sizeof(d->path), "%s", oldPath);
+            Scene_SetPath(d->rel);
+            snprintf(nameErr, sizeof(nameErr), "Could not write %s (see the Output log).", rel);
+            return;
+        }
+        bool close = nameAskClose;
+        CloseNameDialog();
+        if (close) RequestCloseNow(curDoc);
+    }
+    else if (nameAsk == NAME_PREFAB)
+    {
+        if (!NameToRel(nameBuf, "prefabs/", ".prefab", rel, sizeof(rel))) return;
+        int id = nameAskId;
+        CloseNameDialog();
+        MakeDirectory(GetDirectoryPath(Data_Path(rel)));
+        MakePrefab(id, rel);
+    }
+}
+
+static void DrawNameDialog(void)
+{
+    if (nameAsk == NAME_NONE) return;
+    if (nameAsk == NAME_PREFAB && (playing || !Scene_Get(nameAskId))) { CloseNameDialog(); return; }
+    bool scene = nameAsk == NAME_SCENE;
+    float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
+    DrawRectangle(0, 0, (int)sw, (int)sh, Fade(BLACK, 0.45f));
+    Rectangle box = { floorf(sw/2 - 230), floorf(sh/2 - 95), 460, 190 };
+    UI_RoundRect(box, UI_RADIUS, COL_PANEL);
+    DrawRectangleRoundedLinesEx(box, UI_RADIUS*2/box.height, 6, 1, COL_BORDER);
+    UI_ModalBegin();
+    float x = box.x + 18, w = box.width - 36;
+    UI_Text(scene ? "Save New Scene" : "Save as Prefab", x, box.y + 14, 18, COL_TEXT);
+    UI_TextIn(scene ? "Name of the scene file:" : TextFormat("Name of the prefab file for '%s':", Scene_Get(nameAskId)->name),
+              (Rectangle){ x, box.y + 44, w, 20 }, 15, COL_DIM, 0);
+    const char *pre = scene ? "" : "prefabs/", *ext = scene ? ".scene" : ".prefab";
+    float pw = pre[0] ? UI_TextWidth(pre, 15) + 4 : 0, ew = UI_TextWidth(ext, 15) + 6;
+    Rectangle field = { x + pw, box.y + 70, w - pw - ew, 28 };
+    if (pre[0]) UI_Text(pre, x, field.y + 5, 15, COL_DIM);
+    UI_Text(ext, field.x + field.width + 6, field.y + 5, 15, COL_DIM);
+    // the field keeps the keyboard: a click elsewhere (the buttons) only takes its text
+    if (!UI_IsTyping()) UI_FocusTextField(0x9300, nameBuf, false);
+    bool enter = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER), esc = IsKeyPressed(KEY_ESCAPE);
+    int maxLen = OBJ_NAME - (int)strlen(pre) - (int)strlen(ext);
+    UI_TextField(0x9300, field, nameBuf, maxLen, NULL);
+    if (nameErr[0]) UI_TextIn(nameErr, (Rectangle){ x, field.y + 34, w, 18 }, 13, LOG_ERR_C, 0);
+    else UI_TextIn(TextFormat("Saved in %s/%s  (Enter saves, Esc cancels)", Data_Dir(), pre), (Rectangle){ x, field.y + 34, w, 18 }, 13, COL_DIM, 0);
+    Rectangle cancel = { box.x + box.width - 18 - 96, box.y + box.height - 46, 96, 30 };
+    Rectangle ok = { cancel.x - 106, cancel.y, 96, 30 };
+    bool doOk = UI_Button(0x9301, ok, "Save", true) || enter;
+    bool doCancel = UI_Button(0x9302, cancel, "Cancel", false) || esc;
+    UI_ModalEnd();
+    if (doCancel) { Log(LOG_INFO_C, scene ? "Save cancelled: the scene is not saved." : "Save as Prefab cancelled."); CloseNameDialog(); }
+    else if (doOk) ConfirmName();
+}
+
+// "Save as Prefab...": asks for the name, then writes prefabs/<name>.prefab (MakePrefab)
+static void SaveAsPrefab(int id)
+{
+    Object *o = Scene_Get(id);
+    if (!o || playing) return;
+    if (o->parent < 0) { Log(LOG_WARN_C, "The scene root cannot become a prefab."); return; }
+    if (o->prefabPart) { PartWarning(id, "saved as its own prefab"); return; }
+    if (HasSingleton(id)) { Log(LOG_WARN_C, "'%s' contains a node the game allows only once, so it cannot become a prefab.", o->name); return; }
+    char name[OBJ_NAME] = "prefab";     // suggested: the node's name as a file name, made unique
+    int n = 0;
+    for (const char *s = o->name; *s && n < 28; s++) name[n++] = (isalnum((unsigned char)*s) || *s == '-') ? (char)tolower((unsigned char)*s) : '_';
+    if (n) name[n] = 0;
+    char sug[OBJ_NAME];
+    for (int k = 1; k < 1000; k++)
+    {
+        if (k == 1) snprintf(sug, sizeof(sug), "%s", name);
+        else snprintf(sug, sizeof(sug), "%s_%d", name, k);
+        if (!FileExists(TextFormat("%s/prefabs/%s.prefab", Data_Dir(), sug))) break;
+    }
+    AskName(NAME_PREFAB, id, sug);
+}
+
+// Saves the active document; a scene that has no file yet is named first
+static void SaveScene(void)
+{
+    EdDoc *d = &docs[curDoc];
+    if (d->kind == DOC_SCENE && !FileExists(d->path) && !IsMainScene(d))
+    {
+        char sug[OBJ_NAME];
+        snprintf(sug, sizeof(sug), "%s", d->rel);
+        char *dot = strrchr(sug, '.');
+        if (dot && !strchr(dot, '/')) *dot = 0;
+        AskName(NAME_SCENE, -1, sug);
+        return;
+    }
+    WriteDoc();
 }
 
 static void RevertInstance(int id)
@@ -2864,6 +3012,7 @@ static bool OpenDoc(const char *rel, int kind)
 static void ActivateDoc(int i) { if (!playing && i != curDoc && i >= 0 && i < docCount) { docReq = REQ_ACTIVATE; docReqIndex = i; } }
 static void NewSceneDoc(void) { if (!playing) docReq = REQ_NEW; }
 static void SaveAllDocs(void) { docReq = REQ_SAVE_ALL; }
+static void RequestCloseNow(int i) { docReq = REQ_CLOSE; docReqIndex = i; }
 
 static void RequestCloseDoc(int i)
 {
@@ -3054,7 +3203,7 @@ static bool DoSaveAll(void)
     {
         if (!DocDirty(i)) continue;
         if (i != curDoc) { StashDoc(&docs[curDoc]); curDoc = i; RestoreDoc(&docs[i]); }
-        SaveScene();
+        WriteDoc();     // new scenes keep their suggested names (one dialog per tab would not fit here)
         if (dirty) ok = false;
     }
     if (curDoc != keep) { StashDoc(&docs[curDoc]); curDoc = keep; RestoreDoc(&docs[keep]); }
@@ -3066,6 +3215,11 @@ static void DocRequests(void)
     int req = docReq;
     docReq = REQ_NONE;
     if (playing && req != REQ_SAVE_ALL_QUIT) return;
+    if (nameAsk != NAME_NONE && req != REQ_NONE)  // a name dialog is up: the tabs stay as they are
+    {
+        if (req != REQ_SAVE_ALL_QUIT) return;
+        CloseNameDialog();
+    }
     switch (req)
     {
         case REQ_OPEN: DoOpen(docReqRel, docReqKind); break;
@@ -3077,8 +3231,9 @@ static void DocRequests(void)
         case REQ_SAVE_CLOSE:
             if (docReqIndex < 0 || docReqIndex >= docCount) break;
             if (docReqIndex != curDoc) { StashDoc(&docs[curDoc]); curDoc = docReqIndex; RestoreDoc(&docs[curDoc]); }
-            SaveScene();
-            if (!dirty) DoClose(curDoc);
+            SaveScene();    // a new scene asks for its name first: the tab closes once it is saved
+            if (nameAsk == NAME_SCENE) nameAskClose = true;
+            else if (!dirty) DoClose(curDoc);
             break;
         case REQ_CLOSE: DoClose(docReqIndex); break;
         case REQ_SAVE_ALL: DoSaveAll(); break;
@@ -3324,6 +3479,7 @@ int main(int argc, char **argv)
             else if (r == 1) quitNow = true;
             else if (r == 2 || !UI_PopupOpen()) quitRequested = false;
         }
+        DrawNameDialog();
         UI_EndFrame();
         EndDrawing();
         DocRequests();
