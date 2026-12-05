@@ -43,7 +43,7 @@ static bool WriteOut(const char *path, const Out *o)
     return true;
 }
 
-static void FullPath(const char *rel, char *out, int size) { snprintf(out, size, "%s/%.*s", DATA_DIR, OBJ_NAME, rel); }
+static void FullPath(const char *rel, char *out, int size) { snprintf(out, size, "%s/%.*s", Data_Dir(), OBJ_NAME, rel); }
 
 // ----------------------------------------------------------------------------
 // Properties
@@ -257,7 +257,7 @@ static Template *GetTemplate(const char *path, int depth)
     if (!t) t = &tpl[tplCount++];
     memset(t, 0, sizeof(*t));
     snprintf(t->path, OBJ_NAME, "%s", path);
-    char full[OBJ_NAME + 64];
+    char full[DATA_PATH_MAX];
     FullPath(path, full, sizeof(full));
     if (!FileExists(full)) { TraceLog(LOG_WARNING, "PREFAB: %s not found", full); return t; }
     t->modTime = GetFileModTime(full);
@@ -671,7 +671,7 @@ int Prefab_PollChanges(void)
     bool changed = false;
     for (int t = 0; t < tplCount && !changed; t++)
     {
-        char full[OBJ_NAME + 64];
+        char full[DATA_PATH_MAX];
         FullPath(tpl[t].path, full, sizeof(full));
         long mod = FileExists(full) ? GetFileModTime(full) : 0;
         if (mod != tpl[t].modTime) changed = true;
@@ -818,7 +818,7 @@ static bool SavePrefab(int id, const char *path, const char *rootName)
         else WritePlain(&out, o, fileOf[i], fp, (float)(fileOf[i] + 1));
         Outf(&out, "\n");
     }
-    char full[OBJ_NAME + 64];
+    char full[DATA_PATH_MAX];
     FullPath(path, full, sizeof(full));
     const char *dir = GetDirectoryPath(full);
     if (dir && dir[0] && !DirectoryExists(dir)) MakeDirectory(dir);

@@ -108,7 +108,8 @@ int main(void)
 
     // Save / load keeps added components
     SHAPE_DATA(Scene_Get(g))->size.x = 11;
-    const char *p1 = DATA_DIR "/_comp_test.scene";
+    char p1[DATA_PATH_MAX];
+    snprintf(p1, sizeof(p1), "%s", Data_Path("_comp_test.scene"));
     CHECK(Scene_Save(p1));
     CHECK(Scene_Load(p1));
     CHECK(Scene_Get(g)->compCount == 1 && SHAPE_DATA(Scene_Get(g)) && SHAPE_DATA(Scene_Get(g))->size.x == 11);

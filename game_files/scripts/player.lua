@@ -90,18 +90,15 @@ local function walk(self, dt)
     local yaw = game.camera_yaw()
     local f = vec3(math.sin(yaw), 0, math.cos(yaw))
     local r = vec3(-math.cos(yaw), 0, math.sin(yaw))
-    local move = vec3()
-    if input.down("w") or input.down("up") then move = move + f end
-    if input.down("s") or input.down("down") then move = move - f end
-    if input.down("d") or input.down("right") then move = move + r end
-    if input.down("a") or input.down("left") then move = move - r end
-    move = move:normalized()
+    -- actions from project.ini [input]: keys, or the gamepad's left stick (partly pushed walks slower)
+    local move = f * input.axis("back", "forward") + r * input.axis("left", "right")
+    if move:length() > 1 then move = move:normalized() end
 
-    local speed = input.down("shift") and math.max(n.run_speed, n.walk_speed + 0.1) or n.walk_speed
+    local speed = input.action("run") and math.max(n.run_speed, n.walk_speed + 0.1) or n.walk_speed
     local k = smooth(self.grounded and 12 or 2, dt)
     self.vel.x = self.vel.x + (move.x * speed - self.vel.x) * k
     self.vel.z = self.vel.z + (move.z * speed - self.vel.z) * k
-    if self.grounded and input.pressed("space") then
+    if self.grounded and input.action_pressed("jump") then
         self.vel.y = n.jump_velocity
         self.grounded = false
     end
@@ -161,14 +158,14 @@ function on_update(self, dt)
         game.follow(self.node, 6)
     end
     if self.car then
-        if input.pressed("e") and math.abs(self.car.speed) < 5 then
+        if input.action_pressed("interact") and math.abs(self.car.speed) < 5 then
             leave(self)
         else
             self.pos = self.car:world_position()    -- ride along (hidden)
             self.node:set_world_position(self.pos)
             return
         end
-    elseif input.pressed("e") then
+    elseif input.action_pressed("interact") then
         local car = nearest_car(self.pos)
         if car then enter(self, car) return end
     end

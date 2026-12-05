@@ -92,8 +92,8 @@ static bool Import(const char *file, MeshBuilder *b, int *meshCount)
 
 static void Load(ModelRes *r)
 {
-    char file[OBJ_NAME + 64];
-    snprintf(file, sizeof(file), "%s/%s", DATA_DIR, r->path);
+    char file[DATA_PATH_MAX];
+    snprintf(file, sizeof(file), "%s/%s", Data_Dir(), r->path);
     MB_Free(&r->mesh);
     r->meshCount = 0;
     r->modTime = FileExists(file) ? GetFileModTime(file) : 0;
@@ -139,8 +139,8 @@ int Res_PollChanges(void)
     int n = 0;
     for (int i = 0; i < modelCount; i++)
     {
-        char file[OBJ_NAME + 64];
-        snprintf(file, sizeof(file), "%s/%s", DATA_DIR, models[i]->path);
+        char file[DATA_PATH_MAX];
+        snprintf(file, sizeof(file), "%s/%s", Data_Dir(), models[i]->path);
         long t = FileExists(file) ? GetFileModTime(file) : 0;
         if (t != models[i]->modTime) { Load(models[i]); n++; TraceLog(LOG_INFO, "RES: reloaded '%s'", models[i]->path); }
     }
@@ -162,12 +162,12 @@ const char *const Res_ModelExtensions[3] = { ".glb", ".gltf", ".obj" };
 
 int Res_ListFiles(const char *const *exts, int extCount, char out[][OBJ_NAME], int max)
 {
-    if (!DirectoryExists(DATA_DIR) || extCount <= 0) return 0;
+    if (!DirectoryExists(Data_Dir()) || extCount <= 0) return 0;
     char filter[256] = "";
     for (int i = 0; i < extCount; i++) { if (i) strcat(filter, ";"); strncat(filter, exts[i], 200 - strlen(filter)); }
-    FilePathList list = LoadDirectoryFilesEx(DATA_DIR, filter, true);
+    FilePathList list = LoadDirectoryFilesEx(Data_Dir(), filter, true);
     int n = 0;
-    size_t skip = strlen(DATA_DIR) + 1;
+    size_t skip = strlen(Data_Dir()) + 1;
     for (unsigned int i = 0; i < list.count && n < max; i++)
     {
         const char *p = list.paths[i];
@@ -218,7 +218,7 @@ static void ModelDescribe(const Object *o, const void *data, char *buf, int size
     (void)o;
     const ModelRes *r = Res_Model(((const ModelData *)data)->path);
     if (!r->path[0]) snprintf(buf, size, "No file chosen (showing a placeholder box)");
-    else if (!r->ok) snprintf(buf, size, "Could not load %s/%s\nShowing a placeholder box.", DATA_DIR, r->path);
+    else if (!r->ok) snprintf(buf, size, "Could not load %s\nShowing a placeholder box.", r->path);
     else
     {
         Vector3 s = Vector3Subtract(r->bounds.max, r->bounds.min);

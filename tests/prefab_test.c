@@ -26,7 +26,8 @@ int main(void)
     int count = Alive();
 
     // ---- save and load ----
-    const char *path = DATA_DIR "/_prefab_test.scene";
+    char path[DATA_PATH_MAX];
+    snprintf(path, sizeof(path), "%s", Data_Path("_prefab_test.scene"));
     CHECK(Scene_Save(path), "save");
     char *text = LoadFileText(path);
     CHECK(strstr(text, "prefab=\"prefabs/windmill.prefab\"") != NULL, "instance header");
@@ -41,8 +42,8 @@ int main(void)
     CHECK(!COLLIDER_DATA(Scene_Get(c3))->enabled && Obj_Comp(Scene_Get(c3), COMP_SCRIPT), "crate3 overrides after load");
 
     // ---- edit the prefab file: instances update, overrides stay ----
-    char *orig = LoadFileText(DATA_DIR "/prefabs/crate.prefab");
-    SaveFileText(DATA_DIR "/prefabs/crate.prefab", (char *)TextReplace(orig, "layer = 0", "layer = 3"));
+    char *orig = LoadFileText(Data_Path("prefabs/crate.prefab"));
+    SaveFileText(Data_Path("prefabs/crate.prefab"), (char *)TextReplace(orig, "layer = 0", "layer = 3"));
     double tr = GetTime();
     int n = Prefab_ReloadAll();
     printf("reload took %.3f s\n", GetTime() - tr);
@@ -62,7 +63,7 @@ int main(void)
     int c2 = Find("Crate2");
     CHECK(MODEL_DATA(Scene_Get(c2))->tint.g == 100, "apply reached crate2");
     CHECK(Prefab_OverrideCount(c1) == 0, "applied instance has no overrides");
-    text = LoadFileText(DATA_DIR "/prefabs/crate.prefab");
+    text = LoadFileText(Data_Path("prefabs/crate.prefab"));
     CHECK(strstr(text, "name = \"Crate\"") && strstr(text, "order=1]") && strstr(text, "tint = 200 100 50"), "applied file:\n%s", text);
     UnloadFileText(text);
     // ---- unpack ----
@@ -84,7 +85,7 @@ int main(void)
     int outer = Scene_Create(CLS_NODE3D, Scene_Root());
     Scene_Get(inst2)->parent = outer;
     CHECK(Prefab_Save(outer, "prefabs/_test_outer.prefab"), "save outer");
-    text = LoadFileText(DATA_DIR "/prefabs/_test_outer.prefab");
+    text = LoadFileText(Data_Path("prefabs/_test_outer.prefab"));
     CHECK(strstr(text, "prefab=\"prefabs/_test_pair.prefab\"") != NULL, "nested instance kept as instance");
     UnloadFileText(text);
     int o2 = Prefab_Instantiate("prefabs/_test_outer.prefab", Scene_Root());
@@ -92,14 +93,14 @@ int main(void)
     CHECK(all == 3, "nested flattened: %d", all);
 
     // restore the crate prefab
-    SaveFileText(DATA_DIR "/prefabs/crate.prefab", orig);
+    SaveFileText(Data_Path("prefabs/crate.prefab"), orig);
     UnloadFileText(orig);
-    remove(DATA_DIR "/prefabs/_test_pair.prefab"); remove(DATA_DIR "/prefabs/_test_outer.prefab"); remove(path);
+    remove(Data_Path("prefabs/_test_pair.prefab")); remove(Data_Path("prefabs/_test_outer.prefab")); remove(path);
     Prefab_ReloadAll();
 
     // ---- Lua prefab API ----
     Play_DefaultScene();
-    SaveFileText(DATA_DIR "/scripts/_inst_t.lua",
+    SaveFileText(Data_Path("scripts/_inst_t.lua"),
         "function on_start(self)\n"
         "  local c = scene.instantiate('prefabs/crate.prefab')\n"
         "  assert(c.prefab == 'prefabs/crate.prefab', 'prefab field')\n"
@@ -117,7 +118,7 @@ int main(void)
     for (int f = 0; f < 6; f++) Play_Update(&s, 1.0f/60, false);
     CHECK(Alive() == before2 + 1, "scene.instantiate");
     Play_End(&s);
-    remove(DATA_DIR "/scripts/_inst_t.lua");
+    remove(Data_Path("scripts/_inst_t.lua"));
 
     CHECK(errors == 0, "%d script errors", errors);
     return Test_Close("prefab_test");

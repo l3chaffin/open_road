@@ -1,13 +1,13 @@
 #!/bin/sh
 # Runs the tests that `make test` built, inside build/tests/run: a fresh copy of
-# game_files/models, scripts and prefabs, so tests can write files freely.
+# game_files/models, scripts, prefabs and project.ini, so tests can write files freely.
 # Usage (from the project folder): sh tests/run_tests.sh model comp ... docs
 # Each test's full output goes to build/tests/<name>.log; only failures are printed in full.
 
 cd build/tests || exit 1
 rm -rf run
 mkdir -p run/game_files || exit 1
-cp -r ../../game_files/models ../../game_files/scripts ../../game_files/prefabs run/game_files/ || exit 1
+cp -r ../../game_files/models ../../game_files/scripts ../../game_files/prefabs ../../game_files/project.ini run/game_files/ || exit 1
 cd run
 
 failed=""

@@ -13,8 +13,10 @@
 #include <ctype.h>
 
 static const GameModule *gm;                       // the hosted game
-#define SCENE_PATH (gm->sceneFile)
-#define PLAY_PATH  DATA_DIR "/editor_play.scene"
+static char scenePath[DATA_PATH_MAX], playPath[DATA_PATH_MAX];   // set in main
+#define SCENE_PATH scenePath
+#define PLAY_PATH  playPath
+static const char *GameName(void) { return gm->name ? gm->name : Project_Get()->name; }
 
 // ----------------------------------------------------------------------------
 // State
@@ -140,6 +142,16 @@ static void UCommit(const char *label)
     undoPos = undoCount;
     dirty = true;
     pendN = 0;
+}
+
+// The latest undo step also covers further changes made to id right after it (redo restores them)
+static void URefreshLast(int id)
+{
+    if (undoPos == 0 || undoPos != undoCount) return;
+    UndoEntry *e = &undoStack[undoPos - 1];
+    Object *o = Scene_Get(id);
+    for (int i = 0; i < e->count; i++)
+        if (e->items[i].id == id && o) { Obj_CopyInto(&e->items[i].s1, o); e->items[i].had1 = true; }
 }
 
 static void UCancel(void)          // drop the snapshots of an operation that did not happen
@@ -431,20 +443,6 @@ static bool SameNoCase(const char *a, const char *b, int n)
     return true;
 }
 
-// The path of `file` relative to DATA_DIR, or false if it is not inside that folder
-static bool DataRelativePath(const char *file, char *out, int size)
-{
-    char data[1024], f[1024];
-    snprintf(data, sizeof(data), "%s/%s/", GetWorkingDirectory(), DATA_DIR);
-    snprintf(f, sizeof(f), "%s", file);
-    for (char *s = data; *s; s++) if (*s == '\\') *s = '/';
-    for (char *s = f; *s; s++) if (*s == '\\') *s = '/';
-    int n = (int)strlen(data);
-    if ((int)strlen(f) <= n || !SameNoCase(f, data, n)) return false;
-    snprintf(out, size, "%s", f + n);
-    return true;
-}
-
 // ----------------------------------------------------------------------------
 // Prefabs
 // ----------------------------------------------------------------------------
@@ -473,7 +471,7 @@ static void USnapCreated(void)
 // Places an instance of the prefab file `path` on the ground under viewport point `at`
 static int InstantiateAt(const char *path, int parent, Vector2 at)
 {
-    if (!Prefab_Loaded(path)) { Log(LOG_ERR_C, "%s/%s could not be read (see the log for the reason).", DATA_DIR, path); return -1; }
+    if (!Prefab_Loaded(path)) { Log(LOG_ERR_C, "%s/%s could not be read (see the log for the reason).", Data_Dir(), path); return -1; }
     parent = ParentFor(parent);
     TrackCommit();
     UBegin();
@@ -517,17 +515,17 @@ static void SaveAsPrefab(int id)
     {
         if (k == 1) snprintf(rel, sizeof(rel), "prefabs/%s.prefab", name);
         else snprintf(rel, sizeof(rel), "prefabs/%s_%d.prefab", name, k);
-        if (!FileExists(TextFormat("%s/%s", DATA_DIR, rel))) break;
+        if (!FileExists(TextFormat("%s/%s", Data_Dir(), rel))) break;
     }
     TrackCommit();
     UBegin();
     USnapSubtree(id);
-    if (!Prefab_MakeInstance(id, rel)) { UCancel(); Log(LOG_ERR_C, "Could not write %s/%s.", DATA_DIR, rel); return; }
+    if (!Prefab_MakeInstance(id, rel)) { UCancel(); Log(LOG_ERR_C, "Could not write %s/%s.", Data_Dir(), rel); return; }
     USnapCreated();
     sel = id;
     UCommit(TextFormat("Save as Prefab: %s", o->name));
     TrackReset();
-    Log(LOG_OK_C, "Saved %s/%s. '%s' is now an instance of it: drop the file on the viewport or use + > Prefab... to place more.", DATA_DIR, rel, o->name);
+    Log(LOG_OK_C, "Saved %s/%s. '%s' is now an instance of it: drop the file on the viewport or use + > Prefab... to place more.", Data_Dir(), rel, o->name);
 }
 
 static void RevertInstance(int id)
@@ -563,12 +561,12 @@ static void ApplyInstance(int id)
     if (playing || !Scene_Get(id)) return;
     TrackCommit();
     char path[OBJ_NAME]; snprintf(path, sizeof(path), "%s", Scene_Get(id)->prefab);
-    if (!Prefab_Apply(id)) { Log(LOG_ERR_C, "Could not write %s/%s.", DATA_DIR, path); return; }
+    if (!Prefab_Apply(id)) { Log(LOG_ERR_C, "Could not write %s/%s.", Data_Dir(), path); return; }
     ClearUndo();
     dirty = true;
     if (!Scene_Get(sel)) sel = id;
     TrackReset();
-    Log(LOG_OK_C, "Saved %s's changes to %s/%s; every instance of it was updated (undo history cleared).", Scene_Get(id)->name, DATA_DIR, path);
+    Log(LOG_OK_C, "Saved %s's changes to %s/%s; every instance of it was updated (undo history cleared).", Scene_Get(id)->name, Data_Dir(), path);
 }
 
 // Prefab files changed on disk (by Apply in another editor, a text editor...): update instances
@@ -582,8 +580,45 @@ static void PollPrefabs(void)
     TrackReset();
     Log(LOG_OK_C, "A prefab file changed: updated %d instance%s (undo history cleared).", n, n == 1 ? "" : "s");
 }
+// A dropped sound file (copied into the data folder's sounds folder if it is outside the data
+// folder) becomes a group node with an AudioSource on the ground under viewport point `at`
+static bool ImportSound(const char *path, int parent, Vector2 at)
+{
+    char rel[OBJ_NAME + 64];
+    if (!Data_RelativePath(path, rel, sizeof(rel)))
+    {
+        snprintf(rel, sizeof(rel), "sounds/%s", GetFileName(path));
+        if (strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the file name is too long (at most %d characters).", GetFileName(path), OBJ_NAME - 8); return false; }
+        char dst[DATA_PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s", Data_Path(rel));
+        if (FileExists(dst)) Log(LOG_INFO_C, "%s already exists - using it (replace that file to change the sound).", dst);
+        else
+        {
+            int size = 0;
+            unsigned char *bytes = LoadFileData(path, &size);
+            MakeDirectory(Data_Path("sounds"));
+            bool ok = bytes && SaveFileData(dst, bytes, size);
+            UnloadFileData(bytes);
+            if (!ok) { Log(LOG_ERR_C, "Could not copy %s to %s.", GetFileName(path), dst); return false; }
+            Log(LOG_OK_C, "Imported %s", dst);
+        }
+    }
+    if (strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the path is too long (at most %d characters inside %s).", rel, OBJ_NAME - 1, Data_Dir()); return false; }
+    int id = CreateObjectAt(CLS_NODE3D, parent, at, NULL);
+    if (id < 0) return false;
+    Object *o = Scene_Get(id);
+    AudioData *ad = (AudioData *)Obj_AddComp(o, COMP_AUDIO);
+    if (ad) snprintf(ad->path, OBJ_NAME, "%s", rel);
+    snprintf(o->name, OBJ_NAME, "%s", GetFileNameWithoutExt(rel));
+    Scene_UniqueName(id);
+    URefreshLast(id);               // one undo step with the creation
+    TrackReset();
+    if (!Audio_SoundLoaded(rel) && Audio_Ready()) Log(LOG_ERR_C, "%s could not be read as a sound.", rel);
+    return true;
+}
+
 // Files dropped on the window: model files become Model nodes on the ground under the mouse.
-// Files from outside DATA_DIR are copied into DATA_DIR/models first.
+// Files from outside the data folder are copied into its models (or sounds) folder first.
 static void ImportDroppedFiles(void)
 {
     if (!IsFileDropped()) return;
@@ -603,43 +638,51 @@ static void ImportDroppedFiles(void)
         {
             char rel[OBJ_NAME + 64];
             if (playing) { Log(LOG_WARN_C, "Stop playing before placing prefabs."); break; }
-            if (!DataRelativePath(path, rel, sizeof(rel)) || strlen(rel) >= OBJ_NAME)
+            if (!Data_RelativePath(path, rel, sizeof(rel)) || strlen(rel) >= OBJ_NAME)
             {
-                Log(LOG_WARN_C, "%s: prefabs must be inside %s (save them with Save as Prefab, or copy them into %s/prefabs).", GetFileName(path), DATA_DIR, DATA_DIR);
+                Log(LOG_WARN_C, "%s: prefabs must be inside %s (save them with Save as Prefab, or copy them into %s/prefabs).", GetFileName(path), Data_Dir(), Data_Dir());
                 continue;
             }
             if (InstantiateAt(rel, parent, (Vector2){ at.x + made*30.0f, at.y }) >= 0) made++;
             continue;
         }
+        bool sound = false;
+        for (int k = 0; k < 4; k++) if (ext && SameNoCase(ext, Audio_Extensions[k], -1)) sound = true;
+        if (sound)
+        {
+            if (playing) { Log(LOG_WARN_C, "Stop playing before importing sounds."); break; }
+            if (ImportSound(path, parent, (Vector2){ at.x + made*30.0f, at.y })) made++;
+            continue;
+        }
         bool known = false;
         for (int k = 0; k < 3; k++) if (ext && SameNoCase(ext, Res_ModelExtensions[k], -1)) known = true;
-        if (!known) { Log(LOG_WARN_C, "%s: not a model or prefab file (use .glb, .gltf, .obj or .prefab).", GetFileName(path)); continue; }
+        if (!known) { Log(LOG_WARN_C, "%s: not a model, sound or prefab file (use .glb, .gltf, .obj, .wav, .ogg, .mp3, .flac or .prefab).", GetFileName(path)); continue; }
         if (playing) { Log(LOG_WARN_C, "Stop playing before importing models."); break; }
         char rel[OBJ_NAME + 64];
-        if (!DataRelativePath(path, rel, sizeof(rel)))
+        if (!Data_RelativePath(path, rel, sizeof(rel)))
         {
             if (SameNoCase(ext, ".gltf", -1))
             {
-                Log(LOG_WARN_C, "%s: a .gltf file uses separate .bin and texture files. Copy them all into %s/models, then drop the .gltf from there (or export a .glb).", GetFileName(path), DATA_DIR);
+                Log(LOG_WARN_C, "%s: a .gltf file uses separate .bin and texture files. Copy them all into %s/models, then drop the .gltf from there (or export a .glb).", GetFileName(path), Data_Dir());
                 continue;
             }
             snprintf(rel, sizeof(rel), "models/%s", GetFileName(path));
-            char dst[OBJ_NAME + 128];
-            snprintf(dst, sizeof(dst), "%s/%s", DATA_DIR, rel);
+            char dst[DATA_PATH_MAX];
+            snprintf(dst, sizeof(dst), "%s/%s", Data_Dir(), rel);
             if (strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the file name is too long (at most %d characters).", GetFileName(path), OBJ_NAME - 8); continue; }
             if (FileExists(dst)) Log(LOG_INFO_C, "%s already exists - using it (edit or replace that file to update the model).", dst);
             else
             {
                 int size = 0;
                 unsigned char *bytes = LoadFileData(path, &size);
-                MakeDirectory(DATA_DIR "/models");
+                MakeDirectory(Data_Path("models"));
                 bool ok = bytes && SaveFileData(dst, bytes, size);
                 UnloadFileData(bytes);
                 if (!ok) { Log(LOG_ERR_C, "Could not copy %s to %s.", GetFileName(path), dst); continue; }
                 Log(LOG_OK_C, "Imported %s", dst);
             }
         }
-        if (strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the path is too long (at most %d characters inside %s).", rel, OBJ_NAME - 1, DATA_DIR); continue; }
+        if (strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the path is too long (at most %d characters inside %s).", rel, OBJ_NAME - 1, Data_Dir()); continue; }
         Vector2 p = { at.x + made*30.0f, at.y };
         if (CreateObjectAt(CLS_MODEL, parent, p, rel) >= 0) made++;
         const ModelRes *r = Res_Model(rel);
@@ -755,7 +798,7 @@ static void PlayInWindow(void)
     TrackCommit();
     if (!FileExists(gm->exeName)) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
     if (!Scene_Save(PLAY_PATH)) { Log(LOG_ERR_C, "Could not write %s", PLAY_PATH); return; }
-    system(TextFormat("start \"%s\" %s --scene " PLAY_PATH, gm->name, gm->exeName));
+    system(TextFormat("start \"%s\" %s --project \"%s\" --scene editor_play.scene", GameName(), gm->exeName, Data_Dir()));
     Log(LOG_OK_C, "Launched %s in a new window (current scene, including unsaved changes).", gm->exeName);
 }
 
@@ -922,8 +965,8 @@ static void Icon(int k, Vector2 c, float s, Color col)
 }
 
 // Class icons: classes name an icon (ClassInfo.icon); these are the shapes the editor knows
-enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_COUNT };
-static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car" };
+enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_COUNT };
+static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker" };
 
 static int IconIndex(const char *name)
 {
@@ -1021,6 +1064,15 @@ static void NamedIcon(const char *name, Vector2 c, float s)
             DrawCircleV((Vector2){ c.x, c.y - s*0.55f }, s*0.38f, (Color){ 120, 180, 250, 255 });
             DrawRectangleRounded((Rectangle){ c.x - s*0.6f, c.y - s*0.05f, s*1.2f, s*1.0f }, 0.5f, 4, (Color){ 120, 180, 250, 255 });
             break;
+        case CI_SPEAKER:   // a speaker cone with sound waves
+        {
+            Color sc = { 150, 200, 240, 255 };
+            DrawRectangle((int)(c.x - s*0.9f), (int)(c.y - s*0.3f), (int)(s*0.45f), (int)(s*0.6f), sc);
+            DrawTriangle((Vector2){ c.x - s*0.45f, c.y - s*0.3f }, (Vector2){ c.x - s*0.45f, c.y + s*0.3f }, (Vector2){ c.x + s*0.1f, c.y + s*0.75f }, sc);
+            DrawTriangle((Vector2){ c.x - s*0.45f, c.y - s*0.3f }, (Vector2){ c.x + s*0.1f, c.y + s*0.75f }, (Vector2){ c.x + s*0.1f, c.y - s*0.75f }, sc);
+            DrawRing((Vector2){ c.x + s*0.1f, c.y }, s*0.4f, s*0.4f + 1.6f, -50, 50, 8, sc);
+            DrawRing((Vector2){ c.x + s*0.1f, c.y }, s*0.8f, s*0.8f + 1.6f, -50, 50, 8, sc);
+        } break;
         case CI_CAR:
             DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.2f, s*2, s*0.7f }, 0.4f, 4, (Color){ 240, 90, 90, 255 });
             DrawRectangleRounded((Rectangle){ c.x - s*0.5f, c.y - s*0.65f, s*1.0f, s*0.6f }, 0.4f, 4, (Color){ 240, 90, 90, 255 });
@@ -1599,7 +1651,7 @@ static void OpenAddNodeMenu(int menuId, Vector2 pos, bool withNode)
 static void OpenPrefabMenu(int menuId, Vector2 pos)
 {
     prefabMenuCount = Res_ListFiles(Prefab_Extensions, 1, prefabMenuPaths, MAX_PREFAB_MENU);
-    if (prefabMenuCount == 0) { Log(LOG_WARN_C, "No prefabs in %s yet: right-click a node > Save as Prefab to make one.", DATA_DIR); return; }
+    if (prefabMenuCount == 0) { Log(LOG_WARN_C, "No prefabs in %s yet: right-click a node > Save as Prefab to make one.", Data_Dir()); return; }
     for (int i = 0; i < prefabMenuCount; i++) prefabMenuNames[i] = prefabMenuPaths[i];
     UI_OpenMenu(menuId, pos, prefabMenuNames, prefabMenuCount);
 }
@@ -1626,7 +1678,7 @@ static void DrawRibbon(void)
     int sw = GetScreenWidth();
     // Title bar
     DrawRectangle(0, 0, sw, TITLE_H, COL_BG);
-    const char *title = TextFormat("%s Editor", gm->name);
+    const char *title = TextFormat("%s Editor", GameName());
     float titleW = UI_TextWidth(title, 15);
     Vector2 logo = { 17, TITLE_H*0.5f };              // a diamond road sign
     DrawPoly(logo, 4, 8, 0, COL_ACCENT);
@@ -2081,11 +2133,11 @@ static int fileMenuActions = 0, fileMenuNew = -1, fileMenuOpen = -1;   // entrie
 static char fileMenuOpenLabel[OBJ_NAME + 8];
 static bool fileMenuNewBuild;           // "New script..." writes a build script (ProceduralMesh)
 
-// Opens a file under DATA_DIR with the program Windows associates with it (e.g. a text editor for .lua)
+// Opens a file in the data folder with the program Windows associates with it (e.g. a text editor for .lua)
 static void OpenDataFile(const char *path)
 {
-    char full[OBJ_NAME + 64];
-    snprintf(full, sizeof(full), "%s/%s", DATA_DIR, path);
+    char full[DATA_PATH_MAX];
+    snprintf(full, sizeof(full), "%s/%s", Data_Dir(), path);
     if (!FileExists(full)) { Log(LOG_ERR_C, "%s not found.", full); return; }
     if (strpbrk(full, "\"%^")) { Log(LOG_ERR_C, "Cannot open %s: unusual characters in the name.", full); return; }
     for (char *s = full; *s; s++) if (*s == '/') *s = '\\';
@@ -2114,15 +2166,15 @@ static void NewScriptFor(char *path, bool build)
         if (build ? Script_NewBuildFile(rel) : Script_NewFile(rel))
         {
             snprintf(path, OBJ_NAME, "%s", rel);
-            if (build) Log(LOG_OK_C, "Created %s/%s. Click ... > Open to edit it; the mesh is rebuilt each time you save.", DATA_DIR, rel);
-            else Log(LOG_OK_C, "Created %s/%s. Click ... > Open to edit it; it reloads while playing when you save.", DATA_DIR, rel);
+            if (build) Log(LOG_OK_C, "Created %s/%s. Click ... > Open to edit it; the mesh is rebuilt each time you save.", Data_Dir(), rel);
+            else Log(LOG_OK_C, "Created %s/%s. Click ... > Open to edit it; it reloads while playing when you save.", Data_Dir(), rel);
             return;
         }
-        char full[OBJ_NAME + 64];
-        snprintf(full, sizeof(full), "%s/%s", DATA_DIR, rel);
+        char full[DATA_PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", Data_Dir(), rel);
         if (!FileExists(full)) break;           // could not write it
     }
-    Log(LOG_ERR_C, "Could not create a script file in %s/scripts.", DATA_DIR);
+    Log(LOG_ERR_C, "Could not create a script file in %s/scripts.", Data_Dir());
 }
 
 // Add or remove a component on the selected object (one undo step each)
@@ -2189,7 +2241,7 @@ static float PropRow(const PropDesc *p, void *data, float x, float y, float w, i
         case PT_STRING: UI_TextField(UID(pid, 0), f, base, OBJ_NAME, NULL); break;
         case PT_FILE:
         {
-            // Path field plus a "..." button listing the matching files under DATA_DIR
+            // Path field plus a "..." button listing the matching files in the data folder
             Rectangle tf = { f.x, f.y, f.width - 30, f.height }, bt = { f.x + f.width - 27, f.y, 27, f.height };
             UI_TextField(UID(pid, 0), tf, base, OBJ_NAME, "(none)");
             bool isBuild = p->enumNames == ProcMesh_Extensions;
@@ -2208,7 +2260,7 @@ static float PropRow(const PropDesc *p, void *data, float x, float y, float w, i
                 for (int i = 0; i < fileMenuCount; i++) fileMenuNames[fileMenuActions + i] = fileMenuPaths[i];
                 fileMenuPid = pid; fileMenuObj = sel;
                 UI_OpenMenu(0x6300, (Vector2){ f.x, f.y + f.height }, fileMenuNames, fileMenuActions + fileMenuCount);
-                if (fileMenuCount == 0 && !isScript) Log(LOG_WARN_C, "No matching files in %s (drop a model file on the viewport to import one).", DATA_DIR);
+                if (fileMenuCount == 0 && !isScript) Log(LOG_WARN_C, "No matching files in %s (drop a model file on the viewport to import one).", Data_Dir());
             }
             if (fileMenuPid == pid && fileMenuObj == sel)
             {
@@ -2657,15 +2709,17 @@ static int ShotFind(const char *name)
 
 int main(int argc, char **argv)
 {
-    ChangeDirectory(GetApplicationDirectory());
-    MakeDirectory(SHOT_DIR);
+    bool projectOk = Project_LoadFromArgs(argc, argv);   // also makes the executable's folder current
     gm = GameModule_Get();
+    snprintf(scenePath, sizeof(scenePath), "%s", Data_Path(gm->sceneFile ? gm->sceneFile : Project_Get()->mainScene));
+    snprintf(playPath, sizeof(playPath), "%s", Data_Path("editor_play.scene"));
     // HIGHDPI: all layout is in DPI-independent units, so the UI keeps its size at 150%/200% scaling
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
-    InitWindow(1600, 940, TextFormat("%s Editor", gm->name));
+    InitWindow(1600, 940, TextFormat("%s Editor", GameName()));
     Window_FitToMonitor();
     SetExitKey(KEY_NULL);
     SetTargetFPS(144);
+    Audio_Init();
 
     BeginDrawing();
     ClearBackground(COL_BG);
@@ -2679,7 +2733,9 @@ int main(int argc, char **argv)
     Scene_Sync();
     BuildChildren();
     Script_SetLogFunc(ScriptLog);
-    Log(LOG_INFO_C, "Welcome to the %s Editor. See the Shortcuts tab for the controls.", gm->name);
+    Log(LOG_INFO_C, "Welcome to the %s Editor. See the Shortcuts tab for the controls.", GameName());
+    if (!projectOk) Log(LOG_WARN_C, "Project folder %s not found: start the editor with --project <folder>.", Data_Dir());
+    else Log(LOG_INFO_C, "Project: %s (%s)", Project_Get()->name, Data_Dir());
 
     // Start the camera looking at the game's focus object (the car), else the scene root
     int cid = -1;
@@ -2691,7 +2747,9 @@ int main(int argc, char **argv)
     if (cid < 0) cid = Scene_Root();
     if (cid >= 0) { ec.pivot = Scene_WorldPos(cid); ec.yaw = Scene_Get(cid)->rot.y*DEG2RAD + 2.4f; ec.pitch = 0.35f; ec.dist = 18; }
 
-    bool shotMode = (argc > 1 && strcmp(argv[1], "--shot") == 0);
+    bool shotMode = false;
+    for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--shot") == 0) shotMode = true;
+    if (shotMode) MakeDirectory(Data_Path("screenshots"));
     int frame = 0;
     MaximizeWindow();
 
@@ -2766,11 +2824,11 @@ int main(int argc, char **argv)
         {
             frame++;
             if (frame == 30) { int t = ShotFind("House1"); Select(t >= 0 ? t : cid); FocusSelection(); tool = TOOL_MOVE; }
-            if (frame == 90) TakeScreenshot(SHOT_DIR "/editor_shot1.png");
+            if (frame == 90) TakeScreenshot(Data_Path("screenshots/editor_shot1.png"));
             if (frame == 91) { int c = ShotFind("Car"); Select(c >= 0 ? c : cid); FocusSelection(); tool = TOOL_ROTATE; leftTab = 1; bottomTab = 2; previewHour = 20.5f; previewFollow = false; }
-            if (frame == 150) TakeScreenshot(SHOT_DIR "/editor_shot2.png");
+            if (frame == 150) TakeScreenshot(Data_Path("screenshots/editor_shot2.png"));
             if (frame == 151) { PlayInViewport(); }
-            if (frame == 220) TakeScreenshot(SHOT_DIR "/editor_shot3.png");
+            if (frame == 220) TakeScreenshot(Data_Path("screenshots/editor_shot3.png"));
             if (frame == 221)       // components: a House with an added Lamp, and the Add Component menu open
             {
                 StopPlaying();
@@ -2783,7 +2841,7 @@ int main(int argc, char **argv)
                 inspScroll = 1e6f;
             }
             if (frame == 230) openAddMenu = true;
-            if (frame == 290) TakeScreenshot(SHOT_DIR "/editor_shot4.png");
+            if (frame == 290) TakeScreenshot(Data_Path("screenshots/editor_shot4.png"));
             if (frame == 291)       // models: the imported windmill selected, the model cache in Scene Info
             {
                 UI_ClosePopup();
@@ -2793,7 +2851,7 @@ int main(int argc, char **argv)
                 tool = TOOL_MOVE; bottomTab = 1; previewHour = 16.5f; inspScroll = 0;
                 sectionClosed[CLS_NODE3D] = false;
             }
-            if (frame == 350) TakeScreenshot(SHOT_DIR "/editor_shot5.png");
+            if (frame == 350) TakeScreenshot(Data_Path("screenshots/editor_shot5.png"));
             if (frame == 351)       // scripting: the windmill's Sails with their Script component, then play and stop
             {
                 int s = ShotFind("Sails");
@@ -2801,7 +2859,7 @@ int main(int argc, char **argv)
                 bottomTab = 0;
             }
             if (frame == 352) PlayInViewport();
-            if (frame == 420) TakeScreenshot(SHOT_DIR "/editor_shot6.png");
+            if (frame == 420) TakeScreenshot(Data_Path("screenshots/editor_shot6.png"));
             if (frame == 421) StopPlaying();
             if (frame == 425)
             {
@@ -2816,14 +2874,14 @@ int main(int argc, char **argv)
                 sectionClosed[CLS_NODE3D] = sectionClosed[CLS_NODE] = compClosed[COMP_MODEL] = true;   // the Collider override in view
                 { int pc = Comp_ByName("Prop"); if (pc >= 0) compClosed[pc] = true; }
             }
-            if (frame == 486) TakeScreenshot(SHOT_DIR "/editor_shot7.png");
+            if (frame == 486) TakeScreenshot(Data_Path("screenshots/editor_shot7.png"));
             if (frame == 487)       // the Add Node menu's prefab list
             {
                 sectionClosed[CLS_NODE3D] = sectionClosed[CLS_NODE] = compClosed[COMP_MODEL] = false;
                 { int pc = Comp_ByName("Prop"); if (pc >= 0) compClosed[pc] = false; }
                 OpenPrefabMenu(0x3010, (Vector2){ leftRect.x + 30, leftRect.y + 60 });
             }
-            if (frame == 520) TakeScreenshot(SHOT_DIR "/editor_shot8.png");
+            if (frame == 520) TakeScreenshot(Data_Path("screenshots/editor_shot8.png"));
             if (frame == 521)
             {
                 UI_ClosePopup();
@@ -2844,7 +2902,7 @@ int main(int argc, char **argv)
             if (frame == 560 || frame == 600 || frame == 640)
             {
                 TraceLog(LOG_WARNING, "SHOT: width %d ribbon step %d scroll max %.0f", GetScreenWidth(), rbLevel, rbLevelW[2] - GetScreenWidth());
-                TakeScreenshot(frame == 560 ? SHOT_DIR "/editor_shot9.png" : (frame == 600 ? SHOT_DIR "/editor_shot10.png" : SHOT_DIR "/editor_shot11.png"));
+                TakeScreenshot(frame == 560 ? Data_Path("screenshots/editor_shot9.png") : (frame == 600 ? Data_Path("screenshots/editor_shot10.png") : Data_Path("screenshots/editor_shot11.png")));
                 UI_ClosePopup();
             }
             if (frame == 641)       // full width again: a Shape part of a house selected (the Shape inspector)
@@ -2861,14 +2919,14 @@ int main(int argc, char **argv)
                 tool = TOOL_SELECT; inspScroll = 0; previewHour = 19.5f; leftTab = 0; bottomTab = 0;
                 sectionClosed[CLS_NODE3D] = true;
             }
-            if (frame == 710) TakeScreenshot(SHOT_DIR "/editor_shot12.png");
+            if (frame == 710) TakeScreenshot(Data_Path("screenshots/editor_shot12.png"));
             if (frame == 711)       // a street lamp's Light part at night (the Light inspector)
             {
                 int l = ShotFind("Light");
                 if (l >= 0) { Select(Scene_Get(l)->parent); FocusSelection(); Select(l); ec.pitch = 0.25f; }
                 previewHour = 22.0f;
             }
-            if (frame == 770) TakeScreenshot(SHOT_DIR "/editor_shot13.png");
+            if (frame == 770) TakeScreenshot(Data_Path("screenshots/editor_shot13.png"));
             if (frame == 771)       // a flower patch: a ProceduralMesh node and its script parameters
             {
                 int f = -1;             // the lowest patch: near the road, not in the snow
@@ -2881,7 +2939,7 @@ int main(int argc, char **argv)
                 previewHour = 14.0f; inspScroll = 0;
                 sectionClosed[CLS_NODE3D] = true;
             }
-            if (frame == 830) TakeScreenshot(SHOT_DIR "/editor_shot14.png");
+            if (frame == 830) TakeScreenshot(Data_Path("screenshots/editor_shot14.png"));
             if (frame == 831)       // collision: a house with its collider's wireframe and the Collider section
             {
                 int h = ShotFind("House1");
@@ -2889,13 +2947,14 @@ int main(int argc, char **argv)
                 tool = TOOL_SELECT; previewHour = 11.0f; inspScroll = 1e6f;
                 sectionClosed[CLS_NODE3D] = true;
             }
-            if (frame == 890) TakeScreenshot(SHOT_DIR "/editor_shot15.png");
+            if (frame == 890) TakeScreenshot(Data_Path("screenshots/editor_shot15.png"));
             if (frame == 891) break;
         }
     }
 
     if (playing) StopPlaying();
     gm->shutdown();
+    Audio_Shutdown();
     Render_Shutdown();
     UI_Shutdown();
     CloseWindow();

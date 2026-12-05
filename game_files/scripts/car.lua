@@ -143,13 +143,13 @@ function on_update(self, dt)
     local driven = n.driven
     local thr, brk, st, hand = 0, 0, 0, false
     if driven then
-        if input.down("w") or input.down("up") then thr = 1 end
-        if input.down("s") or input.down("down") then brk = 1 end
-        if input.down("a") or input.down("left") then st = st + 1 end
-        if input.down("d") or input.down("right") then st = st - 1 end
-        hand = input.down("space")
-        if input.pressed("h") then n.headlights = not n.headlights end
-        if input.pressed("c") and self.parts.shell then set_paint(self, next_paint(self.parts.shell.paint)) end
+        -- actions from project.ini [input] (keys or gamepad; triggers and sticks give values between 0 and 1)
+        thr = input.action_value("throttle")
+        brk = input.action_value("brake")
+        st = input.axis("right", "left")
+        hand = input.action("handbrake")
+        if input.action_pressed("headlights") then n.headlights = not n.headlights end
+        if input.action_pressed("paint") and self.parts.shell then set_paint(self, next_paint(self.parts.shell.paint)) end
     end
 
     -- Steering: less lock at speed

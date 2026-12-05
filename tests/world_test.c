@@ -27,7 +27,7 @@ int main(void)
     Play_Init();
 
     // ---- a terrain from a small height script ----
-    SaveFileText(DATA_DIR "/scripts/_hills.lua",
+    SaveFileText(Data_Path("scripts/_hills.lua"),
         "params = { { \"amp\", 4.0 } }\n"
         "function height(node, x, z) return node.amp * math.sin(x * 0.1) + 0.05 * z end\n");
     Scene_Clear();
@@ -82,7 +82,7 @@ int main(void)
     CHECK(fabsf(p.y - 50) < 0.01f && Scene_GroundHeight(p.x, p.z) > 49.5f, "min_height raises the road and the ground under it (%.2f)", p.y);
 
     // ---- the same from Lua (in a generator, which has the full scene API) ----
-    SaveFileText(DATA_DIR "/scripts/_query.lua",
+    SaveFileText(Data_Path("scripts/_query.lua"),
         "function generate()\n"
         "  local path = scene.all('Path')[1]\n"
         "  local d, q, s = path:path_closest(vec3(10, 0, -30))\n"
@@ -109,7 +109,8 @@ int main(void)
     CHECK(Scene_Environment() && Scene_Environment()->fogDensity > 0, "Scene_Environment");
 
     // ---- saved and loaded ----
-    const char *file = DATA_DIR "/_world_test.scene";
+    char file[DATA_PATH_MAX];
+    snprintf(file, sizeof(file), "%s", Data_Path("_world_test.scene"));
     CHECK(Scene_Save(file), "save");
     char *text = LoadFileText(file);
     CHECK(text && strstr(text, "class=\"Terrain\"") && strstr(text, "amp = 8") && strstr(text, "min_height = 50"), "terrain and path values in the file");
@@ -123,7 +124,7 @@ int main(void)
     remove(file);
 
     // ---- a script error in height() is reported and leaves the terrain flat ----
-    SaveFileText(DATA_DIR "/scripts/_bad.lua", "function height(node, x, z) return nil + 1 end\n");
+    SaveFileText(Data_Path("scripts/_bad.lua"), "function height(node, x, z) return nil + 1 end\n");
     Scene_Clear();
     ter = Scene_Create(CLS_TERRAIN, -1);
     snprintf(TERRAIN_DATA(Scene_Get(ter))->path, OBJ_NAME, "scripts/_bad.lua");
@@ -161,7 +162,7 @@ int main(void)
     Play_GenerateScene("scripts/world.lua");
     CHECK(Vector3Distance(tree1, Scene_WorldPos(Find("Tree1"))) < 0.001f, "the generator is deterministic");
 
-    remove(DATA_DIR "/scripts/_hills.lua"); remove(DATA_DIR "/scripts/_query.lua"); remove(DATA_DIR "/scripts/_bad.lua");
+    remove(Data_Path("scripts/_hills.lua")); remove(Data_Path("scripts/_query.lua")); remove(Data_Path("scripts/_bad.lua"));
     CHECK(errors == 0, "%d script errors", errors);
     return Test_Close("world_test");
 }

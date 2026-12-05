@@ -108,11 +108,11 @@ const char *Script_LastError(float *secondsAgo)
 // ----------------------------------------------------------------------------
 // Script files
 // ----------------------------------------------------------------------------
-static void FullPath(const char *path, char *out, int size) { snprintf(out, size, "%s/%.*s", DATA_DIR, OBJ_NAME, path); }
+static void FullPath(const char *path, char *out, int size) { snprintf(out, size, "%s/%.*s", Data_Dir(), OBJ_NAME, path); }
 
 static long FileTime(const char *path)
 {
-    char full[OBJ_NAME + 64];
+    char full[DATA_PATH_MAX];
     FullPath(path, full, sizeof(full));
     return FileExists(full) ? GetFileModTime(full) : 0;
 }
@@ -134,7 +134,7 @@ static int FileIndex(const char *path)
 // Compiles the file into a function on top of the stack; on failure writes the message and pushes nothing
 static bool LoadChunk(lua_State *S, const char *path, char *err, int errSize)
 {
-    char full[OBJ_NAME + 64], name[OBJ_NAME + 2];
+    char full[DATA_PATH_MAX], name[OBJ_NAME + 2];
     FullPath(path, full, sizeof(full));
     if (!FileExists(full)) { snprintf(err, errSize, "%s: file not found", path); return false; }
     int size = 0;
@@ -193,7 +193,7 @@ static const char *buildTemplate =
 
 static bool NewFileFrom(const char *path, const char *tmpl)
 {
-    char full[OBJ_NAME + 64];
+    char full[DATA_PATH_MAX];
     FullPath(path, full, sizeof(full));
     if (FileExists(full)) return false;
     const char *dir = GetDirectoryPath(full);
@@ -743,33 +743,119 @@ static int CollisionPushCapsule(lua_State *S)
     return PushResult(S, p, hit, n);
 }
 
-static const struct { const char *name; int key; } keyNames[] = {
-    { "space", KEY_SPACE }, { "enter", KEY_ENTER }, { "tab", KEY_TAB }, { "backspace", KEY_BACKSPACE },
-    { "shift", KEY_LEFT_SHIFT }, { "ctrl", KEY_LEFT_CONTROL }, { "alt", KEY_LEFT_ALT },
-    { "up", KEY_UP }, { "down", KEY_DOWN }, { "left", KEY_LEFT }, { "right", KEY_RIGHT },
-};
+// ----------------------------------------------------------------------------
+// Lua API: input (keys, mouse, gamepads and actions; names as in engine.h). Everything reads as
+// up / 0 while the host passes input = false to Script_Update (e.g. the editor has the mouse).
+// ----------------------------------------------------------------------------
+static Rectangle hudView;           // the view of the last Script_DrawHud: mouse positions are relative to it
 
-static int KeyArg(lua_State *S)
+static int KeyArg(lua_State *S, int *key2)          // *key2: the second key the name stands for, or 0
+{
+    *key2 = 0;
+    const char *n = luaL_checkstring(S, 1);
+    int k = Input_KeyByName(n);
+    if (!k) return luaL_error(S, "unknown key '%s'", n);
+    *key2 = Input_KeyByName2(n);
+    return k;
+}
+static int InputDown(lua_State *S) { int k2, k = KeyArg(S, &k2); lua_pushboolean(S, inputOn && (IsKeyDown(k) || (k2 && IsKeyDown(k2)))); return 1; }
+static int InputPressed(lua_State *S) { int k2, k = KeyArg(S, &k2); lua_pushboolean(S, inputOn && (IsKeyPressed(k) || (k2 && IsKeyPressed(k2)))); return 1; }
+static int InputReleased(lua_State *S) { int k2, k = KeyArg(S, &k2); lua_pushboolean(S, inputOn && (IsKeyReleased(k) || (k2 && IsKeyReleased(k2)))); return 1; }
+
+static int MouseArg(lua_State *S)
+{
+    const char *n = luaL_optstring(S, 1, "left");
+    int b = Input_MouseButtonByName(n);
+    if (b < 0) return luaL_error(S, "unknown mouse button '%s'", n);
+    return b;
+}
+static int InputMouseDown(lua_State *S) { int b = MouseArg(S); lua_pushboolean(S, inputOn && IsMouseButtonDown(b)); return 1; }
+static int InputMousePressed(lua_State *S) { int b = MouseArg(S); lua_pushboolean(S, inputOn && IsMouseButtonPressed(b)); return 1; }
+static int InputMouseReleased(lua_State *S) { int b = MouseArg(S); lua_pushboolean(S, inputOn && IsMouseButtonReleased(b)); return 1; }
+static int InputMousePosition(lua_State *S)       // x, y in pixels from the HUD view's top left
+{
+    Vector2 m = GetMousePosition();
+    lua_pushnumber(S, m.x - hudView.x);
+    lua_pushnumber(S, m.y - hudView.y);
+    return 2;
+}
+static int InputMouseDelta(lua_State *S)
+{
+    Vector2 d = inputOn ? GetMouseDelta() : (Vector2){ 0 };
+    lua_pushnumber(S, d.x);
+    lua_pushnumber(S, d.y);
+    return 2;
+}
+static int InputWheel(lua_State *S) { lua_pushnumber(S, inputOn ? GetMouseWheelMove() : 0.0f); return 1; }
+
+static int PadIndex(lua_State *S, int idx) { return (int)luaL_optinteger(S, idx, 0); }
+static int PadButtonArg(lua_State *S)
 {
     const char *n = luaL_checkstring(S, 1);
-    if (n[0] && !n[1])
-    {
-        char c = n[0];
-        if (c >= 'a' && c <= 'z') return KEY_A + (c - 'a');
-        if (c >= 'A' && c <= 'Z') return KEY_A + (c - 'A');
-        if (c >= '0' && c <= '9') return KEY_ZERO + (c - '0');
-    }
-    if ((n[0] == 'f' || n[0] == 'F') && n[1] >= '1' && n[1] <= '9')
-    {
-        int k = atoi(n + 1);
-        if (k >= 1 && k <= 12) return KEY_F1 + k - 1;
-    }
-    for (size_t i = 0; i < sizeof(keyNames)/sizeof(keyNames[0]); i++) if (strcmp(keyNames[i].name, n) == 0) return keyNames[i].key;
-    return luaL_error(S, "unknown key '%s'", n);
+    int b = Input_PadButtonByName(n);
+    if (!b) return luaL_error(S, "unknown gamepad button '%s'", n);
+    return b;
+}
+static bool PadOk(int pad) { return inputOn && IsGamepadAvailable(pad); }
+static int InputPadConnected(lua_State *S) { lua_pushboolean(S, IsGamepadAvailable(PadIndex(S, 1))); return 1; }
+static int InputPadDown(lua_State *S) { int b = PadButtonArg(S), p = PadIndex(S, 2); lua_pushboolean(S, PadOk(p) && IsGamepadButtonDown(p, b)); return 1; }
+static int InputPadPressed(lua_State *S) { int b = PadButtonArg(S), p = PadIndex(S, 2); lua_pushboolean(S, PadOk(p) && IsGamepadButtonPressed(p, b)); return 1; }
+static int InputPadReleased(lua_State *S) { int b = PadButtonArg(S), p = PadIndex(S, 2); lua_pushboolean(S, PadOk(p) && IsGamepadButtonReleased(p, b)); return 1; }
+static int InputPadAxis(lua_State *S)
+{
+    const char *n = luaL_checkstring(S, 1);
+    int a = Input_PadAxisByName(n), p = PadIndex(S, 2);
+    if (a < 0) return luaL_error(S, "unknown gamepad axis '%s'", n);
+    lua_pushnumber(S, PadOk(p) ? Input_PadAxis(p, a) : 0.0f);
+    return 1;
 }
 
-static int InputDown(lua_State *S) { int k = KeyArg(S); lua_pushboolean(S, inputOn && IsKeyDown(k)); return 1; }
-static int InputPressed(lua_State *S) { int k = KeyArg(S); lua_pushboolean(S, inputOn && IsKeyPressed(k)); return 1; }
+static int ActionArg(lua_State *S, int idx)
+{
+    const char *n = luaL_checkstring(S, idx);
+    int a = Input_ActionIndex(n);
+    if (a < 0) return luaL_error(S, "unknown action '%s' (add it to the [input] section of project.ini, or call input.bind)", n);
+    return a;
+}
+static int InputAction(lua_State *S) { int a = ActionArg(S, 1); lua_pushboolean(S, inputOn && Input_ActionDown(a)); return 1; }
+static int InputActionPressed(lua_State *S) { int a = ActionArg(S, 1); lua_pushboolean(S, inputOn && Input_ActionPressed(a)); return 1; }
+static int InputActionReleased(lua_State *S) { int a = ActionArg(S, 1); lua_pushboolean(S, inputOn && Input_ActionReleased(a)); return 1; }
+static int InputActionValue(lua_State *S) { int a = ActionArg(S, 1); lua_pushnumber(S, inputOn ? Input_ActionValue(a) : 0.0f); return 1; }
+static int InputAxis(lua_State *S)                 // input.axis(negative_action, positive_action): -1..1
+{
+    int neg = ActionArg(S, 1), pos = ActionArg(S, 2);
+    lua_pushnumber(S, inputOn ? Input_ActionValue(pos) - Input_ActionValue(neg) : 0.0f);
+    return 1;
+}
+static int InputBind(lua_State *S)                 // input.bind(action, "key:space, pad:a")
+{
+    const char *a = luaL_checkstring(S, 1), *b = luaL_checkstring(S, 2);
+    if (!Input_Bind(a, b)) return luaL_error(S, "input.bind('%s', '%s'): a binding was not understood (or too many)", a, b);
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
+// Lua API: audio (engine.h: Audio_*)
+// ----------------------------------------------------------------------------
+static int AudioPlay(lua_State *S) { lua_pushboolean(S, Audio_Play(Script_ToNode(S, 1))); return 1; }
+static int AudioStop(lua_State *S) { Audio_Stop(Script_ToNode(S, 1)); return 0; }
+static int AudioPause(lua_State *S) { Audio_Pause(Script_ToNode(S, 1)); return 0; }
+static int AudioIsPlaying(lua_State *S) { lua_pushboolean(S, Audio_IsPlaying(Script_ToNode(S, 1))); return 1; }
+static int AudioPlaySound(lua_State *S)            // audio.play_sound(path [, volume [, pitch]])
+{
+    const char *p = luaL_checkstring(S, 1);
+    lua_pushboolean(S, Audio_PlayOneShot(p, (float)luaL_optnumber(S, 2, 1), (float)luaL_optnumber(S, 3, 1), NULL, 0));
+    return 1;
+}
+static int AudioPlaySoundAt(lua_State *S)          // audio.play_sound_at(path, pos [, volume [, pitch [, range]]])
+{
+    const char *p = luaL_checkstring(S, 1);
+    Vector3 at = Script_ToVec3(S, 2);
+    lua_pushboolean(S, Audio_PlayOneShot(p, (float)luaL_optnumber(S, 3, 1), (float)luaL_optnumber(S, 4, 1), &at, (float)luaL_optnumber(S, 5, 30)));
+    return 1;
+}
+static int AudioSetVolume(lua_State *S) { Audio_SetMasterVolume((float)luaL_checknumber(S, 1)); return 0; }
+static int AudioReady(lua_State *S) { lua_pushboolean(S, Audio_Ready()); return 1; }
 static int TimeNow(lua_State *S) { lua_pushnumber(S, GetTime() - startTime); return 1; }
 
 static int LogText(lua_State *S, int level)
@@ -792,7 +878,6 @@ static int LogWarn(lua_State *S) { return LogText(S, LOG_WARNING); }
 // Lua API: hud (2D drawing, only inside on_hud; coordinates in pixels from the view's top left)
 // ----------------------------------------------------------------------------
 static bool hudOn = false;
-static Rectangle hudView;
 
 static void HudCheck(lua_State *S) { if (!hudOn) luaL_error(S, "hud functions work only inside on_hud"); }
 static Color HudColor(lua_State *S, int idx) { return lua_isnoneornil(S, idx) ? WHITE : ToColor(S, idx); }
@@ -976,7 +1061,15 @@ static void OpenApi(lua_State *S, bool build)
     // modules
     static const luaL_Reg sceneFns[] = { { "find", SceneFind }, { "all", SceneAll }, { "create", SceneCreate }, { "instantiate", SceneInstantiate }, { "root", SceneRoot }, { "ground_height", SceneGround },
         { "ground_normal", SceneGroundNormal }, { "nearest_path", SceneNearestPath }, { "sync", SceneSync }, { NULL, NULL } };
-    static const luaL_Reg inputFns[] = { { "down", InputDown }, { "pressed", InputPressed }, { NULL, NULL } };
+    static const luaL_Reg inputFns[] = { { "down", InputDown }, { "pressed", InputPressed }, { "released", InputReleased },
+        { "mouse_down", InputMouseDown }, { "mouse_pressed", InputMousePressed }, { "mouse_released", InputMouseReleased },
+        { "mouse_position", InputMousePosition }, { "mouse_delta", InputMouseDelta }, { "wheel", InputWheel },
+        { "pad_connected", InputPadConnected }, { "pad_down", InputPadDown }, { "pad_pressed", InputPadPressed },
+        { "pad_released", InputPadReleased }, { "pad_axis", InputPadAxis }, { "action", InputAction },
+        { "action_pressed", InputActionPressed }, { "action_released", InputActionReleased }, { "action_value", InputActionValue },
+        { "axis", InputAxis }, { "bind", InputBind }, { NULL, NULL } };
+    static const luaL_Reg audioFns[] = { { "play", AudioPlay }, { "stop", AudioStop }, { "pause", AudioPause }, { "is_playing", AudioIsPlaying },
+        { "play_sound", AudioPlaySound }, { "play_sound_at", AudioPlaySoundAt }, { "set_volume", AudioSetVolume }, { "ready", AudioReady }, { NULL, NULL } };
     static const luaL_Reg timeFns[] = { { "now", TimeNow }, { NULL, NULL } };
     static const luaL_Reg collisionFns[] = { { "raycast", CollisionRaycast }, { "overlap_sphere", CollisionOverlap },
         { "push_sphere", CollisionPushSphere }, { "push_capsule", CollisionPushCapsule }, { NULL, NULL } };
@@ -986,6 +1079,7 @@ static void OpenApi(lua_State *S, bool build)
     SetFuncs(S, "collision", collisionFns);
     SetFuncs(S, "scene", sceneFns);
     SetFuncs(S, "input", inputFns);
+    SetFuncs(S, "audio", audioFns);
     SetFuncs(S, "time", timeFns);
     for (int i = 0; i < extraCount; i++)
     {
@@ -1012,6 +1106,9 @@ void Script_Begin(void)
     startTime = GetTime();
     lastPoll = startTime;
     lastError[0] = 0;
+    hudView = (Rectangle){ 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
+    Input_Update();
+    Audio_Begin();                  // the session's sounds
 }
 
 static void DropInstance(int id)
@@ -1050,6 +1147,7 @@ void Script_Update(float dt, bool input)
 {
     if (!L) return;
     inputOn = input;
+    Input_Update();
     ReloadChanged();
     int cap = Scene_Capacity();
     // Match instances to the scene: new scripted nodes, removed nodes, changed files
@@ -1083,6 +1181,7 @@ void Script_Update(float dt, bool input)
     for (int id = 0; id < cap; id++)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) { lua_pushnumber(L, dt); CallHook(id, "on_update", 1); }
     lua_settop(L, 0);
+    Audio_Update();                 // after the scripts: autoplay of nodes they created, sounds of nodes they deleted
 }
 
 void Script_DrawHud(Rectangle view)
@@ -1107,6 +1206,7 @@ void Script_End(void)
     if (!L) return;
     for (int id = 0; id < MAX_OBJECTS; id++)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) CallHook(id, "on_stop", 0);
+    Audio_End();
     lua_close(L);
     L = NULL;
     memset(inst, 0, sizeof(inst));
@@ -1130,7 +1230,7 @@ static void ScriptDescribe(const Object *o, const void *data, char *buf, int siz
     CheckFile(f);
     const ScriptFile *sf = &files[f];
     const Instance *in = &inst[o->id];
-    if (!sf->exists) snprintf(buf, size, "File not found:\n%s/%s", DATA_DIR, sd->path);
+    if (!sf->exists) snprintf(buf, size, "File not found:\n%s", sd->path);
     else if (sf->compileError[0]) snprintf(buf, size, "Syntax error:\n%s", sf->compileError);
     else if (L && in->used && in->failed) snprintf(buf, size, "Stopped by an error:\n%s", sf->runError);
     else if (L && in->used) snprintf(buf, size, "Running.");
@@ -1247,7 +1347,7 @@ static int BuildFile(const char *path, bool quiet)
     sf->buildError[0] = 0;
     if (quiet && t)
     {
-        char full[OBJ_NAME + 64];
+        char full[DATA_PATH_MAX];
         FullPath(path, full, sizeof(full));
         char *text = LoadFileText(full);
         bool mentions = text && strstr(text, "params") != NULL;
@@ -1392,7 +1492,7 @@ static void ProcDescribe(const Object *o, const void *data, char *buf, int size)
     int f = BuildFile(d->path, false);
     if (f < 0) { snprintf(buf, size, "Too many script files (%d).", MAX_SCRIPT_FILES); return; }
     const ScriptFile *sf = &files[f];
-    if (sf->buildTime == 0) snprintf(buf, size, "File not found:\n%s/%s", DATA_DIR, d->path);
+    if (sf->buildTime == 0) snprintf(buf, size, "File not found:\n%s", d->path);
     else if (sf->buildError[0]) snprintf(buf, size, "Build error:\n%s", sf->buildError);
     else if (!sf->hasBuild) snprintf(buf, size, "The file has no build(node, mesh) function.");
     else snprintf(buf, size, "Built by build() in %s.\nRebuilt when a value changes or the file is saved.", GetFileName(d->path));

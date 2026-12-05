@@ -134,7 +134,8 @@ void Play_Update(PlaySession *s, float dt, bool input)
     if (input) s->camDist = Clamp(s->camDist - GetMouseWheelMove()*0.8f, 2.0f, 60.0f);
     if (fabsf(md.x) + fabsf(md.y) > 0.5f) s->camIdle = 0; else s->camIdle += dt;
 
-    // Node scripts move things; Scene_Sync applies what they changed
+    // Node scripts move things; Scene_Sync applies what they changed. Spatial sounds are heard from the camera.
+    Audio_SetListener(s->cam.position, Vector3Subtract(s->cam.target, s->cam.position));
     Script_Update(dt, input && s->cursorLocked);
     Scene_Sync();
 
@@ -329,7 +330,7 @@ void Play_DefaultScene(void)
 // A generated world (scripts/world.lua by default), else the sample world
 bool Play_GenerateScene(const char *script)
 {
-    if (script && script[0] && FileExists(TextFormat("%s/%s", DATA_DIR, script)))
+    if (script && script[0] && FileExists(Data_Path(script)))
     {
         Scene_Clear();
         double t0 = GetTime();

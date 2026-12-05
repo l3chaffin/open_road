@@ -30,7 +30,7 @@ int main(void)
 
     // OBJ: export a mesh and import it again
     Mesh m = GenMeshCylinder(0.5f, 2, 8);
-    ExportMesh(m, DATA_DIR "/models/_test.obj");
+    ExportMesh(m, Data_Path("models/_test.obj"));
     UnloadMesh(m);
     const ModelRes *o = Res_Model("models/_test.obj");
     CHECK(o->ok && fabsf(Size(o).y - 2) < 0.01f && fabsf(Size(o).x - 1) < 0.01f, "OBJ import (%.2f x %.2f)", Size(o).x, Size(o).y);
@@ -44,7 +44,7 @@ int main(void)
     int v = o->version;
     WaitTime(1.2);
     m = GenMeshCube(3, 3, 3);
-    ExportMesh(m, DATA_DIR "/models/_test.obj");
+    ExportMesh(m, Data_Path("models/_test.obj"));
     UnloadMesh(m);
     WaitTime(1.2);
     CHECK(Res_PollChanges() >= 1, "the changed file is noticed");
@@ -56,7 +56,7 @@ int main(void)
     for (int i = 0; i < n; i++) if (strcmp(files[i], "models/_test.obj") == 0) found = 1;
     CHECK(found, "Res_ListFiles lists the new file (%d files)", n);
 
-    remove(DATA_DIR "/models/_test.obj");
+    remove(Data_Path("models/_test.obj"));
     WaitTime(1.1);
     Res_PollChanges();
     CHECK(!Res_Model("models/_test.obj")->ok, "a deleted file becomes a placeholder");

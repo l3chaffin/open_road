@@ -4,7 +4,7 @@
 static char lastLog[512];
 static void LogCb(int level, const char *t) { printf("  [%s] %s\n", level == LOG_ERROR ? "ERR" : level == LOG_WARNING ? "WRN" : "inf", t); snprintf(lastLog, sizeof(lastLog), "%s", t); }
 
-static void Write(const char *path, const char *text) { SaveFileText(TextFormat("%s/%s", DATA_DIR, path), (char *)text); }
+static void Write(const char *path, const char *text) { SaveFileText(Data_Path(path), (char *)text); }
 
 static int Attach(const char *name, const char *script)
 {
@@ -22,7 +22,7 @@ int main(void)
     Play_DefaultScene();
     Scene_Sync();
     Script_SetLogFunc(LogCb);
-    MakeDirectory(DATA_DIR "/scripts");
+    MakeDirectory(Data_Path("scripts"));
 
     Write("scripts/_api.lua",
         "function on_start(self)\n"
@@ -125,6 +125,6 @@ int main(void)
     CHECK(!Script_NewFile("scripts/_new.lua"), "new file twice");
 
     const char *names[] = { "_api", "_err", "_syntax", "_loop", "_reload", "_bad", "_new" };
-    for (int i = 0; i < 7; i++) remove(TextFormat("%s/scripts/%s.lua", DATA_DIR, names[i]));
+    for (int i = 0; i < 7; i++) remove(TextFormat("%s/scripts/%s.lua", Data_Dir(), names[i]));
     return Test_Close("script_test");
 }

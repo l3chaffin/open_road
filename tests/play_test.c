@@ -35,7 +35,7 @@ int main(void)
     CHECK(fabsf(wp.y - bp.y - 6.2f) < 0.01f, "the sails follow the windmill (%.2f m above its base)", wp.y - bp.y);
 
     // game.set_hour / game.hour from a script
-    SaveFileText(DATA_DIR "/scripts/_hour_t.lua", "function on_update(self) game.set_hour(30); assert(game.hour() == 6, 'hour') end\n");
+    SaveFileText(Data_Path("scripts/_hour_t.lua"), "function on_update(self) game.set_hour(30); assert(game.hour() == 6, 'hour') end\n");
     int hn = Scene_Create(CLS_NODE3D, Scene_Root());
     snprintf(((ScriptData *)Obj_AddComp(Scene_Get(hn), COMP_SCRIPT))->path, OBJ_NAME, "scripts/_hour_t.lua");
     Play_End(&s);
@@ -48,7 +48,7 @@ int main(void)
     for (int f = 0; f < 120; f++) Play_Update(&s, 1.0f/60, false);
     printf("120 updates: %.1f ms each, chunk rebuilds %d\n", (GetTime() - t)/120*1000, Scene_ChunkRebuilds());
     Play_End(&s);
-    remove(DATA_DIR "/scripts/_hour_t.lua");
+    remove(Data_Path("scripts/_hour_t.lua"));
     CHECK(errors == 0, "%d script errors", errors);
     return Test_Close("play_test");
 }

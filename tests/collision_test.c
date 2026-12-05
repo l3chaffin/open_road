@@ -195,7 +195,8 @@ int main(void)
     Scene_Sync();
 
     // ---- save and load ----
-    const char *path = DATA_DIR "/_collision.scene";
+    char path[DATA_PATH_MAX];
+    snprintf(path, sizeof(path), "%s", Data_Path("_collision.scene"));
     CHECK(Scene_Save(path) && Scene_Load(path), "save and load");
     Scene_Sync();
     CHECK(Collision_ColliderCount() == 7, "still 7 colliders, got %d", Collision_ColliderCount());
@@ -210,7 +211,7 @@ int main(void)
     CHECK(cf && NearV(cf->center, (Vector3){ 0, -0.5f, 0 }), "center saved");
 
     // ---- the Lua collision table ----
-    SaveFileText(DATA_DIR "/scripts/_probe.lua", (char *)probe);
+    SaveFileText(Data_Path("scripts/_probe.lua"), (char *)probe);
     int probeNode = Scene_Create(CLS_NODE3D, Scene_Root());
     snprintf(((ScriptData *)Obj_AddComp(Scene_Get(probeNode), COMP_SCRIPT))->path, OBJ_NAME, "scripts/_probe.lua");
     Scene_Sync();
@@ -263,7 +264,7 @@ int main(void)
         CHECK(!self, "and ignore = Crate1 skips it");
     }
 
-    remove(DATA_DIR "/scripts/_probe.lua");
+    remove(Data_Path("scripts/_probe.lua"));
     remove(path);
     return Test_Close("collision_test");
 }

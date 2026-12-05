@@ -12,9 +12,96 @@
 #include <stdio.h>
 #include <stddef.h>
 
-// Data files live in game_files/, relative to the folder holding the executables
-#define DATA_DIR        "game_files"
-#define SHOT_DIR        DATA_DIR "/screenshots"
+// ----------------------------------------------------------------------------
+// Projects (project.c)
+//
+// A project is a data folder: scenes, prefabs, scripts, models and sounds, plus an optional
+// project.ini that names the game, its main scene, its window size and its input actions.
+// Every data path in the engine (a Model's file, a script, a prefab) is relative to that folder.
+// Programs pick it with --project <dir>; without it the folder is game_files next to the
+// executables. project.ini is lines of key = value (# starts a comment):
+//   name = My Game
+//   main_scene = main.scene             (relative to the folder; default main.scene)
+//   generator = scripts/world.lua       (builds the scene when main_scene is missing; optional)
+//   window_width = 1600
+//   window_height = 900
+//   [input]                             (named actions: see Input_Bind)
+//   jump = key:space, pad:a
+// ----------------------------------------------------------------------------
+#define OBJ_NAME            48     // longest node name or data path, terminator included
+#define DEFAULT_PROJECT_DIR "game_files"
+#define PROJECT_FILE        "project.ini"
+#define PROJECT_DIR_MAX     400
+#define DATA_PATH_MAX       (PROJECT_DIR_MAX + 128)  // room for the folder plus a data path
+
+typedef struct Project {
+    char dir[PROJECT_DIR_MAX];  // the data folder, '/' separators, no trailing '/'
+    char name[64];              // default: the folder's name
+    char mainScene[OBJ_NAME];    // relative to dir
+    char generator[OBJ_NAME];    // "" = none
+    int windowWidth, windowHeight;
+    bool hasFile;               // project.ini was found and read
+} Project;
+
+// Makes dir the data folder and reads its project.ini, if any (the input actions it defines
+// replace the current ones). False if the folder does not exist; the data folder still changes.
+bool Project_Load(const char *dir);
+// For main(), before anything else: reads --project <dir> (relative to the current folder), changes
+// the current folder to the executable's and loads the project (default: DEFAULT_PROJECT_DIR).
+// False if the folder does not exist.
+bool Project_LoadFromArgs(int argc, char **argv);
+const Project *Project_Get(void);
+const char *Data_Dir(void);                      // Project_Get()->dir
+// Data_Dir()/rel. The result lives in one of 16 rotating buffers: copy it to keep it.
+const char *Data_Path(const char *rel);
+// The path of file (absolute, or relative to the current folder) relative to the data folder;
+// false if it is not inside that folder
+bool Data_RelativePath(const char *file, char *out, int size);
+
+// ----------------------------------------------------------------------------
+// Input (input.c): keys, mouse buttons and gamepads by name, and named actions
+//
+// Key names: "a".."z", "0".."9", "f1".."f12", "space", "enter", "tab", "backspace", "escape",
+// "shift", "ctrl", "alt" (left or right), "up", "down", "left", "right", "insert", "delete",
+// "home", "end", "page_up", "page_down", "minus", "equal", "comma", "period", "slash",
+// "semicolon", "apostrophe", "grave", "backslash", "left_bracket", "right_bracket".
+// Mouse buttons: "left", "right", "middle", "back", "forward".
+// Gamepad buttons (Xbox layout): "a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start",
+// "guide", "left_stick", "right_stick", "dpad_up", "dpad_down", "dpad_left", "dpad_right".
+// Gamepad axes: "left_x", "left_y", "right_x", "right_y" (-1..1, +y is down), "lt", "rt" (0..1).
+//
+// An action is a name ("jump") bound to any number of inputs, written "key:space",
+// "mouse:left", "pad:a", or "pad:left_x+" / "pad:left_y-" for one direction of an axis.
+// An action is down while any of its inputs is; its value is 0..1 (an axis gives how far it
+// is pushed). Gamepad bindings listen to every connected gamepad.
+// ----------------------------------------------------------------------------
+#define MAX_ACTIONS          48
+#define MAX_ACTION_BINDINGS  6
+#define ACTION_NAME          32
+#define PAD_DEADZONE         0.2f    // stick values below this read as 0
+
+int Input_KeyByName(const char *name);           // the KEY_* value, 0 if unknown
+int Input_KeyByName2(const char *name);          // the second key a name stands for (right shift for "shift"), else 0
+int Input_MouseButtonByName(const char *name);   // MOUSE_BUTTON_*, -1 if unknown
+int Input_PadButtonByName(const char *name);     // GAMEPAD_BUTTON_*, 0 if unknown
+int Input_PadAxisByName(const char *name);       // GAMEPAD_AXIS_*, -1 if unknown
+float Input_PadAxis(int pad, int axis);          // with PAD_DEADZONE applied; triggers 0..1
+
+// Adds an input to the action (creating it), e.g. Input_Bind("jump", "key:space"). Several
+// bindings can be given at once, separated by commas. False if a binding is not understood.
+bool Input_Bind(const char *action, const char *bindings);
+void Input_ClearActions(void);
+int Input_ActionCount(void);
+const char *Input_ActionName(int i);
+// The bindings of action i as text ("key:space, pad:a"), "" if i is out of range
+const char *Input_ActionBindings(int i);
+int Input_ActionIndex(const char *action);       // -1 if there is no such action
+bool Input_ActionDown(int action);
+bool Input_ActionPressed(int action);            // went down since the last Input_Update
+bool Input_ActionReleased(int action);
+float Input_ActionValue(int action);             // 0..1
+// Call once a frame, after raylib polled the input (Script_Update does it for play sessions)
+void Input_Update(void);
 
 // ----------------------------------------------------------------------------
 // Helpers
@@ -177,10 +264,9 @@ void DrawPart(Mesh m, Matrix xf, Color c);
 #define MAX_CLASSES          64
 #define MAX_COMPONENT_TYPES  64
 #define MAX_COMPONENTS       8      // per object
-#define OBJ_NAME             48
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -206,8 +292,8 @@ typedef struct Object {
     Component comps[MAX_COMPONENTS];
 } Object;
 
-// PT_FILE is a char[OBJ_NAME] path relative to DATA_DIR; its enumNames list the accepted
-// extensions (e.g. ".glb"), and the editor offers the matching files under DATA_DIR
+// PT_FILE is a char[OBJ_NAME] path relative to the data folder; its enumNames list the accepted
+// extensions (e.g. ".glb"), and the editor offers the matching files in the data folder
 typedef enum { PT_FLOAT, PT_INT, PT_BOOL, PT_VEC3, PT_COLOR, PT_ENUM, PT_STRING, PT_FILE } PropType;
 
 typedef struct PropDesc {
@@ -378,7 +464,7 @@ void Scene_UniqueName(int id);
 extern const char *const Prefab_Extensions[1];      // ".prefab"
 
 int Prefab_Instantiate(const char *path, int parent);   // new instance under parent; returns its root id, or -1
-bool Prefab_Save(int id, const char *path);      // write id and its subtree as a prefab file (path relative to DATA_DIR)
+bool Prefab_Save(int id, const char *path);      // write id and its subtree as a prefab file (path relative to the data folder)
 bool Prefab_MakeInstance(int id, const char *path);     // Prefab_Save, then id becomes an instance of the file (its children become parts)
 int Prefab_InstanceRoot(int id);                 // the instance root id belongs to (itself for a root), or -1
 bool Prefab_IsOverridden(int id, int compType, const PropDesc *p);   // compType -1: a class property
@@ -393,14 +479,14 @@ bool Prefab_Loaded(const char *path);            // the file could be read
 // ----------------------------------------------------------------------------
 // Resources (resource.c): model files loaded once and shared by every node that uses them
 //
-// Paths are relative to DATA_DIR, e.g. "models/windmill.glb". glTF (.gltf, .glb) and OBJ are
+// Paths are relative to the data folder, e.g. "models/windmill.glb". glTF (.gltf, .glb) and OBJ are
 // imported as one static mesh in local space. Material colors, vertex colors and texture
 // colors (sampled once per vertex) are baked into vertex colors; the renderer uses no textures.
 // ----------------------------------------------------------------------------
 #define MAX_MODEL_RES 256
 
 typedef struct ModelRes {
-    char path[OBJ_NAME];        // as requested, relative to DATA_DIR
+    char path[OBJ_NAME];        // as requested, relative to the data folder
     bool ok;                    // false: missing or unreadable file (mesh is a placeholder box)
     MeshBuilder mesh;           // all meshes and nodes of the file, flattened, local space
     BoundingBox bounds;
@@ -414,13 +500,13 @@ int Res_PollChanges(void);                       // reload files changed on disk
 int Res_ModelCount(void);
 const ModelRes *Res_ModelAt(int i);
 void Res_Clear(void);                            // free every cached model
-// Files under DATA_DIR with one of the extensions (".glb"...), as paths relative to DATA_DIR, sorted; returns the count
+// Files in the data folder with one of the extensions (".glb"...), as paths relative to the data folder, sorted; returns the count
 int Res_ListFiles(const char *const *exts, int extCount, char out[][OBJ_NAME], int max);
 extern const char *const Res_ModelExtensions[3];    // ".glb", ".gltf", ".obj"
 
 // The engine's Model component (COMP_MODEL) and class (CLS_MODEL): a node that shows a model file
 typedef struct ModelData {
-    char path[OBJ_NAME];        // relative to DATA_DIR
+    char path[OBJ_NAME];        // relative to the data folder
     Color tint;                 // multiplies the model's colors
     bool snap, castShadow;
 } ModelData;
@@ -515,13 +601,56 @@ int Collision_Wireframe(int id, Vector3 *out, int max);
 bool Collision_FitToGeometry(int id);
 
 // ----------------------------------------------------------------------------
+// Audio (audio.c): the AudioSource component and sound playback
+//
+// A program opens the audio device once with Audio_Init (after InitWindow); without a device every
+// other audio function does nothing, so tests and tools can skip it. Sounds play only during a
+// play session: Script_Begin starts the session's audio, Script_Update updates it (sources with
+// autoplay start on their first update) and Script_End stops every sound.
+// A spatial source is louder near the listener (silent beyond its range) and panned left or right;
+// the host moves the listener with Audio_SetListener (Play_Update puts it at the camera).
+// Sound files (.wav, .ogg, .mp3, .flac) are relative to the data folder and loaded once.
+// ----------------------------------------------------------------------------
+typedef struct AudioData {
+    char path[OBJ_NAME];        // sound file relative to the data folder, e.g. "sounds/engine.ogg"
+    float volume;               // 0..1
+    float pitch;                // 1 = as recorded
+    bool loop;
+    bool autoplay;              // starts when play starts (or when the node is created while playing)
+    bool spatial;
+    float range;                // spatial: meters from the listener at which it fades out
+    bool stream;                // streamed from the file while it plays (long music); else decoded into memory
+} AudioData;
+#define AUDIO_DATA(o) OBJ_COMP(o, COMP_AUDIO, AudioData)
+extern const char *const Audio_Extensions[4];   // ".wav", ".ogg", ".mp3", ".flac"
+
+void Audio_Init(void);                           // opens the audio device; does nothing if it is open
+void Audio_Shutdown(void);                       // frees every sound and closes the device
+bool Audio_Ready(void);                          // the device is open
+void Audio_SetMasterVolume(float v);             // 0..1, every sound
+void Audio_SetListener(Vector3 pos, Vector3 forward);   // up is +Y
+void Audio_Begin(void);                          // start the play session's audio (Script_Begin)
+void Audio_Update(void);                         // autoplay, follow nodes, end sounds of deleted nodes (Script_Update)
+void Audio_End(void);                            // stop every sound (Script_End)
+// The node's AudioSource. Play restarts it from the beginning, or resumes it if it is paused.
+// False if the node has none, its file cannot be loaded, there is no device or no session.
+bool Audio_Play(int id);
+void Audio_Stop(int id);
+void Audio_Pause(int id);
+bool Audio_IsPlaying(int id);
+// Plays a sound file once, not tied to a node (at: a world position for a spatial sound, NULL: not
+// spatial; range as in AudioData). False if it cannot be played.
+bool Audio_PlayOneShot(const char *path, float volume, float pitch, const Vector3 *at, float range);
+bool Audio_SoundLoaded(const char *path);        // the file is loaded and playable (loads it on first use)
+
+// ----------------------------------------------------------------------------
 // Scripting (script.c): Lua 5.5 scripts attached to nodes with the Script component
 //
 // A play session (Script_Begin .. Script_End) has its own Lua state. Each node with a Script
 // component gets a self table and the functions its file defines are called on it:
 // on_start(self), on_update(self, dt), on_stop(self), on_reload(self), and on_hud(self, width,
 // height) while the host draws the HUD (Script_DrawHud). The Lua API (scene, node, vec3, color,
-// input, time, log, hud) is described in docs/scripting.html.
+// input, audio, time, log, hud) is described in docs/scripting.html.
 // The host calls Script_Begin when play starts, Script_Update every frame, then Scene_Sync.
 //
 // Parameters: a file's `params` table (as in build scripts) declares properties of the nodes it
@@ -542,7 +671,7 @@ typedef struct ProcParam {      // a parameter declared by a script's or build s
 } ProcParam;
 
 typedef struct ScriptData {
-    char path[OBJ_NAME];        // .lua file relative to DATA_DIR, e.g. "scripts/spin.lua"
+    char path[OBJ_NAME];        // .lua file relative to the data folder, e.g. "scripts/spin.lua"
     int paramCount;
     ProcParam params[PROC_MAX_PARAMS];   // in the order the file declares them
 } ScriptData;
@@ -572,7 +701,7 @@ bool Script_RunGenerator(const char *path);
 // table declares parameters; they are stored here, edited in the Inspector, saved like other
 // properties and read in Lua as node.<name>. See docs/procedural.html.
 typedef struct ProcMeshData {
-    char path[OBJ_NAME];        // .lua file relative to DATA_DIR, e.g. "scripts/rock.lua"
+    char path[OBJ_NAME];        // .lua file relative to the data folder, e.g. "scripts/rock.lua"
     bool castShadow;
     int paramCount;
     ProcParam params[PROC_MAX_PARAMS];   // in the order the file declares them
@@ -710,9 +839,9 @@ void Play_End(PlaySession *s);                       // stops the node scripts
 // Game module: what a game provides so the editor can host it
 // ----------------------------------------------------------------------------
 typedef struct GameModule {
-    const char *name;                   // shown in window titles
+    const char *name;                   // shown in window titles; NULL: the project's name
     const char *exeName;                // standalone executable, launched by "Play in new window"
-    const char *sceneFile;              // scene the editor opens and saves
+    const char *sceneFile;              // scene the editor opens and saves, relative to the data folder; NULL: the project's main scene
     const char *focusClass;             // class or component name the editor camera starts on (NULL: scene root)
     void (*init)(void);                 // register classes and load world data (window already open)
     void (*shutdown)(void);
@@ -730,7 +859,7 @@ typedef struct GameModule {
 
 // The module the editor hosts. A game defines it to plug itself in. If no object file of the
 // program defines it, the linker takes the engine's default from libengine.a (default_module.c):
-// it edits game_files/main.scene and plays it with the Play_* functions and player.exe.
+// it edits the project's main scene and plays it with the Play_* functions and player.exe.
 const GameModule *GameModule_Get(void);
 
 #endif

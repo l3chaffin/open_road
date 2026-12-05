@@ -1,6 +1,7 @@
 # Makefile for the engine, the player and the editor (raylib + w64devkit on Windows)
 #   make            build player.exe and editor.exe
-#   make run        run the player (plays game_files/main.scene)
+#   make run        run the player (plays the project's main scene; default project: game_files)
+#   make run PROJECT=path/to/folder   (also for make edit) use another project folder
 #   make edit       run the editor
 #   make models     regenerate the sample models in game_files/models
 #   make test       build and run the tests in tests/ (engine, docs examples)
@@ -14,9 +15,12 @@
 #   tools/        small helper programs (make_models.c writes the sample .glb files)
 #   tests/        test programs (make test); tests/docs/ holds the docs' code examples
 #   build/        intermediate object files and libengine.a
-#   game_files/   scenes, models and screenshots used by the apps
+#   game_files/   the sample project: project.ini, scenes, prefabs, scripts, models, sounds
 
 RAYLIB_PATH ?= C:/raylib/raylib/src
+
+# make run / make edit PROJECT=dir: the project folder to open (default: game_files next to the executables)
+PROJECT_ARG := $(if $(PROJECT),--project "$(PROJECT)")
 
 CC      := gcc
 CFLAGS  := -Wall -Wextra -std=c99 -O2 -I$(RAYLIB_PATH) -Isrc/engine
@@ -75,10 +79,10 @@ build/engine build/player build/editor build/lua:
 	mkdir -p $@
 
 run: player.exe
-	./player.exe
+	./player.exe $(PROJECT_ARG)
 
 edit: editor.exe
-	./editor.exe
+	./editor.exe $(PROJECT_ARG)
 
 # Regenerate the sample models in game_files/models (tools/make_models.c)
 models: build/make_models.exe
@@ -90,7 +94,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model comp scene prefab script play lamp proc collision drive world docs
+TESTS       ?= model comp scene prefab script play lamp proc collision drive world project audio docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

@@ -60,7 +60,9 @@ int main(void)
     CHECK(def.objects > 1000 && def.instances > 150, "the world is mostly prefab instances");
     CHECK(def.vertices > 0 && def.obstacles > 50 && def.lights >= 20, "geometry, collision and street lamps");
 
-    const char *a = DATA_DIR "/_scene_a.scene", *b = DATA_DIR "/_scene_b.scene";
+    char a[DATA_PATH_MAX], b[DATA_PATH_MAX];
+    snprintf(a, sizeof(a), "%s", Data_Path("_scene_a.scene"));
+    snprintf(b, sizeof(b), "%s", Data_Path("_scene_b.scene"));
     CHECK(Scene_Save(a));
     CHECK(Scene_Load(a));
     Scene_Sync();

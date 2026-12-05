@@ -2,8 +2,8 @@
 //
 // Each test is a small program that opens a hidden window, checks things with CHECK and
 // returns non-zero if any check failed. `make test` runs every test inside build/tests/run,
-// which holds a fresh copy of game_files/models, scripts and prefabs, so a test may write,
-// change or delete files under DATA_DIR without touching the real project files.
+// which holds a fresh copy of game_files/models, scripts, prefabs and project.ini, so a test may write,
+// change or delete files in the data folder (Data_Dir) without touching the real project files.
 #ifndef TEST_H
 #define TEST_H
 
@@ -41,6 +41,7 @@ static void Test_Open(const char *name)
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(320, 240, name);
     Render_Init();
+    Project_Load(DEFAULT_PROJECT_DIR);      // the copy of game_files: its input actions are used by the sample scripts
 }
 
 // Prints the result line, closes the window and returns the exit code for main.

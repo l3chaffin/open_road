@@ -10,7 +10,7 @@ static void LogCb(int level, const char *t)
     snprintf(logText + n, sizeof(logText) - n, "%s\n", t);
 }
 
-static void Write(const char *path, const char *text) { SaveFileText(TextFormat("%s/%s", DATA_DIR, path), (char *)text); }
+static void Write(const char *path, const char *text) { SaveFileText(Data_Path(path), (char *)text); }
 
 static int Find(const char *name) { for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i) && strcmp(Scene_Get(i)->name, name) == 0) return i; return -1; }
 
@@ -75,7 +75,8 @@ int main(void)
     CHECK(fabs(lr - c1) < 1e-6 && fabs(lh - Hash2(3, 4)) < 1e-6, "random/hash match C (Lua %f %f, C %f %f)", lr, lh, c1, Hash2(3, 4));
 
     // ---- save and load keep the values ----
-    const char *path = DATA_DIR "/_proc.scene";
+    char path[DATA_PATH_MAX];
+    snprintf(path, sizeof(path), "%s", Data_Path("_proc.scene"));
     CHECK(Scene_Save(path));
     char *text = LoadFileText(path);
     CHECK(text && strstr(text, "[component type=\"ProceduralMesh\"]") && strstr(text, "count = 4") && strstr(text, "offset = 0 1 0"), "saved params");
@@ -179,8 +180,8 @@ int main(void)
     }
 
     const char *tmp[] = { "_boxes", "_err", "_write", "_badparams", "_syntax", "_grow" };
-    for (int i = 0; i < 6; i++) remove(TextFormat("%s/scripts/%s.lua", DATA_DIR, tmp[i]));
-    remove(DATA_DIR "/prefabs/_boxes.prefab");
+    for (int i = 0; i < 6; i++) remove(TextFormat("%s/scripts/%s.lua", Data_Dir(), tmp[i]));
+    remove(Data_Path("prefabs/_boxes.prefab"));
     remove(path);
     return Test_Close("proc_test");
 }
