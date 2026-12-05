@@ -3,7 +3,7 @@ build/
 *.exe
 *.o
 *.a
-game_files/screenshots/
+game_files/
 docs/
 thirdparty/
 *.scene
