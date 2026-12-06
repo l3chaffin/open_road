@@ -1,0 +1,49 @@
+// Shared by the scene files (scene*.c) and nothing else:
+//   scene.c        object storage, per-object geometry, transforms and bounds
+//   scene_class.c  the class and component registries, components of an object
+//   scene_draw.c   world settings from the game, chunked batching, Scene_Sync, drawing, picking
+#ifndef SCENE_INTERNAL_H
+#define SCENE_INTERNAL_H
+#include "internal.h"
+
+typedef struct ObjCache {
+    ObjGeometry geo;
+    BoundingBox bounds;
+    bool hasGeom, keyValid;
+    unsigned long long key;     // hash of the class and all component data
+    Matrix world;
+    float snapAccum;
+    int stamp;
+    bool effVisible;
+    int chunk;
+    bool inChunk, chunkCast;
+    Matrix chunkWorld;
+    // Moving objects are drawn on their own, so a chunk is not rebuilt every frame
+    Matrix lastWorld;
+    bool worldSeen, movedLast;  // movedLast: it moved in the sync before
+    int movedAt;                // frameStamp of the last sync that moved it (after moving in the one before too)
+    bool dynamic, dynCast;
+    Mesh dynMesh;               // uploaded copy of geo.mesh while dynamic
+} ObjCache;
+#define DYNAMIC_SYNCS 60        // an object that has not moved for this many syncs goes back into its chunk
+
+// scene.c
+extern Object sceneObjs[MAX_OBJECTS];
+extern ObjCache sceneCache[MAX_OBJECTS];
+extern int sceneObjCount;
+extern int sceneFrameStamp;                 // goes up in Scene_Sync
+void Scene_BuildGeometry(int id);
+unsigned long long Scene_GeometryKey(const Object *o);
+bool Scene_CastsShadow(const Object *o);
+bool Scene_DrawsGeometry(const Object *o);
+void Scene_ComputeWorld(int id, int depth);
+
+// scene_class.c
+bool Scene_PickBox(const Object *o, BoundingBox *out);
+size_t Comp_Size(int type);
+bool Obj_Builds(const Object *o);
+
+// scene_draw.c
+void Scene_ClearChunks(void);               // Scene_Clear: frees and empties every chunk
+
+#endif

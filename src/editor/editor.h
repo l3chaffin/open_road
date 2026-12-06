@@ -1,0 +1,284 @@
+// Shared by the editor's files (src/editor/*.c): state, types and functions used by more than one.
+//   editor.c      state, layout and splitters, shortcuts, the main loop
+//   documents.c   the scene and prefab files open in tabs, the name dialog, saving
+//   undo.c        undo / redo, edit tracking, the selection
+//   ops.c         scene tree helpers, loading, creating, deleting, duplicating, reparenting nodes
+//   prefabs.c     prefab instances: make, apply, revert, unpack, reload changed files
+//   import.c      files dropped on the window
+//   play_mode.c   play in a window or in the viewport
+//   viewport.c    the editor camera, viewport input and drawing
+//   gizmo.c       the move / rotate / scale gizmo, selection boxes, colliders, skeletons
+//   icons.c       icons drawn with shapes
+//   ribbon.c      the ribbon, tooltips, the Add Node and Prefab menus
+//   tree.c        dock tabs, the scene tree, the class list
+//   inspector.c   the inspector
+//   output.c      the output log and the bottom dock's panels
+#ifndef EDITOR_H
+#define EDITOR_H
+#include "engine.h"
+#include "ui.h"
+#include <stdarg.h>
+#include <ctype.h>
+
+// ---- Types and macros (grouped by the file they belong to)
+
+// editor.c
+#define SCENE_PATH (docs[curDoc].path)
+#define PLAY_PATH  playPath
+#define TITLE_H 26
+#define RIBBON_H 84
+#define TOP_H (TITLE_H + RIBBON_H)
+#define TAB_H 28
+#define DOCBAR_H 28        // the document tabs above the viewport
+enum { TOOL_SELECT, TOOL_MOVE, TOOL_ROTATE, TOOL_SCALE };
+typedef struct EdCam { Vector3 pivot; float yaw, pitch, dist, flySpeed; } EdCam;
+
+// output.c
+#define LOG_INFO_C  COL_TEXT
+#define LOG_OK_C    (Color){ 130, 210, 120, 255 }
+#define LOG_WARN_C  (Color){ 240, 190, 90, 255 }
+#define LOG_ERR_C   (Color){ 240, 100, 100, 255 }
+
+// undo.c
+typedef struct UndoItem { int id; bool had0, had1; Object s0, s1; } UndoItem;
+typedef struct UndoEntry { char label[64]; UndoItem *items; int count; int selBefore, selAfter; } UndoEntry;
+#define UNDO_MAX 300
+
+// documents.c
+enum { DOC_SCENE, DOC_PREFAB };
+typedef struct EdDoc {
+    int kind;
+    char path[DATA_PATH_MAX];       // full path of the file
+    char rel[OBJ_NAME];             // the same, relative to the data folder
+    long modTime;                   // the file's time when last loaded or saved (0: no file yet)
+    // kept while the document is not the active one
+    Object *objs; int objCount;
+    UndoEntry *undo; int undoCount, undoPos;
+    int sel; bool dirty;
+    EdCam ec; float previewHour; bool previewFollow; float treeScroll;
+    int prefabGen;                  // Prefab_Generation when it was put away: prefab files reread since then
+    PrefabOverrides *overrides;     // its instances' overrides against the prefabs as they were then
+    bool expanded[MAX_OBJECTS];
+} EdDoc;
+#define MAX_DOCS 12
+
+// ops.c
+#define CHILD(p, k) sortedIds[childStart[p] + (k)]
+
+// documents.c
+enum { NAME_NONE, NAME_SCENE, NAME_PREFAB };
+
+// icons.c
+enum { IC_SAVE, IC_RELOAD, IC_NEW, IC_UNDO, IC_REDO, IC_DUP, IC_DELETE, IC_SELECT, IC_MOVE, IC_ROTATE, IC_SCALE,
+       IC_LOCAL, IC_SNAP, IC_FOCUS, IC_TOP, IC_PLAY, IC_PLAYVP, IC_STOP, IC_ADD, IC_PREFAB, IC_FILE_NEW, IC_OPEN, IC_ANIM, IC_BONES };
+
+// gizmo.c
+enum { GZ_NONE, GZ_MOVE_AXIS, GZ_MOVE_PLANE, GZ_ROTATE, GZ_SCALE_AXIS, GZ_SCALE_UNIFORM };
+typedef struct GizmoDrag {
+    int mode, axis;
+    Vector3 origin, axes[3];
+    Vector3 startPos, startRot, startScale;
+    Vector3 startUnsnapped;
+    Matrix parentWorld;
+    float t0;
+    Vector3 h0, v0;
+    float d0, a0;
+} GizmoDrag;
+
+// ribbon.c
+#define MAX_PREFAB_MENU 40
+
+// documents.c
+enum { REQ_NONE, REQ_OPEN, REQ_NEW, REQ_ACTIVATE, REQ_CLOSE, REQ_SAVE_CLOSE, REQ_SAVE_ALL, REQ_SAVE_ALL_QUIT };
+
+// ---- State (defined in the file named)
+
+// documents.c
+extern EdDoc docs[MAX_DOCS];
+extern int docCount, curDoc;
+extern int docReq, docReqIndex, docReqKind;
+
+// editor.c
+extern const GameModule *gm;                       // the hosted game
+extern char playPath[DATA_PATH_MAX];               // set in main
+extern Rectangle vpRect, leftRect, rightRect, bottomRect;
+extern int splitDrag;
+extern int sel;
+extern bool dirty;
+extern int tool;
+extern bool localSpace, snapOn;
+extern bool expanded[MAX_OBJECTS];
+extern bool sectionClosed[MAX_CLASSES];
+extern EdCam ec;
+extern Camera3D cam;
+extern bool freelook, orbiting;
+extern float previewHour;
+extern bool previewFollow;
+extern bool playing;
+extern bool quitRequested, quitNow;
+extern bool animPreview;    // Animators with Play On Start play in the viewport (an animation session)
+extern bool showBones;       // draw the skeletons of animated models in the selection
+extern int classSel;
+
+// gizmo.c
+extern GizmoDrag gd;
+extern int hoverMode, hoverAxis;
+extern const Color axisCol[3];
+
+// inspector.c
+extern float inspScroll;
+extern bool compClosed[MAX_COMPONENT_TYPES];
+extern bool openAddMenu;        // open the Add Component menu on the next inspector draw
+
+// ops.c
+extern int sortedIds[MAX_OBJECTS], childStart[MAX_OBJECTS], childCount[MAX_OBJECTS];
+extern int rootList[64], rootCount;
+
+// play_mode.c
+extern int playSnapGeneration;      // Scene_Generation when play started: changes if the game loads a scene
+extern bool playLoadWarned;
+
+// ribbon.c
+extern int rbLevel;
+extern float rbLevelW[3];          // width each step needed when last drawn (0: not measured yet)
+extern float rbScroll;
+extern int addMenuCls[MAX_CLASSES];
+extern int addMenuCount;
+extern char prefabMenuPaths[MAX_PREFAB_MENU][OBJ_NAME];
+extern int prefabMenuCount;
+
+// tree.c
+extern float treeScroll;
+extern int treeDragId, treePressId;
+extern int renameId;
+extern int contextId;
+extern double lastClickTime;
+extern int lastClickId;
+extern bool scrollToSel;
+
+// undo.c
+extern UndoEntry undoStack[UNDO_MAX];
+extern int undoCount, undoPos;
+extern UndoItem *pend;
+extern int pendN, pendCap;
+extern char trackLabel[64];
+
+// ---- Functions (defined in the file named)
+
+// documents.c
+bool IsPrefabDoc(void);
+bool DocDirty(int i);
+void AskName(int what, int id, const char *suggested);
+void DrawNameDialog(void);
+void SaveScene(void);
+bool OpenDoc(const char *rel, int kind);
+void ActivateDoc(int i);
+void NewSceneDoc(void);
+void SaveAllDocs(void);
+void RequestCloseDoc(int i);
+void DocRequests(void);
+bool AnyDocDirty(void);
+void OpenFileMenu(int menuId, Vector2 pos);
+void DrawDocTabs(void);
+
+// editor.c
+const char *GameName(void);
+
+// gizmo.c
+void GizmoHitTest(Vector2 m, int *mode, int *axis);
+void GizmoBegin(int mode, int axis);
+void GizmoUpdate(void);
+void GizmoCancel(void);
+void DrawGizmo(void);
+void DrawSelectionBox(int id, Color c);
+void DrawColliders(int id);
+void DrawSkeletons(int id);
+
+// icons.c
+void Arrow(Vector2 a, Vector2 b, float w, Color c);
+void Icon(int k, Vector2 c, float s, Color col);
+void ClassIcon(int cls, Vector2 c, float s);
+void NodeIcon(int id, Vector2 c, float s);
+
+// import.c
+void ImportDroppedFiles(void);
+
+// inspector.c
+void AddComponent(int type);
+void DrawInspector(Rectangle r);
+
+// ops.c
+void BuildChildren(void);
+void CollectSubtree(int id, int *out, int *n, int max);
+void WriteDoc(void);
+void ResetSceneView(void);
+void EmptyScene(void);
+bool IsMainScene(const EdDoc *d);
+void LoadScene(void);
+int ParentFor(int parent);
+void PlaceAt(int id, int parent, Vector2 at);
+int CreateObjectAt(int cls, int parent, Vector2 at, const char *model);
+int CreateObject(int cls, int parent);
+bool SameNoCase(const char *a, const char *b, int n);
+void DeleteSelected(void);
+void DuplicateSelected(void);
+void Reparent(int id, int target, int mode);
+
+// output.c
+void Log(Color c, const char *fmt, ...);
+void ScriptLog(int level, const char *text);
+void DrawOutput(Rectangle r);
+void DrawInfo(Rectangle r);
+void DrawShortcuts(Rectangle r);
+
+// play_mode.c
+void PlayInWindow(void);
+void PlayInViewport(void);
+void StopPlaying(void);
+
+// prefabs.c
+void PartWarning(int id, const char *what);
+int InstantiateAt(const char *path, int parent, Vector2 at);
+void MakePrefab(int id, const char *rel);
+void SaveAsPrefab(int id);
+void RevertInstance(int id);
+void UnpackInstance(int id);
+void ApplyInstance(int id);
+void PollPrefabs(void);
+
+// ribbon.c
+void Tooltip(const char *text, Vector2 pos);
+void DrawTooltip(void);
+void OpenAddNodeMenu(int menuId, Vector2 pos, bool withNode);
+void OpenPrefabMenu(int menuId, Vector2 pos);
+void DrawRibbon(void);
+
+// tree.c
+Rectangle DockTabs(int id, Rectangle r, const char *const *names, int n, int *active);
+void DrawSceneTree(Rectangle r);
+void DrawClasses(Rectangle r);
+
+// undo.c
+void FreeUndoItems(UndoItem *items, int n);
+void UBegin(void);
+void USnap(int id);
+void UCommit(const char *label);
+void URefreshLast(int id);
+void UCancel(void);
+void TrackReset(void);
+void TrackCommit(void);
+void Select(int id);
+void DoUndo(void);
+void DoRedo(void);
+void ClearUndo(void);
+
+// viewport.c
+void UpdateCamera3D(void);
+Ray MouseRay(void);
+bool W2S(Vector3 p, Vector2 *out);
+bool RayTerrain(Ray r, Vector3 *hit);
+void FocusSelection(void);
+void ViewportInput(float dt);
+void DrawViewport(float dt);
+
+#endif

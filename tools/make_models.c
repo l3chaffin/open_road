@@ -1,6 +1,7 @@
 // Writes the sample models in game_files/models as binary glTF (.glb):
 //   windmill.glb  - palette-textured body, material-colored sails on a rotated child node
 //   crate.glb     - vertex-colored wooden crate
+//   robot.glb     - skinned character: 11 bones, clips idle, walk and wave
 // Build and run from the project folder with: make models
 // It is also a small, dependency-free reference for writing glTF 2.0 from C.
 #include "raylib.h"
@@ -310,6 +311,228 @@ static void Crate(void)
     WriteGlb("game_files/models/crate.glb", mats, 1, meshes, 1, nodes, 1, NULL);
 }
 
+
+// ----------------------------------------------------------------------------
+// Skinned, animated model: a blocky robot with 11 bones and three clips
+// ----------------------------------------------------------------------------
+typedef struct Joint { const char *name; int parent; Vector3 head; } Joint;
+enum { J_HIPS, J_SPINE, J_HEAD, J_ARM_L, J_FOREARM_L, J_ARM_R, J_FOREARM_R, J_LEG_L, J_SHIN_L, J_LEG_R, J_SHIN_R, J_COUNT };
+static const Joint joints[J_COUNT] = {
+    { "hips", -1, { 0, 0.95f, 0 } }, { "spine", J_HIPS, { 0, 1.1f, 0 } }, { "head", J_SPINE, { 0, 1.52f, 0 } },
+    { "arm_l", J_SPINE, { 0.3f, 1.46f, 0 } }, { "forearm_l", J_ARM_L, { 0.3f, 1.16f, 0 } },
+    { "arm_r", J_SPINE, { -0.3f, 1.46f, 0 } }, { "forearm_r", J_ARM_R, { -0.3f, 1.16f, 0 } },
+    { "leg_l", J_HIPS, { 0.12f, 0.88f, 0 } }, { "shin_l", J_LEG_L, { 0.12f, 0.48f, 0 } },
+    { "leg_r", J_HIPS, { -0.12f, 0.88f, 0 } }, { "shin_r", J_LEG_R, { -0.12f, 0.48f, 0 } },
+};
+
+// One animated property of a joint: rotation (euler degrees, x then y then z) or translation, at key times
+#define MAX_KEYS 12
+typedef struct Channel { int joint; bool translation; int keys; float t[MAX_KEYS]; Vector3 v[MAX_KEYS]; } Channel;
+typedef struct Clip { const char *name; const Channel *ch; int count; } Clip;
+
+static Vector4 QuatEuler(Vector3 deg)
+{
+    Quaternion q = QuaternionFromEuler(deg.x*DEG2RAD, deg.y*DEG2RAD, deg.z*DEG2RAD);
+    return (Vector4){ q.x, q.y, q.z, q.w };
+}
+
+static int AccessorN(Buf *bin, Buf *views, Buf *acc, int *nv, int *na, const void *data, int count, int comp, const char *type, int bytes, int ncomp, const float *mn, const float *mx)
+{
+    BufPad(bin, 0);
+    Json(views, "%s{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d}", *nv ? "," : "", (int)bin->n, count*bytes);
+    BufAdd(bin, data, (size_t)(count*bytes));
+    Json(acc, "%s{\"bufferView\":%d,\"componentType\":%d,\"count\":%d,\"type\":\"%s\"", *na ? "," : "", *nv, comp, count, type);
+    if (mn)
+    {
+        Json(acc, ",\"min\":[");
+        for (int k = 0; k < ncomp; k++) Json(acc, "%s%g", k ? "," : "", mn[k]);
+        Json(acc, "],\"max\":[");
+        for (int k = 0; k < ncomp; k++) Json(acc, "%s%g", k ? "," : "", mx[k]);
+        Json(acc, "]");
+    }
+    Json(acc, "}");
+    (*nv)++;
+    return (*na)++;
+}
+
+// p: one primitive with vertex colors; bone: the joint of each of its vertices
+static void WriteSkinnedGlb(const char *path, const Part *p, const unsigned char *bone, const Clip *clips, int clipCount)
+{
+    Buf bin = { 0 }, views = { 0 }, acc = { 0 }, js = { 0 };
+    int nv = 0, na = 0;
+    float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f };
+    for (int i = 0; i < p->vn; i++) for (int a = 0; a < 3; a++) { mn[a] = fminf(mn[a], p->pos[i*3 + a]); mx[a] = fmaxf(mx[a], p->pos[i*3 + a]); }
+    unsigned char *jd = calloc(p->vn, 4);
+    float *wd = calloc(p->vn, 16);
+    for (int i = 0; i < p->vn; i++) { jd[i*4] = bone[i]; wd[i*4] = 1; }
+    int aPos = AccessorN(&bin, &views, &acc, &nv, &na, p->pos, p->vn, 5126, "VEC3", 12, 3, mn, mx);
+    int aNrm = AccessorN(&bin, &views, &acc, &nv, &na, p->nrm, p->vn, 5126, "VEC3", 12, 3, NULL, NULL);
+    int aCol = AccessorN(&bin, &views, &acc, &nv, &na, p->col, p->vn, 5121, "VEC4", 4, 4, NULL, NULL);
+    int aJnt = AccessorN(&bin, &views, &acc, &nv, &na, jd, p->vn, 5121, "VEC4", 4, 4, NULL, NULL);
+    int aWgt = AccessorN(&bin, &views, &acc, &nv, &na, wd, p->vn, 5126, "VEC4", 16, 4, NULL, NULL);
+    int aIdx = AccessorN(&bin, &views, &acc, &nv, &na, p->idx, p->in, 5123, "SCALAR", 2, 1, NULL, NULL);
+    free(jd); free(wd);
+    // Inverse bind matrices: the joints are not rotated at rest, so each is a translation by -head
+    float ibm[J_COUNT][16];
+    for (int j = 0; j < J_COUNT; j++)
+    {
+        float m[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -joints[j].head.x, -joints[j].head.y, -joints[j].head.z, 1 };
+        memcpy(ibm[j], m, sizeof(m));
+    }
+    int aIbm = AccessorN(&bin, &views, &acc, &nv, &na, ibm, J_COUNT, 5126, "MAT4", 64, 0, NULL, NULL);
+    // Animations: one sampler per channel
+    Buf anims = { 0 };
+    for (int c = 0; c < clipCount; c++)
+    {
+        Buf samplers = { 0 }, channels = { 0 };
+        for (int k = 0; k < clips[c].count; k++)
+        {
+            const Channel *ch = &clips[c].ch[k];
+            float tmn = ch->t[0], tmx = ch->t[ch->keys - 1];
+            int aIn = AccessorN(&bin, &views, &acc, &nv, &na, ch->t, ch->keys, 5126, "SCALAR", 4, 1, &tmn, &tmx);
+            int aOut;
+            if (ch->translation) aOut = AccessorN(&bin, &views, &acc, &nv, &na, ch->v, ch->keys, 5126, "VEC3", 12, 3, NULL, NULL);
+            else
+            {
+                Vector4 q[MAX_KEYS];
+                for (int i = 0; i < ch->keys; i++) q[i] = QuatEuler(ch->v[i]);
+                aOut = AccessorN(&bin, &views, &acc, &nv, &na, q, ch->keys, 5126, "VEC4", 16, 4, NULL, NULL);
+            }
+            Json(&samplers, "%s{\"input\":%d,\"output\":%d,\"interpolation\":\"LINEAR\"}", k ? "," : "", aIn, aOut);
+            Json(&channels, "%s{\"sampler\":%d,\"target\":{\"node\":%d,\"path\":\"%s\"}}", k ? "," : "", k, 1 + ch->joint, ch->translation ? "translation" : "rotation");
+        }
+        Json(&anims, "%s{\"name\":\"%s\",\"samplers\":[", c ? "," : "", clips[c].name);
+        BufAdd(&anims, samplers.d, samplers.n);
+        Json(&anims, "],\"channels\":[");
+        BufAdd(&anims, channels.d, channels.n);
+        Json(&anims, "]}");
+        free(samplers.d); free(channels.d);
+    }
+    BufPad(&bin, 0);
+
+    // Nodes: 0 is the skinned mesh, 1.. are the joints (joint j is node 1 + j)
+    Json(&js, "{\"asset\":{\"version\":\"2.0\",\"generator\":\"tools/make_models.c\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[");
+    Json(&js, "{\"name\":\"Robot\",\"mesh\":0,\"skin\":0}");
+    for (int j = 0; j < J_COUNT; j++)
+    {
+        Vector3 t = joints[j].head;
+        if (joints[j].parent >= 0) t = Vector3Subtract(t, joints[joints[j].parent].head);
+        Json(&js, ",{\"name\":\"%s\",\"translation\":[%g,%g,%g]", joints[j].name, t.x, t.y, t.z);
+        int first = 1;
+        for (int c = 0; c < J_COUNT; c++)
+            if (joints[c].parent == j) { Json(&js, "%s%d", first ? ",\"children\":[" : ",", 1 + c); first = 0; }
+        Json(&js, "%s}", first ? "" : "]");
+    }
+    Json(&js, "],\"skins\":[{\"name\":\"Armature\",\"inverseBindMatrices\":%d,\"skeleton\":1,\"joints\":[", aIbm);
+    for (int j = 0; j < J_COUNT; j++) Json(&js, "%s%d", j ? "," : "", 1 + j);
+    Json(&js, "]}],\"meshes\":[{\"name\":\"Robot\",\"primitives\":[{\"attributes\":{\"POSITION\":%d,\"NORMAL\":%d,\"COLOR_0\":%d,\"JOINTS_0\":%d,\"WEIGHTS_0\":%d},\"indices\":%d,\"material\":0}]}]",
+         aPos, aNrm, aCol, aJnt, aWgt, aIdx);
+    Json(&js, ",\"materials\":[{\"name\":\"Robot\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}]");
+    Json(&js, ",\"animations\":[");
+    BufAdd(&js, anims.d, anims.n);
+    Json(&js, "],\"accessors\":[");
+    {
+        // Copy the accessors (no nested objects: each ends at its '}'), marking the color
+        // accessor as normalized bytes
+        int idx = 0;
+        size_t start = 0;
+        for (size_t i = 0; i < acc.n; i++)
+        {
+            if (acc.d[i] == '}')
+            {
+                BufAdd(&js, acc.d + start, i - start);
+                if (idx == aCol) Json(&js, ",\"normalized\":true");
+                BufAdd(&js, "}", 1);
+                start = i + 1;
+                idx++;
+            }
+        }
+        BufAdd(&js, acc.d + start, acc.n - start);
+    }
+    Json(&js, "],\"bufferViews\":[");
+    BufAdd(&js, views.d, views.n);
+    Json(&js, "],\"buffers\":[{\"byteLength\":%d}]}", (int)bin.n);
+    BufPad(&js, ' ');
+
+    FILE *f = fopen(path, "wb");
+    if (!f) { printf("cannot write %s\n", path); exit(1); }
+    unsigned int header[3] = { 0x46546C67u, 2, (unsigned int)(12 + 8 + js.n + 8 + bin.n) };
+    unsigned int jh[2] = { (unsigned int)js.n, 0x4E4F534Au }, bh[2] = { (unsigned int)bin.n, 0x004E4942u };
+    fwrite(header, 4, 3, f);
+    fwrite(jh, 4, 2, f); fwrite(js.d, 1, js.n, f);
+    fwrite(bh, 4, 2, f); fwrite(bin.d, 1, bin.n, f);
+    fclose(f);
+    printf("wrote %s (%d bytes)\n", path, (int)header[2]);
+    free(bin.d); free(views.d); free(acc.d); free(js.d); free(anims.d);
+}
+
+static void Robot(void)
+{
+    Part p = { .material = 0, .hasColor = true };
+    unsigned char bone[4096];
+    Color body = { 70, 130, 200, 255 }, dark = { 50, 54, 64, 255 }, face = { 225, 225, 215, 255 }, eye = { 30, 30, 30, 255 }, accent = { 240, 170, 40, 255 };
+    struct { Vector3 at, size; Color c; int j; } boxes[] = {
+        { { 0, 0.95f, 0 }, { 0.36f, 0.2f, 0.22f }, dark, J_HIPS },
+        { { 0, 1.28f, 0 }, { 0.46f, 0.42f, 0.26f }, body, J_SPINE },
+        { { 0, 1.3f, 0.135f }, { 0.16f, 0.12f, 0.02f }, accent, J_SPINE },       // chest light
+        { { 0, 1.53f, 0 }, { 0.1f, 0.06f, 0.1f }, dark, J_HEAD },                // neck
+        { { 0, 1.7f, 0 }, { 0.3f, 0.28f, 0.28f }, face, J_HEAD },
+        { { 0.07f, 1.72f, 0.145f }, { 0.06f, 0.05f, 0.02f }, eye, J_HEAD },
+        { { -0.07f, 1.72f, 0.145f }, { 0.06f, 0.05f, 0.02f }, eye, J_HEAD },
+        { { 0, 1.88f, 0 }, { 0.03f, 0.1f, 0.03f }, dark, J_HEAD },               // antenna
+        { { 0, 1.94f, 0 }, { 0.06f, 0.06f, 0.06f }, accent, J_HEAD },
+        { { 0.3f, 1.31f, 0 }, { 0.12f, 0.32f, 0.12f }, body, J_ARM_L },
+        { { 0.3f, 1.0f, 0 }, { 0.1f, 0.3f, 0.1f }, dark, J_FOREARM_L },
+        { { 0.3f, 0.82f, 0 }, { 0.12f, 0.08f, 0.12f }, face, J_FOREARM_L },      // hand
+        { { -0.3f, 1.31f, 0 }, { 0.12f, 0.32f, 0.12f }, body, J_ARM_R },
+        { { -0.3f, 1.0f, 0 }, { 0.1f, 0.3f, 0.1f }, dark, J_FOREARM_R },
+        { { -0.3f, 0.82f, 0 }, { 0.12f, 0.08f, 0.12f }, face, J_FOREARM_R },
+        { { 0.12f, 0.68f, 0 }, { 0.15f, 0.42f, 0.15f }, body, J_LEG_L },
+        { { 0.12f, 0.27f, 0 }, { 0.13f, 0.42f, 0.13f }, dark, J_SHIN_L },
+        { { 0.12f, 0.04f, 0.04f }, { 0.15f, 0.08f, 0.25f }, dark, J_SHIN_L },     // foot
+        { { -0.12f, 0.68f, 0 }, { 0.15f, 0.42f, 0.15f }, body, J_LEG_R },
+        { { -0.12f, 0.27f, 0 }, { 0.13f, 0.42f, 0.13f }, dark, J_SHIN_R },
+        { { -0.12f, 0.04f, 0.04f }, { 0.15f, 0.08f, 0.25f }, dark, J_SHIN_R },
+    };
+    for (size_t k = 0; k < sizeof(boxes)/sizeof(boxes[0]); k++)
+    {
+        int start = p.vn;
+        Box(&p, BoxAt(boxes[k].at, boxes[k].size), (Vector2){ 0 }, boxes[k].c);
+        for (int i = start; i < p.vn; i++) bone[i] = (unsigned char)boxes[k].j;
+    }
+    // Clips. Rotations in degrees about the joint's X (forward/back swing), Y and Z (sideways).
+    static const Channel idle[] = {
+        { J_HIPS, true, 3, { 0, 1, 2 }, { { 0, 0.95f, 0 }, { 0, 0.935f, 0 }, { 0, 0.95f, 0 } } },
+        { J_SPINE, false, 3, { 0, 1, 2 }, { { 0, 0, 0 }, { -3, 0, 0 }, { 0, 0, 0 } } },
+        { J_HEAD, false, 5, { 0, 0.5f, 1, 1.5f, 2 }, { { 0, 0, 0 }, { 2, 8, 0 }, { 0, 0, 0 }, { 2, -8, 0 }, { 0, 0, 0 } } },
+        { J_ARM_L, false, 3, { 0, 1, 2 }, { { 0, 0, 5 }, { 0, 0, 9 }, { 0, 0, 5 } } },
+        { J_ARM_R, false, 3, { 0, 1, 2 }, { { 0, 0, -5 }, { 0, 0, -9 }, { 0, 0, -5 } } },
+        { J_FOREARM_L, false, 2, { 0, 2 }, { { -10, 0, 0 }, { -10, 0, 0 } } },
+        { J_FOREARM_R, false, 2, { 0, 2 }, { { -10, 0, 0 }, { -10, 0, 0 } } },
+    };
+    static const Channel walk[] = {
+        { J_HIPS, true, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { 0, 0.95f, 0 }, { 0, 0.99f, 0 }, { 0, 0.95f, 0 }, { 0, 0.99f, 0 }, { 0, 0.95f, 0 } } },
+        { J_SPINE, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { 4, 6, 0 }, { 4, 0, 0 }, { 4, -6, 0 }, { 4, 0, 0 }, { 4, 6, 0 } } },
+        { J_LEG_L, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { -28, 0, 0 }, { 0, 0, 0 }, { 28, 0, 0 }, { 0, 0, 0 }, { -28, 0, 0 } } },
+        { J_LEG_R, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { 28, 0, 0 }, { 0, 0, 0 }, { -28, 0, 0 }, { 0, 0, 0 }, { 28, 0, 0 } } },
+        { J_SHIN_L, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { 5, 0, 0 }, { 15, 0, 0 }, { 40, 0, 0 }, { 25, 0, 0 }, { 5, 0, 0 } } },
+        { J_SHIN_R, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { 40, 0, 0 }, { 25, 0, 0 }, { 5, 0, 0 }, { 15, 0, 0 }, { 40, 0, 0 } } },
+        { J_ARM_L, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { 25, 0, 5 }, { 0, 0, 5 }, { -25, 0, 5 }, { 0, 0, 5 }, { 25, 0, 5 } } },
+        { J_ARM_R, false, 5, { 0, 0.25f, 0.5f, 0.75f, 1 }, { { -25, 0, -5 }, { 0, 0, -5 }, { 25, 0, -5 }, { 0, 0, -5 }, { -25, 0, -5 } } },
+        { J_FOREARM_L, false, 2, { 0, 1 }, { { -25, 0, 0 }, { -25, 0, 0 } } },
+        { J_FOREARM_R, false, 2, { 0, 1 }, { { -25, 0, 0 }, { -25, 0, 0 } } },
+    };
+    static const Channel wave[] = {
+        { J_ARM_R, false, 4, { 0, 0.3f, 1.3f, 1.6f }, { { 0, 0, -5 }, { 0, 0, -150 }, { 0, 0, -150 }, { 0, 0, -5 } } },
+        { J_FOREARM_R, false, 9, { 0, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f, 1.05f, 1.3f, 1.6f },
+          { { -10, 0, 0 }, { 0, 0, 0 }, { 0, 0, -30 }, { 0, 0, 25 }, { 0, 0, -30 }, { 0, 0, 25 }, { 0, 0, -30 }, { 0, 0, 0 }, { -10, 0, 0 } } },
+        { J_HEAD, false, 4, { 0, 0.3f, 1.3f, 1.6f }, { { 0, 0, 0 }, { 0, -15, 8 }, { 0, -15, 8 }, { 0, 0, 0 } } },
+        { J_ARM_L, false, 2, { 0, 1.6f }, { { 0, 0, 5 }, { 0, 0, 5 } } },
+    };
+    Clip clips[3] = { { "idle", idle, sizeof(idle)/sizeof(idle[0]) }, { "walk", walk, sizeof(walk)/sizeof(walk[0]) }, { "wave", wave, sizeof(wave)/sizeof(wave[0]) } };
+    WriteSkinnedGlb("game_files/models/robot.glb", &p, bone, clips, 3);
+}
+
 int main(void)
 {
     SetTraceLogLevel(LOG_WARNING);
@@ -317,5 +540,6 @@ int main(void)
     MakeDirectory("game_files/models");
     Windmill();
     Crate();
+    Robot();
     return 0;
 }

@@ -70,7 +70,7 @@ editor.exe: $(EDITOR_OBJ) $(ENGINE_LIB)
 	$(CC) $(EDITOR_OBJ) -o $@ $(LDFLAGS) -Lbuild -lengine $(LDLIBS)
 
 # Each layer only sees the headers it is allowed to use
-build/engine/%.o: src/engine/%.c src/engine/engine.h src/engine/internal.h | build/engine
+build/engine/%.o: src/engine/%.c $(wildcard src/engine/*.h) | build/engine
 	$(CC) $(CFLAGS) -I$(LUA_DIR) -I$(BOX3D_DIR)/include -c $< -o $@
 
 build/player/%.o: src/player/%.c src/engine/engine.h | build/player
@@ -80,7 +80,7 @@ build/player/%.o: src/player/%.c src/engine/engine.h | build/player
 build/lua/%.o: $(LUA_DIR)/%.c | build/lua
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -c $< -o $@
 
-build/editor/%.o: src/editor/%.c src/editor/ui.h src/engine/engine.h | build/editor
+build/editor/%.o: src/editor/%.c $(wildcard src/editor/*.h) src/engine/engine.h | build/editor
 	$(CC) $(CFLAGS) -Isrc/editor -c $< -o $@
 
 # Box3D (third_party/box3d), compiled with its own settings
@@ -106,7 +106,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model comp scene prefab script play lamp proc collision drive world project audio physics save docs
+TESTS       ?= model anim comp scene prefab script play lamp proc collision drive world project audio physics save docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

@@ -120,6 +120,8 @@ local function spawn_car_and_player(world)
     local left = vec3(math.cos(yaw), 0, -math.sin(yaw))
     local pp = start + left * 4 - t * 3
     place("prefabs/player.prefab", world, "Player", pp.x, pp.z, math.deg(yaw))
+    local rp = pp + left * 3 + t * 2                -- an animated robot pacing beside the road (scripts/robot.lua)
+    place("prefabs/robot.prefab", world, "Robot", rp.x, rp.z, math.deg(yaw))
     return start, t, yaw
 end
 

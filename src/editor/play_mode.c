@@ -1,0 +1,79 @@
+// Editor: playing the scene in a new window or in the viewport
+#include "editor.h"
+
+void PlayInWindow(void)
+{
+    TrackCommit();
+    if (!FileExists(gm->exeName)) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
+    if (!Scene_Save(PLAY_PATH)) { Log(LOG_ERR_C, "Could not write %s", PLAY_PATH); return; }
+    system(TextFormat("start \"%s\" %s --project \"%s\" --scene editor_play.scene", GameName(), gm->exeName, Data_Dir()));
+    Log(LOG_OK_C, "Launched %s in a new window (current scene, including unsaved changes).", gm->exeName);
+}
+
+// Play Here runs scripts that change the scene; a copy taken before play puts everything back
+static Object *playSnap = NULL;
+static int playSnapCount = 0;
+int playSnapGeneration = 0;      // Scene_Generation when play started: changes if the game loads a scene
+static char playSnapPath[OBJ_NAME];
+bool playLoadWarned = false;
+
+static void TakePlaySnapshot(void)
+{
+    playSnapGeneration = Scene_Generation();
+    snprintf(playSnapPath, sizeof(playSnapPath), "%s", Scene_Path());
+    playLoadWarned = false;
+    playSnapCount = Scene_Capacity();
+    playSnap = (Object *)calloc(playSnapCount ? playSnapCount : 1, sizeof(Object));
+    for (int i = 0; i < playSnapCount; i++) Obj_CopyInto(&playSnap[i], Scene_Slot(i));
+}
+
+static void RestorePlaySnapshot(void)
+{
+    if (!playSnap) return;
+    int changed = 0;
+    if (Scene_Generation() != playSnapGeneration)
+    {
+        // The game loaded another scene (game.load_scene): put the whole editor scene back
+        Scene_Clear();
+        for (int i = 0; i < playSnapCount; i++) Scene_SetSlot(i, &playSnap[i]);
+        Scene_SetPath(playSnapPath);
+        changed = playSnapCount;
+    }
+    else
+    {
+        for (int i = 0; i < playSnapCount; i++)
+            if (!Obj_Equal(Scene_Slot(i), &playSnap[i])) { Scene_SetSlot(i, &playSnap[i]); changed++; }
+        for (int i = playSnapCount; i < Scene_Capacity(); i++)       // created while playing
+            if (Scene_Get(i)) { Scene_Get(i)->alive = false; changed++; }
+    }
+    for (int i = 0; i < playSnapCount; i++) Obj_Release(&playSnap[i]);
+    free(playSnap);
+    playSnap = NULL;
+    if (!Scene_Get(sel)) sel = -1;
+    TrackReset();
+    if (changed) Log(LOG_INFO_C, "Restored %d node%s changed while playing.", changed, changed == 1 ? "" : "s");
+}
+
+void PlayInViewport(void)
+{
+    if (playing) return;
+    TrackCommit();
+    UI_ClearFocus();
+    TakePlaySnapshot();
+    animPreview = false;            // the play session starts its own animations
+    gm->playBegin();
+    playing = true;
+    DisableCursor();
+    gm->playSetCursorLocked(true);
+    Log(LOG_OK_C, "Playing in the viewport. Esc or F8 stops, Tab frees the mouse.");
+}
+
+void StopPlaying(void)
+{
+    if (!playing) return;
+    playing = false;
+    if (gm->playEnd) gm->playEnd();
+    RestorePlaySnapshot();
+    EnableCursor();
+    Log(LOG_INFO_C, "Stopped playing.");
+}

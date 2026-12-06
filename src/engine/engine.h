@@ -269,7 +269,7 @@ void DrawPart(Mesh m, Matrix xf, Color c);
 #define MAX_COMPONENTS       8      // per object
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -368,6 +368,15 @@ typedef struct ComponentInfo {
     // script parameters). Fills out with up to max descriptors with the PROP_PARAM flag and returns
     // how many. It may bring data up to date first (e.g. add a parameter the script now declares).
     int (*dataProps)(void *data, PropDesc *out, int max);
+    // The object's built geometry is not batched or drawn by the scene (it still gives the node its
+    // bounds and picking): the component's draw hook draws it instead, e.g. a skinned, animated model.
+    bool (*drawsGeometry)(const Object *o, const void *data);
+    // An extra transform between the node and its parent (applied after the node's own transform),
+    // e.g. the bone of the parent's animated model the node is attached to. False: none.
+    bool (*attach)(const Object *o, const void *data, Matrix *offset);
+    // The values a PT_STRING property accepts for this object, offered by the editor as a list
+    // (an animation's clip names, a skeleton's bones). Fills out with up to max and returns how many.
+    int (*choices)(const Object *o, const void *data, const char *key, char out[][OBJ_NAME], int max);
 } ComponentInfo;
 
 int Comp_Register(const ComponentInfo *ci);      // returns the type id (0, 1, 2...); ci must stay valid
@@ -498,8 +507,38 @@ void Prefab_FreeOverrides(PrefabOverrides *po);
 // Paths are relative to the data folder, e.g. "models/windmill.glb". glTF (.gltf, .glb) and OBJ are
 // imported as one static mesh in local space. Material colors, vertex colors and texture
 // colors (sampled once per vertex) are baked into vertex colors; the renderer uses no textures.
+// A glTF file with a skin (one armature) also keeps its skeleton and animations (ModelSkin), for
+// the Animator component (animation.c).
 // ----------------------------------------------------------------------------
 #define MAX_MODEL_RES 256
+#define ANIM_FPS      60      // animations are sampled into poses at this rate when the file loads
+#define ANIM_NAME     32      // longest clip or bone name, terminator included
+
+typedef struct AnimBone {
+    char name[ANIM_NAME];
+    int parent;                 // bone index, -1 for a root bone
+} AnimBone;
+
+typedef struct AnimClip {
+    char name[ANIM_NAME];
+    int frameCount;             // poses, ANIM_FPS per second (at least 1)
+    float duration;             // seconds: (frameCount - 1)/ANIM_FPS
+    Transform *poses;           // frameCount*boneCount, model space, frame after frame
+} AnimClip;
+
+// The skeleton and animations of a skinned model. Each vertex of ModelRes.mesh has up to 4 bones.
+typedef struct ModelSkin {
+    int boneCount;
+    AnimBone *bones;
+    Matrix *bind;               // each bone's bind pose (model space)
+    Matrix *invBind;            // and its inverse
+    int clipCount;
+    AnimClip *clips;
+    float *srcPos, *srcNrm;     // per vertex of ModelRes.mesh, before the file's transform (xf)
+    unsigned char *joints;      // 4 bone indices per vertex
+    float *weights;             // 4 weights per vertex (all 0: the vertex follows no bone)
+    Matrix xf;                  // the file's model transform, applied after skinning
+} ModelSkin;
 
 typedef struct ModelRes {
     char path[OBJ_NAME];        // as requested, relative to the data folder
@@ -509,6 +548,7 @@ typedef struct ModelRes {
     int meshCount, triangleCount;
     int version;                // goes up each time the file is reloaded
     long modTime;
+    ModelSkin *skin;            // NULL: no skeleton
 } ModelRes;
 
 const ModelRes *Res_Model(const char *path);     // loads on first use; never NULL
@@ -527,6 +567,70 @@ typedef struct ModelData {
     bool snap, castShadow;
 } ModelData;
 #define MODEL_DATA(o) OBJ_COMP(o, COMP_MODEL, ModelData)
+
+// ----------------------------------------------------------------------------
+// Skeletal animation (animation.c): the Animator and BoneAttach components
+//
+// Animator: on a node with a Model component whose file is skinned (a glTF with an armature), it
+// plays the file's animations (clips) and draws the model skinned on the CPU instead of the static
+// mesh (picking and bounds still use the rest pose). Playback state is kept per node and is not
+// saved: the clip, the time, whether it plays, and a crossfade from the clip before. Outside a
+// play session nothing plays unless the host calls Anim_Play (the editor's previews); the node
+// then shows its Animator's clip at time 0.
+// A play session runs Anim_Begin / Anim_Update / Anim_End (from Script_Begin / Update / End):
+// autoplay Animators start their clip, and a script's on_animation_end(self, clip) runs when a
+// clip that does not loop reaches its end.
+// BoneAttach: the node follows a bone of its parent's skinned model (a sword in a hand). The
+// bone's position and rotation apply (not its scale), then the node's own transform.
+//
+// Lua functions, in the table "anim" (every play session):
+//   anim.play(node, clip [, fade [, loop]])   start a clip by name, crossfading over fade seconds
+//                                  (default: the Animator's crossfade; loop: the Animator's loop).
+//                                  False if the node has no Animator on a skinned model or no such clip.
+//   anim.stop(node)                stop and go back to the start of the clip
+//   anim.pause(node), anim.resume(node), anim.is_playing(node)
+//   anim.clip(node)                the current clip's name, nil if none
+//   anim.time(node), anim.set_time(node, t)    seconds into the current clip
+//   anim.length(node [, clip])     seconds (default: the current clip); nil if no such clip
+//   anim.clips(node), anim.bones(node)         lists of names
+//   anim.bone_position(node, bone) the bone's world position, nil if there is no such bone
+// The Animator's properties are node.clip, node.anim_speed (read every frame), node.anim_loop,
+// node.anim_autoplay and node.crossfade.
+// ----------------------------------------------------------------------------
+typedef struct AnimatorData {
+    char clip[OBJ_NAME];        // clip to start with ("" = the file's first clip)
+    float speed;                // 1 = as made; 0 freezes it
+    bool loop;                  // the starting clip (and anim.play's default) loops
+    bool autoplay;              // starts when play starts (or when the node is created while playing)
+    float fade;                 // seconds anim.play crossfades over by default
+} AnimatorData;
+#define ANIMATOR_DATA(o) OBJ_COMP(o, COMP_ANIMATOR, AnimatorData)
+
+typedef struct BoneAttachData {
+    char bone[OBJ_NAME];        // bone name in the parent's model
+} BoneAttachData;
+#define BONE_ATTACH_DATA(o) OBJ_COMP(o, COMP_BONE_ATTACH, BoneAttachData)
+
+int Anim_ClipIndex(const ModelRes *r, const char *name);     // -1 if none (or no skin)
+int Anim_BoneIndex(const ModelRes *r, const char *name);     // -1 if none
+const ModelRes *Anim_Model(int id);              // the node's skinned model (its Model component), NULL if none
+// Playback of node id's Animator; false / nothing if the node has no Animator on a skinned model.
+// fade < 0: the Animator's crossfade. clip "" or NULL: the current clip, from the start.
+bool Anim_Play(int id, const char *clip, float fade, bool loop);
+void Anim_Stop(int id);                          // stops at the start of the clip
+void Anim_SetPaused(int id, bool paused);
+bool Anim_IsPlaying(int id);
+int Anim_Clip(int id);                           // the current clip's index in the skin, -1 if none
+float Anim_Time(int id);
+void Anim_SetTime(int id, float t);              // clamped to the clip (wrapped if it loops)
+// Bone b of the node's current pose in world space, scale removed; false if no such bone.
+// A skinned Model without an Animator gives its rest pose.
+bool Anim_BoneWorld(int id, int bone, Matrix *out);
+void Anim_Begin(void);                           // a session: autoplay Animators start
+void Anim_Update(float dt);                      // advance every playing Animator (play sessions; the editor's previews)
+void Anim_End(void);                             // forget every playback state: poses go back to time 0
+bool Anim_SessionRunning(void);
+int Anim_InstanceCount(void);                    // nodes with a playback state
 
 // ----------------------------------------------------------------------------
 // Basic nodes (nodes.c): the Shape and Light components and classes, the building blocks of prefabs
@@ -729,7 +833,7 @@ bool Audio_PlayOneShot(const char *path, float volume, float pitch, const Vector
 bool Audio_SoundLoaded(const char *path);        // the file is loaded and playable (loads it on first use)
 
 // ----------------------------------------------------------------------------
-// Scripting (script.c): Lua 5.5 scripts attached to nodes with the Script component
+// Scripting (script*.c): Lua 5.5 scripts attached to nodes with the Script component
 //
 // A play session (Script_Begin .. Script_End) has its own Lua state. Each node with a Script
 // component gets a self table and the functions its file defines are called on it:
@@ -795,7 +899,7 @@ typedef struct ProcMeshData {
 extern const char *const ProcMesh_Extensions[1];    // ".lua" (the editor offers a build template for these)
 
 // ----------------------------------------------------------------------------
-// World (world.c): terrain, paths and roads, water, and the environment (time of day, clouds)
+// World (world*.c): terrain, paths and roads, water, and the environment (time of day, clouds)
 //
 // Terrain: a height field centered on the node (only its position applies). Its heights come from
 // a Lua file with a `height(node, x, z)` function (world coordinates; the result is added to the

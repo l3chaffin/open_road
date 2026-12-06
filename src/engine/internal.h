@@ -18,8 +18,10 @@ void World_Clear(void);         // Scene_Clear: frees every cached terrain and p
 // other < 0) and, if point is given, point, normal and speed. Does nothing outside a play session or
 // if the node has no running script.
 void Script_CallContactHook(int id, const char *hook, int other, const Vector3 *point, const Vector3 *normal, float speed);
+// script.c: calls hook (e.g. "on_animation_end") on the script of node id with one string argument
+void Script_CallHookString(int id, const char *hook, const char *arg);
 
-// script.c: Lua files with a params table, used by components other than ProceduralMesh
+// script_build.c: Lua files with a params table, used by components other than ProceduralMesh
 void Script_SyncParams(const char *path, ProcParam *params, int *count);
 int Script_ParamProps(const char *path, const ProcParam *params, int count, size_t base, PropDesc *out, int max);
 int Script_FileVersion(const char *path);           // changes each time the file is run again (it was saved)
@@ -37,6 +39,9 @@ bool Script_EvalColors(int id, const char *path, int n, float x0, float z0, floa
 #define SCRIPT_COLOR_MT "engine.Color"
 struct lua_State *Script_State(void);              // the play session's Lua state, NULL outside a session
 void Script_Log(int level, const char *text);      // to the script log (Script_SetLogFunc); errors also show on the HUD
+
+// animation.c: adds the "anim" table to a play session's Lua state
+void Anim_OpenLua(struct lua_State *S);
 
 // save.c: adds the "save" table to a play session's Lua state
 void Save_OpenLua(struct lua_State *S);
