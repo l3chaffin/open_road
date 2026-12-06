@@ -20,6 +20,7 @@
 #define COL_BORDER   (Color){ 12, 12, 13, 255 }
 #define COL_PREFAB      (Color){ 184, 156, 255, 255 }   // prefab instance roots and overridden values
 #define COL_PREFAB_PART (Color){ 176, 168, 214, 255 }   // nodes that come from a prefab
+#define COL_UI_DOC      (Color){ 96, 172, 240, 255 }    // UI layout tabs and the canvas selection
 #define COL_AXIS_X  (Color){ 232, 88, 84, 255 }
 #define COL_AXIS_Y   (Color){ 128, 200, 84, 255 }
 #define COL_AXIS_Z   (Color){ 78, 150, 240, 255 }

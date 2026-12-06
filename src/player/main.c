@@ -50,9 +50,10 @@ int main(int argc, char **argv)
     PlaySession s;
     Play_Begin(&s);
     DisableCursor();
+    if (pj->pauseMenu[0]) SetExitKey(KEY_NULL);     // Esc may open the pause menu: its Quit button ends the game
 
     int frame = 0;
-    while (!WindowShouldClose())
+    while (!WindowShouldClose() && !UiRun_QuitRequested())
     {
         float dt = fminf(GetFrameTime(), 1.0f/30.0f);
         if (shotMode)
@@ -73,6 +74,7 @@ int main(int argc, char **argv)
     }
 
     Play_End(&s);
+    Ui_ClearCache();
     Audio_Shutdown();
     Render_Shutdown();
     CloseWindow();

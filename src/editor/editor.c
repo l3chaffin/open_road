@@ -67,6 +67,12 @@ static void Shortcuts(void)
     if (ctrl && IsKeyPressed(KEY_W)) RequestCloseDoc(curDoc);
     if (ctrl && IsKeyPressed(KEY_O)) OpenFileMenu(0x9200, (Vector2){ vpRect.x, vpRect.y });
     if (ctrl && IsKeyPressed(KEY_N)) NewSceneDoc();
+    if (IsUiDoc())      // a UI layout tab: its own editing keys
+    {
+        if (IsKeyPressed(KEY_F5) || IsKeyPressed(KEY_F6)) PlayInWindow();      // explains why it does not play
+        if (!UI_PopupOpen()) UiDoc_Shortcuts(ctrl, shift);
+        return;
+    }
     if (ctrl && IsKeyPressed(KEY_Z)) { if (shift) DoRedo(); else DoUndo(); }
     if (ctrl && IsKeyPressed(KEY_Y)) DoRedo();
     if (ctrl && IsKeyPressed(KEY_D)) DuplicateSelected();
@@ -220,7 +226,7 @@ int main(int argc, char **argv)
         BuildChildren();
         Shortcuts();
         UpdateCamera3D();
-        if (!playing) ViewportInput(dt);
+        if (!playing && !IsUiDoc()) ViewportInput(dt);
         UpdateCamera3D();
         ImportDroppedFiles();
         { int n = Res_PollChanges(); if (n) Log(LOG_OK_C, "Reloaded %d changed model file%s.", n, n == 1 ? "" : "s"); }
@@ -232,21 +238,26 @@ int main(int argc, char **argv)
 
         BeginDrawing();
         ClearBackground(COL_BG);
-        DrawViewport(dt);
+        bool uiDoc = IsUiDoc();
+        if (uiDoc) DrawUiCanvas(dt); else DrawViewport(dt);
         DrawDocTabs();
         DrawRibbon();
 
         static const char *leftTabs[] = { "Scene", "Classes" };
-        Rectangle lc = DockTabs(1, leftRect, leftTabs, 2, &leftTab);
+        static const char *uiLeftTabs[] = { "Widgets", "Add" };
+        static int uiLeftTab = 0;
+        Rectangle lc = uiDoc ? DockTabs(1, leftRect, uiLeftTabs, 2, &uiLeftTab) : DockTabs(1, leftRect, leftTabs, 2, &leftTab);
         UI_PushClip(lc);
-        if (leftTab == 0) DrawSceneTree(lc); else DrawClasses(lc);
+        if (uiDoc) { if (uiLeftTab == 0) DrawUiTree(lc); else DrawUiPalette(lc); }
+        else if (leftTab == 0) DrawSceneTree(lc); else DrawClasses(lc);
         UI_PopClip();
 
         static const char *rightTabs[] = { "Inspector" };
         Rectangle rc = DockTabs(2, rightRect, rightTabs, 1, &rightTab);
         UI_PushClip(rc);
-        DrawInspector(rc);
+        if (uiDoc) DrawUiInspector(rc); else DrawInspector(rc);
         UI_PopClip();
+        UiDoc_MenuResults();
 
         static const char *bottomTabs[] = { "Output", "Scene Info", "Shortcuts" };
         Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 3, &bottomTab);
@@ -275,6 +286,7 @@ int main(int argc, char **argv)
 
         if (sel >= 0 && !Scene_Get(sel)) { sel = -1; TrackReset(); }
         if (!playing && !UI_MouseCaptured() && !UI_IsTyping() && gd.mode == GZ_NONE && !UI_PopupOpen()) TrackCommit();
+        if (!playing && !UI_PopupOpen()) UiDoc_Track();
         { static int prevSel = -1; if (sel != prevSel) { scrollToSel = true; prevSel = sel; } }
 
         if (shotMode)
@@ -434,11 +446,40 @@ int main(int argc, char **argv)
                 Prefab_ReloadAll();
             }
             if (frame == 1154) TraceLog(LOG_WARNING, "SHOT: tabs after close %d", docCount);
-            if (frame == 1155) break;
+            // UI layouts: the pause menu in a UI tab with its Resume button selected, then previewed
+            if (frame == 1155) OpenDoc("ui/pause_menu.ui", DOC_UI);
+            if (frame == 1157)
+            {
+                UiDocState *u = CurUi();
+                if (u) UiDoc_Select(UiLayout_Find(&u->lay, "Resume"));
+                TraceLog(LOG_WARNING, "SHOT: UI tab %s, %d widgets, selected %s", docs[curDoc].rel, u ? u->lay.widgetCount : -1, u && u->sel >= 0 ? u->lay.widgets[u->sel].name : "-");
+            }
+            if (frame == 1210) TakeScreenshot(Data_Path("screenshots/editor_shot17.png"));
+            if (frame == 1211) UiDoc_SetPreview(true);
+            if (frame == 1260) TakeScreenshot(Data_Path("screenshots/editor_shot18.png"));
+            if (frame == 1261)      // a template, undone and redone
+            {
+                UiDoc_SetPreview(false);
+                UiDocState *u = CurUi();
+                int n0 = u ? u->lay.widgetCount : -1;
+                UiDoc_Select(-1);
+                UiDoc_AddTemplate(1);
+                UiDoc_Track();
+                int n1 = u ? u->lay.widgetCount : -1;
+                UiDoc_Undo();
+                int n2 = u ? u->lay.widgetCount : -1;
+                UiDoc_Redo();
+                TraceLog(LOG_WARNING, "SHOT: UI widgets %d, with a health bar %d, undone %d, redone %d, unsaved %d", n0, n1, n2, u ? u->lay.widgetCount : -1, dirty);
+            }
+            if (frame == 1300) TakeScreenshot(Data_Path("screenshots/editor_shot19.png"));
+            if (frame == 1301) break;
         }
     }
 
     if (playing) StopPlaying();
+    for (int i = 0; i < docCount; i++) { UiDoc_Free(docs[i].ui); docs[i].ui = NULL; }
+    UiDoc_Shutdown();
+    Ui_ClearCache();
     gm->shutdown();
     Audio_Shutdown();
     Render_Shutdown();

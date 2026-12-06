@@ -1,6 +1,8 @@
 // Shared by the editor's files (src/editor/*.c): state, types and functions used by more than one.
 //   editor.c      state, layout and splitters, shortcuts, the main loop
-//   documents.c   the scene and prefab files open in tabs, the name dialog, saving
+//   documents.c   the scene, prefab and UI files open in tabs, the name dialog, saving
+//   ui_doc.c      UI layout documents (.ui): the canvas, undo, widget operations, the UI ribbon groups
+//   ui_panels.c   UI layout documents: the widget tree, the widget palette, the inspector
 //   undo.c        undo / redo, edit tracking, the selection
 //   ops.c         scene tree helpers, loading, creating, deleting, duplicating, reparenting nodes
 //   prefabs.c     prefab instances: make, apply, revert, unpack, reload changed files
@@ -45,7 +47,8 @@ typedef struct UndoEntry { char label[64]; UndoItem *items; int count; int selBe
 #define UNDO_MAX 300
 
 // documents.c
-enum { DOC_SCENE, DOC_PREFAB };
+enum { DOC_SCENE, DOC_PREFAB, DOC_UI };
+struct UiDocState;
 typedef struct EdDoc {
     int kind;
     char path[DATA_PATH_MAX];       // full path of the file
@@ -59,14 +62,29 @@ typedef struct EdDoc {
     int prefabGen;                  // Prefab_Generation when it was put away: prefab files reread since then
     PrefabOverrides *overrides;     // its instances' overrides against the prefabs as they were then
     bool expanded[MAX_OBJECTS];
+    struct UiDocState *ui;          // DOC_UI: the layout being edited (kept while put away too)
 } EdDoc;
 #define MAX_DOCS 12
+
+// ui_doc.c: a UI layout document (one per DOC_UI tab)
+#define UIDOC_UNDO 64
+typedef struct UiDocState {
+    UiLayout lay;                       // being edited
+    UiLayout *hist[UIDOC_UNDO];         // undo snapshots: hist[histPos] is the last committed state
+    int histCount, histPos, savedPos;   // savedPos: histPos when saved (-1: not saved)
+    int sel;                            // selected widget, -1: none (the layout itself)
+    float zoom; Vector2 pan; bool fit;  // canvas view; fit: follows the viewport's size
+    int viewW, viewH;                   // preview resolution (0: the layout's reference size)
+    bool preview;                       // the canvas runs the layout (clicks, values) instead of editing it
+    UiDrawState ds;
+    float treeScroll, inspScroll;
+} UiDocState;
 
 // ops.c
 #define CHILD(p, k) sortedIds[childStart[p] + (k)]
 
 // documents.c
-enum { NAME_NONE, NAME_SCENE, NAME_PREFAB };
+enum { NAME_NONE, NAME_SCENE, NAME_PREFAB, NAME_UI };
 
 // icons.c
 enum { IC_SAVE, IC_RELOAD, IC_NEW, IC_UNDO, IC_REDO, IC_DUP, IC_DELETE, IC_SELECT, IC_MOVE, IC_ROTATE, IC_SCALE,
@@ -280,5 +298,44 @@ bool RayTerrain(Ray r, Vector3 *hit);
 void FocusSelection(void);
 void ViewportInput(float dt);
 void DrawViewport(float dt);
+
+// ui_doc.c
+bool IsUiDoc(void);
+UiDocState *CurUi(void);                // the active tab's layout state, NULL if it is not a UI tab
+UiDocState *UiDoc_Open(const char *rel);    // NULL if the file cannot be read (logged)
+void UiDoc_Free(UiDocState *u);
+bool UiDoc_Save(EdDoc *d);
+void UiDoc_Revert(EdDoc *d);
+bool UiDoc_WriteTemplate(const char *rel, int tmpl);     // a new .ui file: 0 HUD, 1 menu, 2 empty
+void UiDoc_Track(void);                 // commits changes as an undo step when nothing is being edited
+void UiDoc_Undo(void);
+void UiDoc_Redo(void);
+bool UiDoc_CanUndo(void);
+bool UiDoc_CanRedo(void);
+void UiDoc_Select(int i);
+int UiDoc_AddWidget(int type);          // into the selected container (or next to the selection); returns its index
+void UiDoc_AddTemplate(int t);
+int UiDoc_TemplateCount(void);
+const char *UiDoc_TemplateName(int t);
+void UiDoc_DeleteSelected(void);
+void UiDoc_DuplicateSelected(void);
+void UiDoc_Copy(void);
+void UiDoc_Paste(void);
+void UiDoc_MoveSelected(int dir);
+void UiDoc_Fit(void);
+void UiDoc_SetPreview(bool on);
+void UiDoc_Shortcuts(bool ctrl, bool shift);
+void UiDoc_OpenAddMenu(int menuId, Vector2 pos);
+void UiDoc_MenuResults(void);
+void UiDoc_OpenResolutionMenu(int menuId, Vector2 pos);
+void UiDoc_OpenNewMenu(int menuId, Vector2 pos);
+void DrawUiCanvas(float dt);
+void UiDoc_Shutdown(void);
+extern bool uiSnap;
+
+// ui_panels.c
+void DrawUiTree(Rectangle r);
+void DrawUiPalette(Rectangle r);
+void DrawUiInspector(Rectangle r);
 
 #endif

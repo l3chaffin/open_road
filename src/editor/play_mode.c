@@ -1,8 +1,22 @@
 // Editor: playing the scene in a new window or in the viewport
 #include "editor.h"
 
+// A UI tab has no scene to play; layouts with unsaved changes play as last saved
+static bool PlayCheck(void)
+{
+    if (IsUiDoc())
+    {
+        Log(LOG_WARN_C, "A UI layout does not play by itself: switch to a scene tab to play (P previews the layout here).");
+        return false;
+    }
+    for (int i = 0; i < docCount; i++)
+        if (docs[i].kind == DOC_UI && DocDirty(i)) Log(LOG_WARN_C, "%s has unsaved changes: the game uses the saved file (Ctrl+Shift+S saves all).", docs[i].rel);
+    return true;
+}
+
 void PlayInWindow(void)
 {
+    if (!PlayCheck()) return;
     TrackCommit();
     if (!FileExists(gm->exeName)) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
     if (!Scene_Save(PLAY_PATH)) { Log(LOG_ERR_C, "Could not write %s", PLAY_PATH); return; }
@@ -57,6 +71,7 @@ static void RestorePlaySnapshot(void)
 void PlayInViewport(void)
 {
     if (playing) return;
+    if (!PlayCheck()) return;
     TrackCommit();
     UI_ClearFocus();
     TakePlaySnapshot();

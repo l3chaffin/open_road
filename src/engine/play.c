@@ -156,6 +156,9 @@ void Play_Begin(PlaySession *s)
     Script_Begin();
     char err[256];
     SetGameState(NULL, err, sizeof(err));
+    const Project *pj = Project_Get();
+    if (pj->hud[0]) UiRun_Open(pj->hud, -1000);
+    if (pj->startMenu[0]) UiRun_Open(pj->startMenu, -1000);
 }
 
 void Play_End(PlaySession *s)
@@ -178,6 +181,7 @@ static void SwitchScene(PlaySession *s)
     StartScene(s);
     s->sceneLoads++;
     Script_Begin();             // clears the HUD's error: report after it
+    if (Project_Get()->hud[0]) UiRun_Open(Project_Get()->hud, -1000);
     char decodeErr[256] = "";
     SetGameState(state, decodeErr, sizeof(decodeErr));
     free(state);
@@ -189,25 +193,46 @@ static void SwitchScene(PlaySession *s)
 
 void Play_Update(PlaySession *s, float dt, bool input)
 {
+    // UI layouts: a menu may show the mouse, take the keys or pause the game
+    bool uiCursor = UiRun_WantsCursor(), uiKeys = UiRun_CapturesInput(), paused = UiRun_Paused();
+    bool keys = input && !uiKeys;
     if (input)
     {
-        if (IsKeyPressed(KEY_TAB)) { s->cursorLocked = !s->cursorLocked; if (s->cursorLocked) DisableCursor(); else EnableCursor(); }
+        if (IsKeyPressed(KEY_TAB) && !uiCursor) { s->cursorLocked = !s->cursorLocked; if (s->cursorLocked) DisableCursor(); else EnableCursor(); }
+        if (uiCursor) { if (IsCursorHidden()) EnableCursor(); }         // a menu always has a visible mouse
+        else if (s->uiCursorShown && s->cursorLocked) DisableCursor();  // the menu closed: back to mouse look
+        s->uiCursorShown = uiCursor;
+    }
+    if (keys)
+    {
         if (IsKeyPressed(KEY_P)) s->timePaused = !s->timePaused;
         if (IsKeyPressed(KEY_RIGHT_BRACKET)) s->timeOfDay += 1.0f;
         if (IsKeyPressed(KEY_LEFT_BRACKET)) s->timeOfDay -= 1.0f;
     }
-    float timeRate = (input && IsKeyDown(KEY_T)) ? 1.5f : (s->timePaused ? 0.0f : 24.0f/(fmaxf(s->dayMinutes, 0.1f)*60.0f));
+    float timeRate = (keys && IsKeyDown(KEY_T)) ? 1.5f : (s->timePaused || paused ? 0.0f : 24.0f/(fmaxf(s->dayMinutes, 0.1f)*60.0f));
     s->timeOfDay = fmodf(s->timeOfDay + dt*timeRate + 24.0f, 24.0f);
+    int hh = (int)s->timeOfDay, mm = (int)((s->timeOfDay - hh)*60);
+    UiVar_SetNum("$hour", s->timeOfDay);
+    UiVar_SetText("$clock", TextFormat("%02d:%02d", hh, mm));
 
-    Vector2 md = (input && s->cursorLocked) ? MouseLookDelta() : (Vector2){ 0 };
+    bool look = input && s->cursorLocked && !uiCursor;
+    Vector2 md = look ? MouseLookDelta() : (Vector2){ 0 };
     s->camYaw -= md.x*0.0028f;
     s->camPitch = Clamp(s->camPitch + md.y*0.0028f, -0.35f, 1.3f);
-    if (input) s->camDist = Clamp(s->camDist - GetMouseWheelMove()*0.8f, 2.0f, 60.0f);
+    if (look) s->camDist = Clamp(s->camDist - GetMouseWheelMove()*0.8f, 2.0f, 60.0f);
     if (fabsf(md.x) + fabsf(md.y) > 0.5f) s->camIdle = 0; else s->camIdle += dt;
 
     // Node scripts move things; Scene_Sync applies what they changed. Spatial sounds are heard from the camera.
     Audio_SetListener(s->cam.position, Vector3Subtract(s->cam.target, s->cam.position));
     Script_Update(dt, input && s->cursorLocked);
+    // the project's pause menu: its input action ("pause") opens it, and closes it again
+    const Project *pj = Project_Get();
+    int pauseAction = pj->pauseMenu[0] ? Input_ActionIndex("pause") : -1;
+    if (pauseAction >= 0 && input && s->cursorLocked && Input_ActionPressed(pauseAction))
+    {
+        if (UiRun_IsOpen(pj->pauseMenu)) UiRun_Close(pj->pauseMenu);
+        else if (!UiRun_CapturesInput()) UiRun_Open(pj->pauseMenu, -1000);   // not over another menu
+    }
     if (s->nextScene[0]) SwitchScene(s);
     Scene_Sync();
 
@@ -218,7 +243,7 @@ void Play_Update(PlaySession *s, float dt, bool input)
         Vector3 desired = Vector3Add(Scene_WorldPos(s->follow), (Vector3){ 0, 1.5f, 0 });
         s->camTarget = Vector3Lerp(s->camTarget, desired, 1.0f - expf(-18.0f*dt));
     }
-    else if (input && s->cursorLocked)
+    else if (keys && s->cursorLocked && !paused)
     {
         Vector3 fwd = { sinf(s->camYaw), 0, cosf(s->camYaw) }, right = { -cosf(s->camYaw), 0, sinf(s->camYaw) };
         Vector3 move = { 0 };
@@ -240,15 +265,9 @@ void Play_Update(PlaySession *s, float dt, bool input)
     s->cam.fovy += (s->fovTarget - s->cam.fovy)*(1.0f - expf(-3.0f*dt));
 }
 
-void Play_Render(PlaySession *s, Rectangle v)
+// The built-in help and clock (when the game shows no UI layouts of its own)
+static void DrawBuiltinHud(const PlaySession *s, int x0, int y0, int sw)
 {
-    Env env = Play_SkyEnv(s->timeOfDay);
-    Vector3 fwd = Vector3Subtract(s->cam.target, s->cam.position);
-    Vector3 flat = Vector3Normalize((Vector3){ fwd.x, 0, fwd.z });
-    Play_RenderView(s->cam, v, &env, Vector3Add(s->camTarget, Vector3Scale(flat, 30.0f)));
-
-    // HUD
-    int x0 = (int)v.x, y0 = (int)v.y, sw = (int)v.width, sh = (int)v.height;
     const char *lines[4] = {
         s->follow >= 0 ? "Mouse look   Wheel zoom" : "WASD move   Q/E down/up   Shift fast",
         s->follow >= 0 ? "" : "Mouse look   Wheel zoom",
@@ -266,8 +285,19 @@ void Play_Render(PlaySession *s, Rectangle v)
     int hh = (int)s->timeOfDay, mm = (int)((s->timeOfDay - hh)*60);
     DrawText(TextFormat("%02d:%02d%s", hh, mm, s->timePaused ? " (paused)" : ""), x0 + sw - 190, y0 + 16, 26, RAYWHITE);
     DrawFPS(x0 + sw - 100, y0 + 50);
+}
 
+void Play_Render(PlaySession *s, Rectangle v)
+{
+    Env env = Play_SkyEnv(s->timeOfDay);
+    Vector3 fwd = Vector3Subtract(s->cam.target, s->cam.position);
+    Vector3 flat = Vector3Normalize((Vector3){ fwd.x, 0, fwd.z });
+    Play_RenderView(s->cam, v, &env, Vector3Add(s->camTarget, Vector3Scale(flat, 30.0f)));
+
+    int x0 = (int)v.x, y0 = (int)v.y, sw = (int)v.width, sh = (int)v.height;
+    if (UiRun_OpenCount() == 0) DrawBuiltinHud(s, x0, y0, sw);
     Script_DrawHud(v);
+    UiRun_Draw(v);                              // menus and HUD layouts, over the scripts' drawing
 
     // The latest script error, for a few seconds (the full text is in the log)
     float age;

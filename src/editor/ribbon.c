@@ -127,60 +127,9 @@ static bool RibbonClassButton(int id, int cls, const char *label)
     return clicked;
 }
 
-void DrawRibbon(void)
+// The groups between File and Play for a scene or prefab tab
+static void SceneRibbonGroups(void)
 {
-    int sw = GetScreenWidth();
-    // Title bar
-    DrawRectangle(0, 0, sw, TITLE_H, COL_BG);
-    const char *title = TextFormat("%s Editor", GameName());
-    float titleW = UI_TextWidth(title, 15);
-    Vector2 logo = { 17, TITLE_H*0.5f };              // a diamond road sign
-    DrawPoly(logo, 4, 8, 0, COL_ACCENT);
-    DrawPolyLinesEx(logo, 4, 5.5f, 0, 1.2f, COL_ON_ACCENT);
-    UI_Text(title, 32, 5, 15, COL_TEXT);
-    UI_Text(TextFormat("%s%s%s", IsPrefabDoc() ? "Prefab: " : "", SCENE_PATH, dirty ? "  (unsaved)" : ""), 32 + titleW + 24, 5, 15, dirty ? COL_ACCENT : COL_DIM);
-    const char *st = playing ? "PLAYING" : TextFormat("%d FPS", GetFPS());
-    UI_Text(st, sw - UI_TextWidth(st, 15) - 12, 5, 15, playing ? (Color){ 120, 220, 120, 255 } : COL_DIM);
-
-    DrawRectangle(0, TITLE_H, sw, RIBBON_H, COL_PANEL);
-    DrawRectangle(0, TOP_H - 1, sw, 1, COL_BORDER);
-
-    // pick the widest step that fits (an unmeasured step is tried and measured this frame)
-    rbLevel = 2;
-    for (int l = 0; l < 3; l++) if (rbLevelW[l] == 0 || rbLevelW[l] <= sw) { rbLevel = l; break; }
-    rbCompact = rbLevel == 2;
-    float overflow = rbLevelW[2] - sw;
-    Rectangle ribbonR = { 0, TITLE_H, (float)sw, RIBBON_H };
-    if (rbLevel == 2 && overflow > 0)
-    {
-        if (UI_Hover(ribbonR)) rbScroll -= GetMouseWheelMove()*40;   // either wheel axis
-        rbScroll = Clamp(rbScroll, 0, overflow);
-    }
-    else rbScroll = 0;
-    rbX = 6 - rbScroll;
-    // the scroll arrows (drawn last) own the ribbon's edges: buttons under them ignore the mouse
-    Vector2 mp = GetMousePosition();
-    rbArrowHit = mp.y >= TITLE_H && mp.y < TOP_H &&
-                 ((rbScroll > 0 && mp.x < 22) || (rbLevel == 2 && rbScroll < overflow && mp.x >= sw - 22));
-
-    RibbonGroupBegin("File");
-    if (RibbonButton(34, IC_FILE_NEW, "New", "New scene in a new tab (Ctrl+N)", false, !playing)) NewSceneDoc();
-    float ox = rbX;
-    if (RibbonButton(35, IC_OPEN, "Open", "Open a scene or a prefab in a new tab (Ctrl+O)", false, !playing)) OpenFileMenu(0x9200, (Vector2){ fmaxf(ox, 0), TOP_H });
-    if (RibbonButton(1, IC_SAVE, "Save", IsPrefabDoc() ? "Save the prefab file: its instances update (Ctrl+S; Ctrl+Shift+S saves all tabs)"
-                                                     : "Save scene (Ctrl+S; Ctrl+Shift+S saves all tabs)", false, true)) SaveScene();
-    if (RibbonButton(2, IC_RELOAD, "Revert", "Reload this tab's file from disk (discards unsaved changes)", false, !playing))
-    {
-        static const char *items[] = { "Revert to saved file", "Cancel" };
-        UI_OpenMenu(0x9001, (Vector2){ 60, TOP_H }, items, 2);
-    }
-    if (!IsPrefabDoc() && RibbonButton(3, IC_NEW, "Default", "Replace the scene with the generated default world", false, !playing))
-    {
-        static const char *items[] = { "Regenerate default world", "Cancel" };
-        UI_OpenMenu(0x9002, (Vector2){ 120, TOP_H }, items, 2);
-    }
-    RibbonGroupEnd();
-
     RibbonGroupBegin("Edit");
     if (RibbonButton(4, IC_UNDO, "Undo", undoPos > 0 ? TextFormat("Undo %s (Ctrl+Z)", undoStack[undoPos - 1].label) : "Undo (Ctrl+Z)", false, undoPos > 0 && !playing)) DoUndo();
     if (RibbonButton(5, IC_REDO, "Redo", undoPos < undoCount ? TextFormat("Redo %s (Ctrl+Shift+Z)", undoStack[undoPos].label) : "Redo (Ctrl+Shift+Z)", false, undoPos < undoCount && !playing)) DoRedo();
@@ -239,6 +188,94 @@ void DrawRibbon(void)
         rbX += pw + 8;
     }
     RibbonGroupEnd();
+}
+
+// The groups between File and Play for a UI layout tab
+static void UiRibbonGroups(void)
+{
+    UiDocState *u = CurUi();
+    bool edit = !u->preview && !playing, has = u->sel >= 0 && edit;
+    RibbonGroupBegin("Edit");
+    if (RibbonButton(50, IC_UNDO, "Undo", "Undo (Ctrl+Z)", false, edit && UiDoc_CanUndo())) UiDoc_Undo();
+    if (RibbonButton(51, IC_REDO, "Redo", "Redo (Ctrl+Shift+Z)", false, edit && UiDoc_CanRedo())) UiDoc_Redo();
+    if (RibbonButton(52, IC_DUP, "Duplicate", "Duplicate the widget and its children (Ctrl+D; Ctrl+C / Ctrl+V copy and paste)", false, has)) UiDoc_DuplicateSelected();
+    if (RibbonButton(53, IC_DELETE, "Delete", "Delete the widget and its children (Del)", false, has)) UiDoc_DeleteSelected();
+    RibbonGroupEnd();
+
+    RibbonGroupBegin("Widgets");
+    float ax = rbX;
+    if (RibbonButton(54, IC_ADD, "Add", "Add a widget or a template into the selected container", false, edit)) UiDoc_OpenAddMenu(0x9500, (Vector2){ fmaxf(ax, 0), TOP_H });
+    if (RibbonButton(55, -1, "Up", "Move up among its siblings: draws under them, comes first in a stack (Ctrl+Up)", false, has)) UiDoc_MoveSelected(-1);
+    if (RibbonButton(56, -1, "Down", "Move down among its siblings (Ctrl+Down)", false, has)) UiDoc_MoveSelected(1);
+    RibbonGroupEnd();
+
+    RibbonGroupBegin("View");
+    if (RibbonButton(57, IC_FOCUS, "Fit", "Fit the canvas in the view (F); the wheel zooms, the right or middle button pans", u->fit, true)) UiDoc_Fit();
+    float rx = rbX;
+    const char *res = u->viewW ? TextFormat("%dx%d", u->viewW, u->viewH) : "Reference";
+    if (RibbonButton(58, IC_TOP, res, "Preview resolution: see how the layout scales on other screens", u->viewW != 0, true)) UiDoc_OpenResolutionMenu(0x9501, (Vector2){ fmaxf(rx, 0), TOP_H });
+    if (RibbonButton(59, IC_SNAP, "Snap", "Snap to a 10-unit grid while dragging (hold Alt to place freely)", uiSnap, true)) uiSnap = !uiSnap;
+    if (RibbonButton(60, IC_PLAYVP, "Preview", "Run the layout on the canvas: click, type, use keys / gamepad; actions are shown, not run (P)", u->preview, !playing)) UiDoc_SetPreview(!u->preview);
+    RibbonGroupEnd();
+}
+
+void DrawRibbon(void)
+{
+    int sw = GetScreenWidth();
+    // Title bar
+    DrawRectangle(0, 0, sw, TITLE_H, COL_BG);
+    const char *title = TextFormat("%s Editor", GameName());
+    float titleW = UI_TextWidth(title, 15);
+    Vector2 logo = { 17, TITLE_H*0.5f };              // a diamond road sign
+    DrawPoly(logo, 4, 8, 0, COL_ACCENT);
+    DrawPolyLinesEx(logo, 4, 5.5f, 0, 1.2f, COL_ON_ACCENT);
+    UI_Text(title, 32, 5, 15, COL_TEXT);
+    UI_Text(TextFormat("%s%s%s", IsPrefabDoc() ? "Prefab: " : (IsUiDoc() ? "UI layout: " : ""), SCENE_PATH, dirty ? "  (unsaved)" : ""), 32 + titleW + 24, 5, 15, dirty ? COL_ACCENT : COL_DIM);
+    const char *st = playing ? "PLAYING" : TextFormat("%d FPS", GetFPS());
+    UI_Text(st, sw - UI_TextWidth(st, 15) - 12, 5, 15, playing ? (Color){ 120, 220, 120, 255 } : COL_DIM);
+
+    DrawRectangle(0, TITLE_H, sw, RIBBON_H, COL_PANEL);
+    DrawRectangle(0, TOP_H - 1, sw, 1, COL_BORDER);
+
+    // pick the widest step that fits (an unmeasured step is tried and measured this frame)
+    rbLevel = 2;
+    for (int l = 0; l < 3; l++) if (rbLevelW[l] == 0 || rbLevelW[l] <= sw) { rbLevel = l; break; }
+    rbCompact = rbLevel == 2;
+    float overflow = rbLevelW[2] - sw;
+    Rectangle ribbonR = { 0, TITLE_H, (float)sw, RIBBON_H };
+    if (rbLevel == 2 && overflow > 0)
+    {
+        if (UI_Hover(ribbonR)) rbScroll -= GetMouseWheelMove()*40;   // either wheel axis
+        rbScroll = Clamp(rbScroll, 0, overflow);
+    }
+    else rbScroll = 0;
+    rbX = 6 - rbScroll;
+    // the scroll arrows (drawn last) own the ribbon's edges: buttons under them ignore the mouse
+    Vector2 mp = GetMousePosition();
+    rbArrowHit = mp.y >= TITLE_H && mp.y < TOP_H &&
+                 ((rbScroll > 0 && mp.x < 22) || (rbLevel == 2 && rbScroll < overflow && mp.x >= sw - 22));
+
+    RibbonGroupBegin("File");
+    if (RibbonButton(34, IC_FILE_NEW, "New", "New scene in a new tab (Ctrl+N)", false, !playing)) NewSceneDoc();
+    float nx = rbX;
+    if (RibbonButton(38, IC_ADD, "New UI", "New HUD or menu layout (.ui) in a new tab", false, !playing)) UiDoc_OpenNewMenu(0x9502, (Vector2){ fmaxf(nx, 0), TOP_H });
+    float ox = rbX;
+    if (RibbonButton(35, IC_OPEN, "Open", "Open a scene, a prefab or a UI layout in a new tab (Ctrl+O)", false, !playing)) OpenFileMenu(0x9200, (Vector2){ fmaxf(ox, 0), TOP_H });
+    if (RibbonButton(1, IC_SAVE, "Save", IsUiDoc() ? "Save the UI layout (Ctrl+S; Ctrl+Shift+S saves all tabs)" : IsPrefabDoc() ? "Save the prefab file: its instances update (Ctrl+S; Ctrl+Shift+S saves all tabs)"
+                                                     : "Save scene (Ctrl+S; Ctrl+Shift+S saves all tabs)", false, true)) SaveScene();
+    if (RibbonButton(2, IC_RELOAD, "Revert", "Reload this tab's file from disk (discards unsaved changes)", false, !playing))
+    {
+        static const char *items[] = { "Revert to saved file", "Cancel" };
+        UI_OpenMenu(0x9001, (Vector2){ 60, TOP_H }, items, 2);
+    }
+    if (!IsPrefabDoc() && !IsUiDoc() && RibbonButton(3, IC_NEW, "Default", "Replace the scene with the generated default world", false, !playing))
+    {
+        static const char *items[] = { "Regenerate default world", "Cancel" };
+        UI_OpenMenu(0x9002, (Vector2){ 120, TOP_H }, items, 2);
+    }
+    RibbonGroupEnd();
+
+    if (IsUiDoc()) UiRibbonGroups(); else SceneRibbonGroups();
 
     RibbonGroupBegin("Play");
     if (RibbonButton(40, IC_PLAY, "Play", "Play in a new window (F5)", false, true)) PlayInWindow();

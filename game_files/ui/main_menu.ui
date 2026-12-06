@@ -1,0 +1,71 @@
+# UI layout (made with the open-road editor)
+layout
+size = 1280 720
+scale = fit
+theme = dark
+text_size = 24
+accent = 245 176 65 255
+backdrop = 8 8 12 190
+layer = 10
+pause = true
+modal = true
+cursor = true
+
+widget Label
+name = Title
+anchor = center middle
+rect = 0 -190 700 90
+text = OPEN ROAD
+text_size = 72
+align = center
+color = 245 176 65 255
+
+widget Label
+name = Subtitle
+anchor = center middle
+rect = 0 -130 700 30
+text = a small raylib engine sample
+text_size = 20
+align = center
+color = 200 196 188 255
+
+widget Box
+name = Menu
+anchor = center middle
+rect = 0 40 320 220
+stack = vertical
+spacing = 14
+padding = 0
+
+widget Button
+name = Play
+parent = Menu
+anchor = stretch top
+rect = 0 0 0 56
+text = Play
+action = close
+
+widget Button
+name = Settings
+parent = Menu
+anchor = stretch top
+rect = 0 0 0 56
+text = Settings
+action = open:ui/settings.ui
+
+widget Button
+name = Quit
+parent = Menu
+anchor = stretch top
+rect = 0 0 0 56
+text = Quit
+action = quit
+
+widget Label
+name = Hint
+anchor = center bottom
+rect = 0 24 700 24
+text = Arrows / d-pad choose   Enter / A press
+text_size = 16
+align = center
+color = 150 146 140 255

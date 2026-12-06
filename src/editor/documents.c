@@ -1,4 +1,4 @@
-// Editor: the scene and prefab files open in tabs, the name dialog, saving
+// Editor: the scene, prefab and UI layout files open in tabs, the name dialog, saving
 #include "editor.h"
 
 // ----------------------------------------------------------------------------
@@ -95,13 +95,22 @@ static void ConfirmName(void)
         MakeDirectory(GetDirectoryPath(Data_Path(rel)));
         MakePrefab(id, rel);
     }
+    else if (nameAsk == NAME_UI)
+    {
+        if (!NameToRel(nameBuf, "ui/", ".ui", rel, sizeof(rel))) return;
+        MakeDirectory(GetDirectoryPath(Data_Path(rel)));
+        if (!UiDoc_WriteTemplate(rel, nameAskId)) { snprintf(nameErr, sizeof(nameErr), "Could not write %s.", rel); return; }
+        CloseNameDialog();
+        OpenDoc(rel, DOC_UI);
+    }
 }
 
 void DrawNameDialog(void)
 {
     if (nameAsk == NAME_NONE) return;
     if (nameAsk == NAME_PREFAB && (playing || !Scene_Get(nameAskId))) { CloseNameDialog(); return; }
-    bool scene = nameAsk == NAME_SCENE;
+    bool scene = nameAsk == NAME_SCENE, ui = nameAsk == NAME_UI;
+    static const char *const uiKinds[] = { "HUD", "menu", "empty layout" };
     float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
     DrawRectangle(0, 0, (int)sw, (int)sh, Fade(BLACK, 0.45f));
     Rectangle box = { floorf(sw/2 - 230), floorf(sh/2 - 95), 460, 190 };
@@ -109,10 +118,11 @@ void DrawNameDialog(void)
     DrawRectangleRoundedLinesEx(box, UI_RADIUS*2/box.height, 6, 1, COL_BORDER);
     UI_ModalBegin();
     float x = box.x + 18, w = box.width - 36;
-    UI_Text(scene ? "Save New Scene" : "Save as Prefab", x, box.y + 14, 18, COL_TEXT);
-    UI_TextIn(scene ? "Name of the scene file:" : TextFormat("Name of the prefab file for '%s':", Scene_Get(nameAskId)->name),
+    UI_Text(scene ? "Save New Scene" : (ui ? "New UI Layout" : "Save as Prefab"), x, box.y + 14, 18, COL_TEXT);
+    UI_TextIn(scene ? "Name of the scene file:" : ui ? TextFormat("Name of the new %s's file:", uiKinds[nameAskId >= 0 && nameAskId < 3 ? nameAskId : 2])
+                                                     : TextFormat("Name of the prefab file for '%s':", Scene_Get(nameAskId)->name),
               (Rectangle){ x, box.y + 44, w, 20 }, 15, COL_DIM, 0);
-    const char *pre = scene ? "" : "prefabs/", *ext = scene ? ".scene" : ".prefab";
+    const char *pre = scene ? "" : (ui ? "ui/" : "prefabs/"), *ext = scene ? ".scene" : (ui ? ".ui" : ".prefab");
     float pw = pre[0] ? UI_TextWidth(pre, 15) + 4 : 0, ew = UI_TextWidth(ext, 15) + 6;
     Rectangle field = { x + pw, box.y + 70, w - pw - ew, 28 };
     if (pre[0]) UI_Text(pre, x, field.y + 5, 15, COL_DIM);
@@ -126,10 +136,10 @@ void DrawNameDialog(void)
     else UI_TextIn(TextFormat("Saved in %s/%s  (Enter saves, Esc cancels)", Data_Dir(), pre), (Rectangle){ x, field.y + 34, w, 18 }, 13, COL_DIM, 0);
     Rectangle cancel = { box.x + box.width - 18 - 96, box.y + box.height - 46, 96, 30 };
     Rectangle ok = { cancel.x - 106, cancel.y, 96, 30 };
-    bool doOk = UI_Button(0x9301, ok, "Save", true) || enter;
+    bool doOk = UI_Button(0x9301, ok, ui ? "Create" : "Save", true) || enter;
     bool doCancel = UI_Button(0x9302, cancel, "Cancel", false) || esc;
     UI_ModalEnd();
-    if (doCancel) { Log(LOG_INFO_C, scene ? "Save cancelled: the scene is not saved." : "Save as Prefab cancelled."); CloseNameDialog(); }
+    if (doCancel) { Log(LOG_INFO_C, scene ? "Save cancelled: the scene is not saved." : (ui ? "New UI layout cancelled." : "Save as Prefab cancelled.")); CloseNameDialog(); }
     else if (doOk) ConfirmName();
 }
 
@@ -293,7 +303,27 @@ static void DoOpen(const char *relIn, int kind)
     char full[DATA_PATH_MAX];
     snprintf(full, sizeof(full), "%s", Data_Path(rel));
     bool exists = FileExists(full);
-    if (!exists && kind == DOC_PREFAB) { Log(LOG_ERR_C, "%s not found.", full); return; }
+    if (!exists && kind != DOC_SCENE) { Log(LOG_ERR_C, "%s not found.", full); return; }
+    if (kind == DOC_UI)     // a layout: the engine's scene stays empty while its tab is active
+    {
+        UiDocState *u = UiDoc_Open(rel);
+        if (!u) return;
+        StashDoc(&docs[curDoc]);
+        EdDoc *d = &docs[docCount];
+        memset(d, 0, sizeof(*d));
+        d->kind = DOC_UI; d->ui = u;
+        snprintf(d->path, sizeof(d->path), "%s", full);
+        snprintf(d->rel, sizeof(d->rel), "%s", rel);
+        curDoc = docCount++;
+        Scene_Clear();
+        Scene_SetPath(d->rel);
+        d->modTime = GetFileModTime(full);
+        ResetSceneView();
+        ResetTreeState();
+        dirty = false;
+        Log(LOG_OK_C, "Editing the UI layout %s: drag widgets on the canvas, P previews it, Ctrl+S saves.", rel);
+        return;
+    }
     StashDoc(&docs[curDoc]);
     int prev = curDoc;
     EdDoc *d = &docs[docCount];
@@ -344,6 +374,7 @@ static void DoClose(int i)
         RestoreDoc(&docs[next]);
     }
     else FreeStash(&docs[i]);
+    UiDoc_Free(docs[i].ui); docs[i].ui = NULL;
     Log(LOG_INFO_C, "Closed %s", docs[i].rel);
     memmove(&docs[i], &docs[i + 1], sizeof(EdDoc)*(docCount - i - 1));
     docCount--;
@@ -424,6 +455,8 @@ void OpenFileMenu(int menuId, Vector2 pos)
     }
     int np = Res_ListFiles(Prefab_Extensions, 1, files, MAX_OPEN_MENU);
     for (int i = 0; i < np && n < MAX_OPEN_MENU; i++) { memcpy(openMenuPaths[n], files[i], OBJ_NAME); openMenuKind[n++] = DOC_PREFAB; }
+    int nu = Res_ListFiles(Ui_Extensions, 1, files, MAX_OPEN_MENU);
+    for (int i = 0; i < nu && n < MAX_OPEN_MENU; i++) { memcpy(openMenuPaths[n], files[i], OBJ_NAME); openMenuKind[n++] = DOC_UI; }
     openMenuCount = n;
     openMenuNames[0] = "New Scene (Ctrl+N)";
     openMenuNames[1] = "-";
@@ -462,10 +495,16 @@ void DrawDocTabs(void)
         if (h) hoverTab = i;
         Color bg = act ? COL_PANEL : (h ? COL_HOVER : COL_PANEL2);
         UI_RoundRect((Rectangle){ t.x, t.y, t.width, t.height + 6 }, UI_RADIUS, bg);
-        if (act) UI_RoundRect((Rectangle){ t.x + 6, t.y, t.width - 12, 3 }, 1.5f, docs[i].kind == DOC_PREFAB ? COL_PREFAB : COL_ACCENT);
-        // a small mark: a violet box for prefabs, an amber diamond for scenes
+        Color kc = docs[i].kind == DOC_PREFAB ? COL_PREFAB : (docs[i].kind == DOC_UI ? COL_UI_DOC : COL_ACCENT);
+        if (act) UI_RoundRect((Rectangle){ t.x + 6, t.y, t.width - 12, 3 }, 1.5f, kc);
+        // a small mark: a violet box for prefabs, a blue frame for UI layouts, an amber diamond for scenes
         Vector2 ic = { t.x + 13, t.y + t.height/2 + 1 };
-        if (docs[i].kind == DOC_PREFAB) DrawRectangleRec((Rectangle){ ic.x - 4, ic.y - 4, 8, 8 }, act ? COL_PREFAB : Fade(COL_PREFAB, 0.6f));
+        if (docs[i].kind == DOC_PREFAB) DrawRectangleRec((Rectangle){ ic.x - 4, ic.y - 4, 8, 8 }, act ? kc : Fade(kc, 0.6f));
+        else if (docs[i].kind == DOC_UI)
+        {
+            DrawRectangleLinesEx((Rectangle){ ic.x - 5, ic.y - 4, 10, 8 }, 1.5f, act ? kc : Fade(kc, 0.6f));
+            DrawRectangle((int)ic.x - 2, (int)ic.y - 1, 4, 2, act ? kc : Fade(kc, 0.6f));
+        }
         else DrawPoly(ic, 4, 5, 0, act ? COL_ACCENT : Fade(COL_ACCENT, 0.6f));
         bool closable = docCount > 1;
         Rectangle xr = { t.x + t.width - 20, t.y + (t.height - 16)/2, 16, 16 };
@@ -494,7 +533,7 @@ void DrawDocTabs(void)
     UI_PopClip();
     if (ph && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) OpenFileMenu(0x9200, (Vector2){ pr.x, bar.y + DOCBAR_H });
     if (hoverTab >= 0 && !UI_PopupOpen())     // the full path as a tooltip
-        Tooltip(TextFormat("%s%s", docs[hoverTab].kind == DOC_PREFAB ? "Prefab: " : "", docs[hoverTab].rel), (Vector2){ m.x + 12, m.y + 18 });
+        Tooltip(TextFormat("%s%s", docs[hoverTab].kind == DOC_PREFAB ? "Prefab: " : (docs[hoverTab].kind == DOC_UI ? "UI layout: " : ""), docs[hoverTab].rel), (Vector2){ m.x + 12, m.y + 18 });
 
     int r = UI_MenuResult(0x9200);
     if (r == 0) NewSceneDoc();

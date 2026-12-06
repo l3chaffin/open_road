@@ -227,6 +227,7 @@ void DrawViewport(float dt)
         if (!gm->playCursorLocked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), vpRect) && inputOk)
         { gm->playSetCursorLocked(true); DisableCursor(); }
         gm->playUpdate(dt, gm->playCursorLocked() && inputOk);
+        if (UiRun_QuitRequested()) { StopPlaying(); Log(LOG_INFO_C, "The game quit (a UI quit action)."); return; }
         if (!playLoadWarned && Scene_Generation() != playSnapGeneration)
         {
             playLoadWarned = true;

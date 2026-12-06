@@ -45,6 +45,7 @@ void WriteDoc(void)
 {
     TrackCommit();
     EdDoc *d = &docs[curDoc];
+    if (d->kind == DOC_UI) { UiDoc_Save(d); return; }
     bool prefab = d->kind == DOC_PREFAB;
     bool ok = prefab ? Prefab_Save(Scene_Root(), d->rel) : Scene_Save(SCENE_PATH);
     if (ok)
@@ -87,6 +88,7 @@ bool IsMainScene(const EdDoc *d)
 // Reads the active document's file again
 void LoadScene(void)
 {
+    if (docs[curDoc].kind == DOC_UI) { UiDoc_Revert(&docs[curDoc]); return; }
     EdDoc *d = &docs[curDoc];
     bool exists = FileExists(SCENE_PATH);
     if (exists && Scene_Load(SCENE_PATH))

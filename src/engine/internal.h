@@ -46,4 +46,18 @@ void Anim_OpenLua(struct lua_State *S);
 // save.c: adds the "save" table to a play session's Lua state
 void Save_OpenLua(struct lua_State *S);
 
+// ui_draw.c
+enum { UIVAR_NONE, UIVAR_NUM, UIVAR_BOOL, UIVAR_TEXT };
+int UiVar_Type(const char *name);
+void Ui_ApplyRequests(void);    // window changes asked for by UI values ($fullscreen), outside drawing
+
+// script_api_ui.c: the play session's UI layouts (Script_Begin / Update / End)
+void UiRun_OpenLua(struct lua_State *S);    // the "ui" table
+void UiRun_Begin(void);                     // closes all, clears the values, opens the UICanvas layouts
+void UiRun_Update(float dt, bool input);    // layout scripts' on_update; input: widgets may take input
+void UiRun_End(void);
+
+// script.c: calls on_ui(self, event, widget, layout) on every running node script
+void Script_BroadcastUi(const char *event, const char *widget, const char *layout);
+
 #endif

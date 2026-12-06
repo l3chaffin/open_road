@@ -1,0 +1,63 @@
+# UI layout (made with the open-road editor)
+layout
+size = 1280 720
+scale = fit
+theme = dark
+text_size = 22
+accent = 245 176 65 255
+backdrop = 0 0 0 150
+layer = 10
+pause = true
+modal = true
+cursor = true
+back = close
+
+widget Panel
+name = Window
+anchor = center middle
+rect = 0 0 380 404
+text = Paused
+stack = vertical
+spacing = 12
+padding = 24
+
+widget Button
+name = Resume
+parent = Window
+anchor = stretch top
+rect = 0 0 0 50
+text = Resume
+action = close
+
+widget Button
+name = Settings
+parent = Window
+anchor = stretch top
+rect = 0 0 0 50
+text = Settings
+action = open:ui/settings.ui
+
+widget Button
+name = Restart
+parent = Window
+anchor = stretch top
+rect = 0 0 0 50
+text = Restart scene
+action = reload
+
+widget Button
+name = Quit
+parent = Window
+anchor = stretch top
+rect = 0 0 0 50
+text = Quit game
+action = quit
+
+widget Label
+name = Hint
+parent = Window
+anchor = stretch top
+rect = 0 0 0 30
+text = Esc / B resumes
+text_size = 15
+align = center

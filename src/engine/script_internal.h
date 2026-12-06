@@ -2,6 +2,7 @@
 //   script.c           script files, protected calls, play sessions, the Script component
 //   script_api.c       Lua API shared by every state: vec3, color, nodes, log, noise; scene, collision
 //   script_api_game.c  Lua API of play sessions only: input, physics, audio, time, hud
+//   script_api_ui.c    UI layouts in play sessions: the open layouts, their actions, the "ui" table, UICanvas
 //   script_build.c     build scripts (ProceduralMesh), params, grid functions, world generators
 #ifndef SCRIPT_INTERNAL_H
 #define SCRIPT_INTERNAL_H

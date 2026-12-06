@@ -1,0 +1,90 @@
+# UI layout (made with the open-road editor)
+layout
+size = 1280 720
+scale = fit
+theme = dark
+text_size = 20
+accent = 245 176 65 255
+backdrop = 0 0 0 90
+layer = 20
+pause = true
+modal = true
+cursor = true
+back = call:save_settings; close
+script = scripts/ui_hud.lua
+
+widget Panel
+name = Window
+anchor = center middle
+rect = 0 0 560 380
+text = Settings
+stack = vertical
+spacing = 16
+padding = 24
+
+widget Box
+name = VolumeRow
+parent = Window
+anchor = stretch top
+rect = 0 0 0 30
+stack = horizontal
+spacing = 16
+padding = 0
+
+widget Label
+name = VolumeLabel
+parent = VolumeRow
+anchor = left stretch
+rect = 0 0 170 0
+text = Master volume
+
+widget Slider
+name = Volume
+parent = VolumeRow
+anchor = left stretch
+rect = 0 0 250 0
+text = ;{$volume:%.2f}
+bind = $volume
+value = 1
+step = 0.1
+
+widget CheckBox
+name = Fullscreen
+parent = Window
+anchor = stretch top
+rect = 0 0 0 28
+text = Fullscreen
+bind = $fullscreen
+value = 0
+
+widget CheckBox
+name = ShowHelp
+parent = Window
+anchor = stretch top
+rect = 0 0 0 28
+text = Show the controls
+bind = show_help
+value = 1
+
+widget CheckBox
+name = ShowClock
+parent = Window
+anchor = stretch top
+rect = 0 0 0 28
+text = Show the clock
+bind = show_clock
+value = 1
+
+widget Line
+name = Separator
+parent = Window
+anchor = stretch top
+rect = 0 0 0 16
+
+widget Button
+name = Back
+parent = Window
+anchor = stretch top
+rect = 0 0 0 48
+text = Back
+action = call:save_settings; close

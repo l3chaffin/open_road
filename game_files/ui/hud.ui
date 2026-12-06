@@ -1,0 +1,96 @@
+# UI layout (made with the open-road editor)
+layout
+size = 1280 720
+scale = fit
+theme = dark
+text_size = 16
+script = scripts/ui_hud.lua
+
+widget Rect
+name = HelpBack
+anchor = left top
+rect = 16 16 430 126
+visible_if = show_help
+color = 0 0 0 120
+radius = 8
+
+widget Box
+name = Help
+anchor = left top
+rect = 16 16 430 126
+visible_if = show_help
+stack = vertical
+spacing = 4
+padding = 12
+
+widget Label
+name = HelpMove
+parent = Help
+anchor = stretch top
+rect = 0 0 0 22
+text = WASD move   Shift run   Space jump
+color = 245 245 245 255
+
+widget Label
+name = HelpCar
+parent = Help
+anchor = stretch top
+rect = 0 0 0 22
+text = E get in / out of the car   H headlights
+color = 245 245 245 255
+
+widget Label
+name = HelpMouse
+parent = Help
+anchor = stretch top
+rect = 0 0 0 22
+text = Mouse look   Wheel zoom   Tab frees the mouse
+color = 200 200 200 255
+
+widget Label
+name = HelpMenu
+parent = Help
+anchor = stretch top
+rect = 0 0 0 22
+text = [ ] change hour   P pause time   M / Esc menu
+color = 200 200 200 255
+
+widget Rect
+name = ClockBack
+anchor = right top
+rect = 16 16 170 92
+visible_if = show_clock
+color = 0 0 0 120
+radius = 8
+
+widget Label
+name = Clock
+anchor = right top
+rect = 16 20 170 40
+text = {$clock}
+visible_if = show_clock
+text_size = 32
+align = center
+color = 255 255 255 255
+
+widget Meter
+name = DayBar
+anchor = right top
+rect = 31 66 140 6
+bind = $hour
+visible_if = show_clock
+value = 12
+range = 0 24
+color = 245 176 65 255
+color2 = 255 255 255 40
+radius = 3
+
+widget Label
+name = Fps
+anchor = right top
+rect = 16 76 170 26
+text = {$fps:%d} FPS
+visible_if = show_clock
+text_size = 14
+align = center
+color = 190 190 190 255

@@ -11,7 +11,7 @@
 #   src/engine/   engine library (renderer, scene objects, math, play sessions, default game module)
 #   src/player/   player.exe: runs a scene with the engine's play session
 #   src/editor/   editor UI and tools - talks to the game only through GameModule (the engine's default unless a game links its own)
-#   third_party/  Lua 5.5 and Box3D sources (compiled into libengine.a)
+#   third_party/  Lua 5.5, Box3D and raygui sources (compiled into libengine.a)
 #   tools/        small helper programs (make_models.c writes the sample .glb files)
 #   tests/        test programs (make test); tests/docs/ holds the docs' code examples
 #   build/        intermediate object files and libengine.a
@@ -30,6 +30,9 @@ LDLIBS  := -lraylib -lopengl32 -lgdi32 -lwinmm
 LUA_DIR    := third_party/lua/src
 LUA_SRC    := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c, $(wildcard $(LUA_DIR)/*.c))
 LUA_OBJ    := $(patsubst $(LUA_DIR)/%.c, build/lua/%.o, $(LUA_SRC))
+
+RAYGUI_DIR := third_party/raygui
+RAYGUI_OBJ := build/raygui/raygui.o
 
 BOX3D_DIR  := third_party/box3d
 BOX3D_SRC  := $(wildcard $(BOX3D_DIR)/src/*.c)
@@ -56,8 +59,8 @@ endif
 
 all: player.exe editor.exe
 
-# The engine library includes Lua and Box3D, so programs link only -lengine
-$(ENGINE_LIB): $(ENGINE_OBJ) $(LUA_OBJ) $(BOX3D_OBJ)
+# The engine library includes Lua, Box3D and raygui, so programs link only -lengine
+$(ENGINE_LIB): $(ENGINE_OBJ) $(LUA_OBJ) $(BOX3D_OBJ) $(RAYGUI_OBJ)
 	ar rcs $@ $^
 
 player.exe: $(PLAYER_OBJ) $(ENGINE_LIB)
@@ -71,7 +74,7 @@ editor.exe: $(EDITOR_OBJ) $(ENGINE_LIB)
 
 # Each layer only sees the headers it is allowed to use
 build/engine/%.o: src/engine/%.c $(wildcard src/engine/*.h) | build/engine
-	$(CC) $(CFLAGS) -I$(LUA_DIR) -I$(BOX3D_DIR)/include -c $< -o $@
+	$(CC) $(CFLAGS) -I$(LUA_DIR) -I$(BOX3D_DIR)/include -I$(RAYGUI_DIR) -c $< -o $@
 
 build/player/%.o: src/player/%.c src/engine/engine.h | build/player
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -87,7 +90,11 @@ build/editor/%.o: src/editor/%.c $(wildcard src/editor/*.h) src/engine/engine.h 
 build/box3d/%.o: $(BOX3D_DIR)/src/%.c | build/box3d
 	$(CC) $(BOX3D_CFLAGS) -c $< -o $@
 
-build/engine build/player build/editor build/lua build/box3d:
+# raygui (third_party/raygui): the UI controls of menus and HUDs (src/engine/ui_draw.c)
+build/raygui/raygui.o: $(RAYGUI_DIR)/raygui.c $(RAYGUI_DIR)/raygui.h | build/raygui
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -I$(RAYLIB_PATH) -c $< -o $@
+
+build/engine build/player build/editor build/lua build/box3d build/raygui:
 	mkdir -p $@
 
 run: player.exe
@@ -106,7 +113,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model anim comp scene prefab script play lamp proc collision drive world project audio physics save docs
+TESTS       ?= model anim comp scene prefab script play lamp proc collision drive world project audio physics save ui docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

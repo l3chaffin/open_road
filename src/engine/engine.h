@@ -26,6 +26,9 @@
 //   window_width = 1600
 //   window_height = 900
 //   gravity = 0 -9.81 0                 (physics, m/s^2)
+//   hud = ui/hud.ui                     (UI layout opened each time a scene starts playing; optional)
+//   start_menu = ui/main_menu.ui        (UI layout opened once when play begins; optional)
+//   pause_menu = ui/pause_menu.ui       (UI layout the "pause" input action opens and closes; optional)
 //   [input]                             (named actions: see Input_Bind)
 //   jump = key:space, pad:a
 // ----------------------------------------------------------------------------
@@ -42,6 +45,7 @@ typedef struct Project {
     char generator[OBJ_NAME];    // "" = none
     int windowWidth, windowHeight;
     Vector3 gravity;            // m/s^2, default 0 -9.81 0
+    char hud[OBJ_NAME], startMenu[OBJ_NAME], pauseMenu[OBJ_NAME];   // UI layouts (.ui), "" = none
     bool hasFile;               // project.ini was found and read
 } Project;
 
@@ -269,7 +273,7 @@ void DrawPart(Mesh m, Matrix xf, Color c);
 #define MAX_COMPONENTS       8      // per object
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -1011,6 +1015,186 @@ bool Save_Delete(const char *name);
 int Save_List(char out[][SAVE_NAME_MAX + 1], int max);   // save names, sorted; returns the count
 
 // ----------------------------------------------------------------------------
+// UI layouts (ui_layout.c, ui_draw.c, script_api_ui.c): menus and HUDs drawn with raygui
+//
+// A layout (.ui file, made in the editor) is a tree of widgets: containers (Box, Panel, Group),
+// raygui controls (Label, Button, Toggle, CheckBox, Slider, ProgressBar, ComboBox, Dropdown,
+// Spinner, TextBox...) and HUD pieces (Rect, Meter, Image). The layout is designed at a reference
+// size (e.g. 1280 x 720) and scaled to the screen; each widget is placed in its parent by an anchor
+// per axis (start, center, end or stretch) plus offsets, so it keeps to its edge on any aspect ratio.
+// A container can stack its children vertically or horizontally instead (menus).
+//
+// Values: widgets show and change named values (UiVar_*): a widget's `bind` names the value a
+// slider, checkbox, meter... shows and changes, and text may contain {name} or {name:%.1f}
+// (printf format for numbers). visible_if / enabled_if name a value that must be true ("!name": false).
+// Names starting with $ are the engine's: $fps, $time (seconds since play started), $volume
+// (master volume 0..1, writable), $fullscreen (writable), $scene; Play adds $hour and $clock.
+//
+// Actions: what a button does when clicked, or a value widget when changed:
+//   close                 close this layout            open:<file.ui>     open another on top
+//   swap:<file.ui>        close this, open the other   toggle:<file.ui>   open or close a layout
+//   scene:<file.scene>    game.load_scene               reload            game.reload_scene
+//   quit                  end the game (UiRun_QuitRequested; the editor stops playing)
+//   call:<function>       fn(widget, value, layout) of the layout's script, else a global function
+//   event:<name>          every node script's on_ui(self, name, widget, layout)
+// Several actions run in order when separated by ';' ("call:save_settings; close").
+//
+// Layout options: pause (the game stops while it is open), modal (layouts below and the node
+// scripts get no input), cursor (shows the mouse), backdrop (a color over the screen behind),
+// back (the action for Esc / gamepad B), layer (draw order: higher on top), script (a Lua file
+// with on_open(layout), on_close(layout), on_update(layout, dt) and the call: functions).
+// Modal layouts can be used with the keyboard and gamepad: up/down (W/S, d-pad, left stick) move the
+// focus, left/right change sliders and lists, Enter / Space / pad A press, Esc / pad B is `back`.
+//
+// Lua functions, in the table "ui" (every play session):
+//   ui.open(file [, layer])  ui.close(file)  ui.toggle(file)  ui.is_open(file)  ui.close_all()
+//   ui.set(name, value)  ui.get(name)       (also ui.vars.name = value / ui.vars.name)
+//   ui.show(file, widget, on)  ui.enable(file, widget, on)  ui.set_text(file, widget, text)
+//   ui.focus(file, widget)  ui.top()        (the topmost open layout's file, nil if none)
+// The UICanvas component opens its layout when play starts (Open On Start).
+// ----------------------------------------------------------------------------
+#define UI_MAX_WIDGETS  128
+#define UI_NAME         32     // widget and value names, terminator included
+#define UI_TEXT         128
+#define UI_ACTION       96
+#define UI_MAX_OPEN     16     // layouts open at once
+#define UI_MAX_VARS     256
+extern const char *const Ui_Extensions[1];          // ".ui"
+
+typedef enum {
+    UI_BOX, UI_PANEL, UI_GROUP,                                     // containers
+    UI_LABEL, UI_BUTTON, UI_LABEL_BUTTON, UI_TOGGLE, UI_TOGGLE_GROUP, UI_CHECKBOX,
+    UI_SLIDER, UI_PROGRESS, UI_COMBO, UI_DROPDOWN, UI_SPINNER, UI_TEXTBOX, UI_LINE, UI_STATUS,
+    UI_RECT, UI_METER, UI_IMAGE,                                    // HUD pieces (no raygui control)
+    UI_TYPE_COUNT
+} UiType;
+typedef enum { UI_ANCHOR_START, UI_ANCHOR_CENTER, UI_ANCHOR_END, UI_ANCHOR_STRETCH } UiAnchor;  // left/top, center, right/bottom, stretch
+typedef enum { UI_STACK_NONE, UI_STACK_VERTICAL, UI_STACK_HORIZONTAL } UiStack;
+typedef enum { UI_SCALE_FIT, UI_SCALE_NONE, UI_SCALE_WIDTH, UI_SCALE_HEIGHT } UiScaleMode;
+typedef enum { UI_THEME_DARK, UI_THEME_LIGHT, UI_THEME_AMBER, UI_THEME_OCEAN, UI_THEME_COUNT } UiTheme;
+
+typedef struct UiWidget {
+    char name[UI_NAME];         // unique in the layout
+    int type;                   // UiType
+    int parent;                 // widget index, -1: the screen. Children always come after their parent.
+    int anchorX, anchorY;       // UiAnchor
+    // In reference units. start: offset from the left/top edge; center: offset of the center;
+    // end: offset from the right/bottom edge; stretch: x/y = left/top margin, w/h = right/bottom margin
+    float x, y, w, h;
+    char text[UI_TEXT];         // {value} substitutions; lists (combo, toggle group...) are "A;B;C"
+    char bind[UI_NAME];         // the value it shows / changes; "" = none
+    char action[UI_ACTION];     // see "Actions"
+    char visibleIf[UI_NAME], enabledIf[UI_NAME];
+    float value;                // starting value when the bound value is not set yet (and the editor's preview)
+    float min, max, step;       // slider, progress, meter, spinner; step: keyboard/gamepad change
+    int textSize;               // 0: the layout's
+    int align;                  // text: 0 left, 1 center, 2 right
+    Color color, color2;        // Rect fill/border, Meter fill/back, Label/Image tint; alpha 0 = theme's
+    float radius;               // Rect / Meter corner radius (reference units)
+    bool hidden, disabled;      // starts hidden (ui.show shows it) / starts disabled
+    int stack;                  // containers: UiStack
+    float spacing, padding;     // containers: gap between stacked children, inner margin
+    char image[OBJ_NAME];       // Image: a .png file relative to the data folder
+} UiWidget;
+
+typedef struct UiLayout {
+    int width, height;          // reference size
+    int scaleMode;              // UiScaleMode
+    int theme;                  // UiTheme
+    int textSize;               // default text size (reference units)
+    Color accent;               // overrides the theme's focus/pressed color (alpha 0: theme's)
+    Color backdrop;             // drawn over the whole screen under the layout (alpha 0: none)
+    int layer;
+    bool pause, modal, cursor;
+    char back[UI_ACTION];       // action for Esc / gamepad B ("" = none)
+    char script[OBJ_NAME];      // .lua file ("" = none)
+    char font[OBJ_NAME];        // .ttf / .otf file ("" = raylib's default font)
+    int widgetCount;
+    UiWidget widgets[UI_MAX_WIDGETS];
+} UiLayout;
+
+// Widget types
+const char *UiType_Name(int type);               // "Button"...
+int UiType_ByName(const char *name);             // -1 if unknown
+bool UiType_IsContainer(int type);
+bool UiType_HasValue(int type);                  // shows / changes a number or a flag (bind)
+bool UiType_Focusable(int type);                 // can take the keyboard/gamepad focus
+// Layouts (data)
+void UiLayout_Init(UiLayout *l);                 // empty, with the defaults (1280 x 720, fit, dark)
+void UiWidget_Init(UiWidget *w, int type);       // defaults for the type: size, text, range
+bool UiLayout_Load(UiLayout *l, const char *path, char *err, int errSize);   // path relative to the data folder
+bool UiLayout_Save(const UiLayout *l, const char *path);
+char *UiLayout_ToText(const UiLayout *l);        // the file's text, malloc'd (free it)
+bool UiLayout_FromText(UiLayout *l, const char *text, char *err, int errSize);   // unknown keys are skipped with a warning in err
+int UiLayout_Find(const UiLayout *l, const char *name);         // -1 if none
+int UiLayout_Add(UiLayout *l, int type, int parent);            // last child of parent (-1: the screen); returns the index, -1 if full
+void UiLayout_Remove(UiLayout *l, int i);                       // with its children
+int UiLayout_Duplicate(UiLayout *l, int i);                     // with its children, placed after it; returns the copy's index
+int UiLayout_Move(UiLayout *l, int i, int dir);                 // swap with the previous (-1) / next (+1) sibling; returns the new index
+int UiLayout_SetParent(UiLayout *l, int i, int parent);         // as the last child (keeps it on screen); returns the new index, -1 if not allowed
+int UiLayout_ChildCount(const UiLayout *l, int i);              // descendants of i (they follow it in the array)
+void UiLayout_UniqueName(UiLayout *l, int i);                   // renames i if another widget has its name
+bool UiLayout_IsAncestor(const UiLayout *l, int ancestor, int i);
+// Placement
+float UiLayout_Scale(const UiLayout *l, float viewW, float viewH);
+// Every widget's rectangle on screen for view; shown[i] (may be NULL) says whether it is visible
+// (hidden widgets and their children take no room). values: evaluate visible_if (else ignored).
+void UiLayout_Rects(const UiLayout *l, Rectangle view, bool values, Rectangle *out, bool *shown);
+// Moves / resizes widget i so it lands on r (screen units for view), keeping its anchors.
+// Stacked children only take the size.
+void UiLayout_SetRect(UiLayout *l, int i, Rectangle view, Rectangle r);
+// Drawing (with raygui). A UiDrawState holds what one open layout remembers between frames.
+typedef struct UiDrawState {
+    int focus;                  // widget with the keyboard/gamepad focus, -1: none
+    bool navUsed;               // the focus was moved with keys (drawn until the mouse moves)
+    int openDropdown, editing;  // widget whose dropdown is open / text box is being edited, -1: none
+    char editBuf[UI_TEXT];
+    Vector2 lastMouse, lastStick;
+} UiDrawState;
+typedef struct UiEvent { int widget; bool changed; } UiEvent;    // changed: a value changed (else a click)
+#define UI_DRAW_LOCKED  1      // no input (the editor, layouts under a modal one)
+#define UI_DRAW_NAV     2      // keyboard / gamepad navigation and the back key
+#define UI_DRAW_EDITOR  4      // missing values show as {name}; visible_if is ignored
+void UiDrawState_Init(UiDrawState *st);
+// Draws the layout into view and returns how many events (clicks, changes) it put in ev
+int UiLayout_Draw(const UiLayout *l, Rectangle view, UiDrawState *st, int flags, UiEvent *ev, int maxEv, bool *back);
+void Ui_FormatText(const char *text, char *out, int size, bool editor);   // {value} substitution
+void Ui_ClearCache(void);                        // frees the fonts and images layouts loaded
+
+// Values
+void UiVar_SetNum(const char *name, double v);
+void UiVar_SetBool(const char *name, bool v);
+void UiVar_SetText(const char *name, const char *text);
+bool UiVar_GetNum(const char *name, double *out);   // false if not set (a text value converts if it is a number)
+bool UiVar_Has(const char *name);
+bool UiVar_True(const char *name);               // set, and not 0 / false / "" ("!name" inverts)
+void UiVar_Text(const char *name, const char *fmt, char *out, int size);   // as text (fmt: printf format for a number, NULL: %g)
+void UiVar_Remove(const char *name);
+void UiVar_Clear(void);                          // also when a play session begins
+
+// The open layouts of the play session (script_api_ui.c). Script_Begin opens the layouts of
+// UICanvas nodes; Script_Update runs layout scripts; the host draws with UiRun_Draw.
+bool UiRun_Open(const char *path, int layer);    // layer < -999: the file's; false if it cannot be read
+void UiRun_Close(const char *path);
+void UiRun_CloseAll(void);
+bool UiRun_IsOpen(const char *path);
+void UiRun_Toggle(const char *path);
+int UiRun_OpenCount(void);
+UiLayout *UiRun_Layout(const char *path);        // the open copy (scripts may change it), NULL if not open
+void UiRun_Draw(Rectangle view);                 // every open layout, then runs the actions they raised
+bool UiRun_Paused(void);                         // an open layout pauses the game
+bool UiRun_CapturesInput(void);                  // an open layout is modal
+bool UiRun_WantsCursor(void);                    // an open layout shows the mouse
+bool UiRun_QuitRequested(void);                  // a "quit" action ran (cleared by Script_Begin)
+void UiRun_RunAction(const char *path, const char *widget, const char *action, double value);   // as if a widget of the open layout path raised it
+
+typedef struct UiCanvasData {
+    char path[OBJ_NAME];        // .ui file relative to the data folder
+    bool openOnStart;
+} UiCanvasData;
+#define UI_CANVAS_DATA(o) OBJ_COMP(o, COMP_UI_CANVAS, UiCanvasData)
+
+// ----------------------------------------------------------------------------
 // Play (play.c): a ready-made way to run a scene - a daylight sky, an orbit camera, the scene's
 // scripts and a small HUD. Used by the default game module and player.exe; a game may use it,
 // or write its own session with the Render_* and Script_* functions.
@@ -1031,6 +1215,10 @@ int Save_List(char out[][SAVE_NAME_MAX + 1], int max);   // save names, sorted; 
 //   game.state                     a table that survives game.load_scene (saved and read back with the
 //                                  rules of save.encode); a new, empty table when play starts
 // Scripts draw on the HUD in on_hud(self, width, height) (Script_DrawHud).
+// UI layouts: the project's hud opens each time a scene starts, its start_menu once at Play_Begin and
+// its pause_menu with the "pause" input action. While a layout shows the mouse, the camera does not
+// turn; while one is modal, keys do not reach the camera or scripts; while one pauses, time stops.
+// The built-in help panel shows only while no layout is open. Play sets the UI values $hour and $clock.
 // ----------------------------------------------------------------------------
 typedef struct PlaySession {
     int follow;                 // node the camera orbits; -1: free camera
@@ -1043,6 +1231,7 @@ typedef struct PlaySession {
     float dayMinutes;           // real minutes per game day
     bool timePaused;
     bool cursorLocked;
+    bool uiCursorShown;         // a UI layout showed the mouse last update
     char nextScene[OBJ_NAME];   // game.load_scene's file, loaded at the end of the update ("" = none)
     int sceneLoads;             // scenes loaded by game.load_scene since Play_Begin
 } PlaySession;

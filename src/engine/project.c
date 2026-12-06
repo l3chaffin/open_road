@@ -62,6 +62,9 @@ static void SetValue(const char *key, const char *value, int line)
     if (strcmp(key, "name") == 0) snprintf(project.name, sizeof(project.name), "%s", value);
     else if (strcmp(key, "main_scene") == 0) snprintf(project.mainScene, OBJ_NAME, "%s", value);
     else if (strcmp(key, "generator") == 0) snprintf(project.generator, OBJ_NAME, "%s", value);
+    else if (strcmp(key, "hud") == 0) snprintf(project.hud, OBJ_NAME, "%s", value);
+    else if (strcmp(key, "start_menu") == 0) snprintf(project.startMenu, OBJ_NAME, "%s", value);
+    else if (strcmp(key, "pause_menu") == 0) snprintf(project.pauseMenu, OBJ_NAME, "%s", value);
     else if (strcmp(key, "window_width") == 0) project.windowWidth = atoi(value);
     else if (strcmp(key, "window_height") == 0) project.windowHeight = atoi(value);
     else if (strcmp(key, "gravity") == 0)

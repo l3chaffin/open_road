@@ -259,6 +259,21 @@ void Script_CallHookString(int id, const char *hook, const char *arg)
     lua_settop(L, 0);
 }
 
+void Script_BroadcastUi(const char *event, const char *widget, const char *layout)
+{
+    if (!L) return;
+    int cap = Scene_Capacity();
+    for (int id = 0; id < cap; id++)
+        if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id))
+        {
+            lua_pushstring(L, event);
+            lua_pushstring(L, widget);
+            lua_pushstring(L, layout);
+            CallHook(id, "on_ui", 3);
+        }
+    lua_settop(L, 0);
+}
+
 void Script_CallContactHook(int id, const char *hook, int other, const Vector3 *point, const Vector3 *normal, float speed)
 {
     if (!L || id < 0 || id >= MAX_OBJECTS || !inst[id].used || !inst[id].started || inst[id].failed || !Scene_Get(id)) return;
@@ -303,6 +318,7 @@ void Script_OpenApi(lua_State *S, bool build)
     Script_OpenGameApi(S);
     Save_OpenLua(S);
     Anim_OpenLua(S);
+    UiRun_OpenLua(S);
     for (int i = 0; i < extraCount; i++)
     {
         luaL_Reg r[2] = { { extraFns[i].name, extraFns[i].fn }, { NULL, NULL } };
@@ -334,6 +350,7 @@ void Script_Begin(void)
     Audio_Begin();                  // the session's sounds
     Physics_Begin();                // bodies for the scene as it is now (synced)
     Anim_Begin();                   // autoplay Animators start
+    UiRun_Begin();                  // UICanvas layouts open (they may run their scripts)
 }
 
 static void DropInstance(int id)
@@ -371,9 +388,11 @@ static void ReloadChanged(void)
 void Script_Update(float dt, bool input)
 {
     if (!L) return;
-    scriptInputOn = input;
+    scriptInputOn = input && !UiRun_CapturesInput();     // a menu has the keys
     Input_Update();
     ReloadChanged();
+    UiRun_Update(dt, input);        // layout scripts run even while a menu pauses the game
+    if (UiRun_Paused()) { lua_settop(L, 0); return; }
     int cap = Scene_Capacity();
     // Match instances to the scene: new scripted nodes, removed nodes, changed files
     for (int id = 0; id < cap; id++)          // slots are never reused, so ids only grow
@@ -433,6 +452,7 @@ void Script_End(void)
     if (!L) return;
     for (int id = 0; id < MAX_OBJECTS; id++)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) CallHook(id, "on_stop", 0);
+    UiRun_End();                    // on_close of layout scripts, while the state is still open
     Audio_End();
     Physics_End();
     Anim_End();

@@ -1,4 +1,4 @@
-// Editor: files dropped on the window (models, sounds, scenes, prefabs)
+// Editor: files dropped on the window (models, sounds, scenes, prefabs, UI layouts)
 #include "editor.h"
 
 // A dropped sound file (copied into the data folder's sounds folder if it is outside the data
@@ -63,6 +63,15 @@ void ImportDroppedFiles(void)
             else OpenDoc(rel, DOC_SCENE);
             continue;
         }
+        if (ext && SameNoCase(ext, Ui_Extensions[0], -1))
+        {
+            char rel[OBJ_NAME + 64];
+            if (!Data_RelativePath(path, rel, sizeof(rel)) || strlen(rel) >= OBJ_NAME)
+                Log(LOG_WARN_C, "%s: UI layouts must be inside %s.", GetFileName(path), Data_Dir());
+            else OpenDoc(rel, DOC_UI);
+            continue;
+        }
+        if (IsUiDoc()) { Log(LOG_WARN_C, "%s: switch to a scene tab to add files to a scene.", GetFileName(path)); continue; }
         if (ext && SameNoCase(ext, Prefab_Extensions[0], -1))
         {
             char rel[OBJ_NAME + 64];
