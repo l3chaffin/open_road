@@ -1,5 +1,5 @@
 // Lit (PBR) fragment shader: glTF metallic-roughness materials. GGX distribution, Smith-Schlick
-// visibility, Schlick Fresnel; the sun with shadows, point and spot lights, the sky as image-based
+// visibility, Schlick Fresnel; the sun with cascaded shadows, point and spot lights, the sky as image-based
 // light (hemisphere irradiance, prefiltered reflections, split-sum BRDF table), fog.
 // Light colors have pi folded in: a white light on a white Lambert surface facing it gives white.
 // Inside the HDR view (outputLinear) it writes linear values; else it tone maps itself (ACES, sRGB).
@@ -36,10 +36,15 @@ uniform vec3 ambSky;
 uniform vec3 ambGround;
 uniform vec3 fogColor;
 uniform float fogDensity;
-uniform mat4 lightVP;
-uniform sampler2D shadowMap;
-uniform float shadowTexel;
-uniform float shadowBias;
+// The sun's shadow maps share one atlas (shadowMap): map i covers shadowRect[i] (x, y, w, h in 0..1)
+// through lightVP[i]. Nearest first, so the first map a point falls in is the sharpest one.
+#define MAXC 4
+uniform int shadowCount;
+uniform mat4 lightVP[MAXC];
+uniform vec4 shadowRect[MAXC];
+uniform vec2 shadowBias[MAXC];      // x: world units per texel (scales the normal offset), y: depth bias
+uniform sampler2DShadow shadowMap;  // compares in hardware: 1 lit, 0 shadowed, blended over the 4 nearest texels
+uniform float shadowTexel;          // one atlas texel
 uniform sampler2D skySpec;          // the sky's reflection: x = direction height (-1..1), y = roughness
 uniform sampler2D brdfLut;          // x = n.v, y = roughness: scale and bias of F0
 uniform int isWater;
@@ -60,22 +65,60 @@ const float PI = 3.14159265;
 
 vec3 toLin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 
-float ShadowFactor(vec3 N, float ndl)
+// Map i's coordinates of the point (xy in 0..1 inside the map, z its depth), offset along the normal
+// by a few of the map's texels
+vec3 ShadowCoord(int i, vec3 N, float ndl)
 {
-    vec3 p = fragPosition + N*(0.03 + 0.10*(1.0 - ndl));
-    vec4 ls = lightVP*vec4(p, 1.0);
-    vec3 c = ls.xyz/ls.w*0.5 + 0.5;
-    if (c.x <= 0.0 || c.x >= 1.0 || c.y <= 0.0 || c.y >= 1.0 || c.z >= 1.0) return 1.0;
+    vec3 p = fragPosition + N*shadowBias[i].x*(1.5 + 3.0*(1.0 - ndl));
+    vec4 ls = lightVP[i]*vec4(p, 1.0);
+    return ls.xyz/ls.w*0.5 + 0.5;
+}
+
+// 3x3 PCF in map i: each lookup is already a bilinear blend of 4 compares, so taps a texel apart
+// make a smooth 4-texel-wide filter
+float ShadowSample(int i, vec3 c)
+{
+    vec2 uv = shadowRect[i].xy + c.xy*shadowRect[i].zw;
+    float ref = c.z - shadowBias[i].y;
     float sum = 0.0;
     for (int x = -1; x <= 1; x++)
         for (int y = -1; y <= 1; y++)
+            sum += texture(shadowMap, vec3(uv + vec2(x, y)*shadowTexel, ref));
+    return sum/9.0;
+}
+
+// How far inside map i's edges c is, 0 at the margin the filter needs to 1 a band further in
+float ShadowInside(int i, vec3 c, float band)
+{
+    float m = 2.5*shadowTexel/shadowRect[i].z;
+    vec2 e = min(c.xy, 1.0 - c.xy) - m;
+    if (c.z >= 1.0) return 0.0;
+    return clamp(min(e.x, e.y)/band, 0.0, 1.0);
+}
+
+float ShadowFactor(vec3 N, float ndl)
+{
+    for (int i = 0; i < MAXC; i++)
+    {
+        if (i >= shadowCount) break;
+        vec3 c = ShadowCoord(i, N, ndl);
+        if (ShadowInside(i, c, 1e-6) <= 0.0) continue;
+        float s = ShadowSample(i, c);
+        // Near the map's edge, blend into the next map (past the last one, into no shadow)
+        float w = ShadowInside(i, c, 0.08);
+        if (w < 1.0)
         {
-            float d = texture(shadowMap, c.xy + vec2(x, y)*shadowTexel*1.4).r;
-            sum += (c.z - shadowBias > d) ? 0.0 : 1.0;
+            float next = 1.0;
+            if (i + 1 < shadowCount)
+            {
+                vec3 c2 = ShadowCoord(i + 1, N, ndl);
+                if (ShadowInside(i + 1, c2, 1e-6) > 0.0) next = ShadowSample(i + 1, c2);
+            }
+            s = mix(next, s, w);
         }
-    vec2 e = min(c.xy, 1.0 - c.xy);
-    float edge = clamp(min(e.x, e.y)*25.0, 0.0, 1.0);
-    return mix(1.0, sum/9.0, edge);
+        return s;
+    }
+    return 1.0;
 }
 
 // A table's coordinates for p in 0..1, where 0 and 1 are its first and last texels' centers

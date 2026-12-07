@@ -41,8 +41,8 @@ static void CheckSceneGeometry(const char *what)
     {
         const Object *o = Scene_Get(i);
         if (!o || !sceneCache[i].hasGeom) continue;
-        int bad = BadBuilder(&sceneCache[i].geo.mesh);
-        CHECK(bad == 0, "%s: node '%s' has %d of %d triangles wound against their normals", what, o->name, bad, sceneCache[i].geo.mesh.count/3);
+        int bad = BadBuilder(Scene_Geometry(i));
+        CHECK(bad == 0, "%s: node '%s' has %d of %d triangles wound against their normals", what, o->name, bad, Scene_Geometry(i)->count/3);
     }
 }
 

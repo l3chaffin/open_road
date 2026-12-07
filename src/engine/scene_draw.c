@@ -1,4 +1,4 @@
-// Scene: world settings from the game, chunked batching, Scene_Sync, drawing and picking
+// Scene: world settings from the game, chunked batching, Scene_Sync, drawing (culled to the pass) and picking
 #include "scene_internal.h"
 
 // ----------------------------------------------------------------------------
@@ -24,7 +24,11 @@ void Scene_SetSyncCallback(void (*fn)(void)) { syncCallback = fn; }
 // ----------------------------------------------------------------------------
 #define CH_N 12
 #define MAX_CHUNK_MATS 64           // materials one object or chunk can batch (more: the extra ones use the default)
-typedef struct Batch { int mat; bool cast; Mesh mesh; } Batch;     // one draw call
+#define SMALL_CASTER 1.0f        // world units: objects smaller than this make the small casters' batches
+#define CASTER_TEXELS 4.0f       // a caster under this many texels of a shadow map is left out of it
+// One draw call: its material, whether it casts shadows, whether all of its objects are small
+// casters (left out of coarse shadow maps), and its world bounds (for culling)
+typedef struct Batch { int mat; bool cast, small; Mesh mesh; BoundingBox box; } Batch;
 typedef struct Chunk { Batch *batch; int count; bool dirty; } Chunk;
 static Chunk chunks[CH_N*CH_N];
 static int chunkRebuilds = 0;
@@ -53,6 +57,33 @@ int Scene_BatchCount(void)
     int n = 0;
     for (int c = 0; c < CH_N*CH_N; c++) n += chunks[c].count;
     return n;
+}
+
+// The world box around a local box under the transform m
+static BoundingBox WorldBox(BoundingBox b, Matrix m)
+{
+    Vector3 c = Vector3Transform(Vector3Scale(Vector3Add(b.min, b.max), 0.5f), m);
+    Vector3 e = Vector3Scale(Vector3Subtract(b.max, b.min), 0.5f);
+    Vector3 w = { fabsf(m.m0)*e.x + fabsf(m.m4)*e.y + fabsf(m.m8)*e.z,
+                  fabsf(m.m1)*e.x + fabsf(m.m5)*e.y + fabsf(m.m9)*e.z,
+                  fabsf(m.m2)*e.x + fabsf(m.m6)*e.y + fabsf(m.m10)*e.z };
+    return (BoundingBox){ Vector3Subtract(c, w), Vector3Add(c, w) };
+}
+
+static float BoxSize(BoundingBox b) { Vector3 d = Vector3Subtract(b.max, b.min); return fmaxf(d.x, fmaxf(d.y, d.z)); }
+
+// A chunked object's batch group: 0 casts no shadow, 1 casts one, 2 casts one but is a small caster
+static int CastGroup(const ObjCache *c)
+{
+    if (!c->chunkCast) return 0;
+    return BoxSize(WorldBox(c->bounds, c->chunkWorld)) < SMALL_CASTER ? 2 : 1;
+}
+
+// Whether a shadow map leaves out casters of this size (always false in the main pass)
+static bool TooSmallToCast(float size)
+{
+    float texel = Render_ShadowTexel();
+    return texel > 0 && size < CASTER_TEXELS*texel;
 }
 
 static int ChunkOf(Matrix w)
@@ -91,6 +122,16 @@ void Scene_DropBlend(ObjCache *c)
     c->blendBuilt = false;
 }
 
+// Tangents only matter to a normal map: without one the GPU copy leaves them out (16 of its 52 bytes
+// a vertex), and the shader gets raylib's default tangent with the flat 1x1 normal map, which keeps
+// the vertex normal
+static Mesh UploadForMaterial(MeshBuilder *b, int mat)
+{
+    const MaterialRes *m = Mat_Get(mat);
+    if (!m || !m->normalTex.id) { free(b->tan); b->tan = NULL; }
+    return MB_BuildGpuOnly(b);
+}
+
 // Uploads one mesh per material of g in mats (local space) into *meshOut / *matOut
 static int UploadParts(const MeshBuilder *g, const int *mats, int n, Mesh **meshOut, int **matOut)
 {
@@ -101,7 +142,7 @@ static int UploadParts(const MeshBuilder *g, const int *mats, int n, Mesh **mesh
     {
         MeshBuilder b; MB_Init(&b);
         MB_AppendBuilderMat(&b, g, MatrixIdentity(), mats[k]);
-        (*meshOut)[k] = MB_BuildGpuOnly(&b);
+        (*meshOut)[k] = UploadForMaterial(&b, mats[k]);
         (*matOut)[k] = mats[k];
     }
     return n;
@@ -111,8 +152,9 @@ static void BuildBlend(ObjCache *c)
 {
     Scene_DropBlend(c);
     int mats[MAX_CHUNK_MATS];
-    int n = MaterialsOf(&c->geo.mesh, mats, true);
-    if (n > 0) c->blendCount = UploadParts(&c->geo.mesh, mats, n, &c->blendMesh, &c->blendMat);
+    const MeshBuilder *g = Scene_Geometry((int)(c - sceneCache));
+    int n = MaterialsOf(g, mats, true);
+    if (n > 0) c->blendCount = UploadParts(g, mats, n, &c->blendMesh, &c->blendMat);
     c->blendBuilt = true;
 }
 
@@ -120,8 +162,9 @@ static void BuildBlend(ObjCache *c)
 static void BuildDynamic(ObjCache *c)
 {
     int mats[MAX_CHUNK_MATS];
-    int n = MaterialsOf(&c->geo.mesh, mats, false);
-    c->dynCount = UploadParts(&c->geo.mesh, mats, n, &c->dynMesh, &c->dynMat);
+    const MeshBuilder *g = Scene_Geometry((int)(c - sceneCache));
+    int n = MaterialsOf(g, mats, false);
+    c->dynCount = UploadParts(g, mats, n, &c->dynMesh, &c->dynMat);
     c->dynamic = true;
 }
 
@@ -132,7 +175,7 @@ static void UpdateObjectChunk(int i)
     if (!o->alive)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
-        if (c->hasGeom || c->keyValid) { MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geo.glowCount = 0; }
+        if (c->hasGeom || c->keyValid) { MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geoDropped = false; c->geo.glowCount = 0; }
         DropDynamic(c);
         Scene_DropBlend(c);
         c->worldSeen = false;
@@ -158,7 +201,7 @@ static void UpdateObjectChunk(int i)
     }
     else if (c->hasGeom || c->keyValid)     // the last building component was removed
     {
-        MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geo.glowCount = 0;
+        MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geoDropped = false; c->geo.glowCount = 0;
         geomChanged = true;
     }
     bool want = c->hasGeom && c->effVisible && !Scene_DrawsGeometry(o);
@@ -200,36 +243,57 @@ static void MergeMats(int *into, int *n, const int *add, int addN)
     }
 }
 
-// One batch per material and shadow setting of the objects in the chunk
+// One batch per material and shadow group (CastGroup) of the objects in the chunk
 static void RebuildChunk(int ch)
 {
-    int mats[2][MAX_CHUNK_MATS], nm[2] = { 0, 0 };
+    int mats[3][MAX_CHUNK_MATS], nm[3] = { 0, 0, 0 };
     for (int i = 0; i < sceneObjCount; i++)
     {
         ObjCache *c = &sceneCache[i];
         if (!c->inChunk || c->chunk != ch) continue;
         int om[MAX_CHUNK_MATS];
-        int n = MaterialsOf(&c->geo.mesh, om, false);       // blended parts are drawn on their own
-        MergeMats(mats[c->chunkCast ? 1 : 0], &nm[c->chunkCast ? 1 : 0], om, n);
+        int n = MaterialsOf(Scene_Geometry(i), om, false);  // blended parts are drawn on their own
+        int g = CastGroup(c);
+        MergeMats(mats[g], &nm[g], om, n);
     }
     FreeChunk(&chunks[ch]);
-    chunks[ch].batch = (Batch *)calloc(nm[0] + nm[1] > 0 ? nm[0] + nm[1] : 1, sizeof(Batch));
-    for (int cast = 0; cast < 2 && chunks[ch].batch; cast++)
-        for (int k = 0; k < nm[cast]; k++)
+    chunks[ch].batch = (Batch *)calloc(nm[0] + nm[1] + nm[2] > 0 ? nm[0] + nm[1] + nm[2] : 1, sizeof(Batch));
+    for (int g = 0; g < 3 && chunks[ch].batch; g++)
+        for (int k = 0; k < nm[g]; k++)
         {
             MeshBuilder b; MB_Init(&b);
+            BoundingBox box = { { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f } };
             for (int i = 0; i < sceneObjCount; i++)
             {
                 ObjCache *c = &sceneCache[i];
-                if (c->inChunk && c->chunk == ch && (c->chunkCast ? 1 : 0) == cast) MB_AppendBuilderMat(&b, &c->geo.mesh, c->chunkWorld, mats[cast][k]);
+                if (!c->inChunk || c->chunk != ch || CastGroup(c) != g) continue;
+                int before = b.count;
+                MB_AppendBuilderMat(&b, Scene_Geometry(i), c->chunkWorld, mats[g][k]);
+                if (b.count == before) continue;
+                BoundingBox wb = WorldBox(c->bounds, c->chunkWorld);
+                box.min = Vector3Min(box.min, wb.min); box.max = Vector3Max(box.max, wb.max);
             }
             if (b.count == 0) { MB_Free(&b); continue; }
-            chunks[ch].batch[chunks[ch].count++] = (Batch){ mats[cast][k], cast == 1, MB_BuildGpuOnly(&b) };     // drawn only: no CPU copy
+            chunks[ch].batch[chunks[ch].count++] = (Batch){ mats[g][k], g > 0, g == 2, UploadForMaterial(&b, mats[g][k]), box };     // drawn only: no CPU copy
         }
     chunks[ch].dirty = false;
     chunkRebuilds++;
 }
 
+
+// Static objects baked into a chunk drop their kept geometry (the GPU batch has it): a chunk rebuild,
+// starting to move or a pick builds it again (Scene_Geometry), and the next sync drops it again.
+// Keeping it all costs about 37 bytes a vertex: 75 MB for the sample scene.
+static void DropBatchedGeometry(void)
+{
+    for (int i = 0; i < sceneObjCount; i++)
+    {
+        ObjCache *c = &sceneCache[i];
+        if (!sceneObjs[i].alive || !c->inChunk || c->dynamic || !c->hasGeom || c->geoDropped || !c->blendBuilt) continue;
+        MB_Free(&c->geo.mesh);
+        c->geoDropped = true;
+    }
+}
 
 void Scene_Sync(void)
 {
@@ -242,6 +306,7 @@ void Scene_Sync(void)
     }
     for (int i = 0; i < sceneObjCount; i++) UpdateObjectChunk(i);
     for (int ch = 0; ch < CH_N*CH_N; ch++) if (chunks[ch].dirty) RebuildChunk(ch);
+    DropBatchedGeometry();
     Collision_Gather();
     if (syncCallback) syncCallback();
 }
@@ -285,6 +350,7 @@ void Scene_DrawBlended(Vector3 camPos)
     {
         const ObjCache *c = &sceneCache[i];
         if (!c->blendCount || !sceneObjs[i].alive || !c->effVisible) continue;
+        if (!Render_BoxVisible(WorldBox(c->bounds, c->world))) continue;
         Vector3 p = { c->world.m12, c->world.m13, c->world.m14 };
         items[n++] = (BlendItem){ i, Vector3DistanceSqr(p, camPos) };
     }
@@ -310,12 +376,16 @@ void Scene_Draw(Vector3 camPos, float glow)
         for (int k = 0; k < chunks[c].count; k++)
         {
             const Batch *b = &chunks[c].batch[k];
-            if (b->cast || !shadow) DrawPartMat(b->mesh, I, WHITE, b->mat);
+            if (shadow && (!b->cast || (b->small && TooSmallToCast(SMALL_CASTER)))) continue;
+            if (!Render_BoxVisible(b->box)) continue;
+            DrawPartMat(b->mesh, I, WHITE, b->mat);
         }
     for (int i = 0; i < sceneObjCount; i++)          // moving objects
     {
         const ObjCache *c = &sceneCache[i];
         if (!c->dynamic || (!c->dynCast && shadow)) continue;
+        BoundingBox wb = WorldBox(c->bounds, c->world);
+        if ((shadow && TooSmallToCast(BoxSize(wb))) || !Render_BoxVisible(wb)) continue;
         for (int k = 0; k < c->dynCount; k++) DrawPartMat(c->dynMesh[k], c->world, WHITE, c->dynMat[k]);
     }
     DrawGlowParts(camPos, glow);
@@ -406,7 +476,7 @@ bool Scene_RayPick(Ray ray, int *idOut, float *distOut)
         float t;
         if (!RayBox(lo, ld, Scene_LocalBounds(i), &t) || t >= bestT) continue;
         if (boxOnly) { best = i; bestT = t; continue; }
-        if (RayMesh(&sceneCache[i].geo.mesh, lo, ld, &bestT)) best = i;
+        if (RayMesh(Scene_Geometry(i), lo, ld, &bestT)) best = i;
     }
     if (idOut) *idOut = best;
     if (distOut) *distOut = bestT;

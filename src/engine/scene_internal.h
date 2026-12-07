@@ -10,6 +10,7 @@ typedef struct ObjCache {
     ObjGeometry geo;
     BoundingBox bounds;
     bool hasGeom, keyValid;
+    bool geoDropped;            // geo.mesh was freed once batched into its chunk (hasGeom and bounds stay): Scene_Geometry rebuilds it
     unsigned long long key;     // hash of the class and all component data
     Matrix world;
     float snapAccum;
@@ -41,6 +42,9 @@ extern ObjCache sceneCache[MAX_OBJECTS];
 extern int sceneObjCount;
 extern int sceneFrameStamp;                 // goes up in Scene_Sync
 void Scene_BuildGeometry(int id);
+// The object's local geometry, rebuilt from its components if Scene_Sync dropped the kept copy.
+// Builds are a pure function of the geometry key (seeded scripts), so the rebuild matches its chunk.
+const MeshBuilder *Scene_Geometry(int id);
 unsigned long long Scene_GeometryKey(const Object *o);
 bool Scene_CastsShadow(const Object *o);
 bool Scene_DrawsGeometry(const Object *o);

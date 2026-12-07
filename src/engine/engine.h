@@ -205,6 +205,7 @@ void MB_SetMaterial(MeshBuilder *b, int mat);
 void MB_Vertex(MeshBuilder *b, Vector3 p, Vector3 n, Color c);
 void MB_VertexEx(MeshBuilder *b, Vector3 p, Vector3 n, Vector2 uv, Vector4 tan, Color c);
 int MB_TriMaterial(const MeshBuilder *b, int tri);  // the material of triangle tri (vertices tri*3 .. tri*3 + 2)
+void MB_DropTangents(MeshBuilder *b);   // frees a built mesh's tangents when no normal map needs them; it stays without, and appending it elsewhere gives raylib's default tangent
 void MB_Tri(MeshBuilder *b, Vector3 a, Vector3 bb, Vector3 c, Vector3 na, Vector3 nb, Vector3 nc, Color ca, Color cb, Color cc);
 void MB_Append(MeshBuilder *b, Mesh src, Matrix xf, Color c);              // its UVs and tangents too; triangles get b's current material
 void MB_AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf);  // keeps each triangle's material
@@ -308,7 +309,23 @@ float Render_Exposure(void);
 int Render_PollShaders(void);
 unsigned int Window_MsaaFlag(void);      // before InitWindow: FLAG_MSAA_4X_HINT, or 0 on a display scaled 175% or more
 void Window_FitToMonitor(void);          // shrink a high-DPI window that would not fit the monitor
+// The sun's shadow pass. Cascaded (what Play_RenderView does): Render_ShadowCascades fits
+// SHADOW_CASCADES maps to slices of cam's view (aspect: the view's width over height), nearest
+// sharpest, and returns their count; draw the shadow casters once per map, between
+// Render_ShadowBeginCascade(i) and Render_ShadowEnd, starting at 0. Single map: Render_ShadowBegin
+// covers a fixed square around center instead; end it with Render_ShadowEnd. The next main pass
+// uses the maps made last.
+#define SHADOW_CASCADES 4
+int Render_ShadowCascades(Camera3D cam, float aspect, Vector3 sunDir);
+void Render_ShadowBeginCascade(int i);
 void Render_ShadowBegin(Vector3 center, Vector3 sunDir);
+// Culling: whether a world-space box can show in the pass being drawn: inside the main pass's view
+// frustum, or able to cast a shadow into the shadow map being drawn (true outside the passes).
+// Render_ShadowTexel: the world units per texel of the shadow map being drawn (0 outside it), for
+// skipping casters too small to show in it.
+bool Render_BoxVisible(BoundingBox worldBox);
+float Render_ShadowTexel(void);
+long Render_TakeDrawCount(void);         // meshes drawn with the lit or depth shader since the last call
 void Render_ShadowEnd(void);
 bool Render_InShadowPass(void);
 void Render_MainBegin(Camera3D cam, const Env *env);
@@ -1385,8 +1402,9 @@ typedef struct PlaySession {
 } PlaySession;
 
 Env Play_SkyEnv(float hour);                         // sun, sky, ambient and fog for the hour
-// Shadow pass + sky + the lit scene (with its Light nodes) into the given screen rectangle
-void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCenter);
+// Cascaded shadow pass + sky + the lit scene into the given screen rectangle. The Light nodes
+// nearest lightCenter (within 160 units) light it.
+void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter);
 void Play_Init(void);                                // adds the "game" Lua functions (once)
 void Play_DefaultScene(void);                        // replaces the scene with a small sample world
 // Replaces the scene with what a generator script builds (Script_RunGenerator), e.g. "scripts/world.lua";

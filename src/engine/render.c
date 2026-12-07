@@ -1,11 +1,14 @@
-// Rendering: the PBR lit shader with sun shadows, point/spot lights, image-based sky light and fog;
+// Rendering: the PBR lit shader with cascaded sun shadows, point/spot lights, image-based sky light and fog;
 // the shadow pass, the HDR view and its post pass
 #include "internal.h"
 
-#define SHADOW_RES     4096
-#define SHADOW_EXTENT  150.0f     // world units covered by the shadow map
+#define SHADOW_RES     4096       // the shadow atlas: one map, or SHADOW_CASCADES maps in a 2x2 grid
+#define SHADOW_EXTENT  150.0f     // world units covered by the single map (Render_ShadowBegin)
 #define SHADOW_NEAR    1.0
 #define SHADOW_FAR     1200.0
+#define SHADOW_BACK    500.0f     // the light camera sits this far back from a map's center
+#define SHADOW_DISTANCE 250.0f    // cascades cover the view out to this distance
+#define SHADOW_LAMBDA  0.8f       // cascade splits: 0 even, 1 logarithmic
 #define MAIN_NEAR      0.2
 #define MAIN_FAR       2500.0
 
@@ -88,10 +91,21 @@ static RenderTexture2D shadowRT;
 static bool inShadow = false;
 static bool vpSet = false;
 static Rectangle vpRect;
-static Matrix lightVP;
+// The sun's shadow maps: per map its light view-projection, its rectangle in the atlas (x, y, w, h
+// in 0..1) and its world units per texel
+// reach: how far along the sun's direction past the center a shadow can fall (a cascade's sphere
+// radius; the single map: no limit); zfar: the light camera's far plane, just past it
+typedef struct ShadowMap { Matrix vp; Vector4 rect; float texelW; Vector3 center, rx, ry, d; float extent, reach, zfar; } ShadowMap;
+static ShadowMap shadowMaps[SHADOW_CASCADES];
+static int shadowCount = 0;
+static int shadowCur = -1;              // the map being drawn (in the shadow pass)
+// Render_BoxVisible: the main pass's view frustum planes (a, b, c, d: inside where ax + by + cz + d >= 0)
+static Vector4 frustum[6];
+static bool frustumSet = false;
 
 static int locViewPos, locSunDir, locSunColor, locAmbSky, locAmbGround;
-static int locFogColor, locFogDensity, locLightVP, locShadowMap, locShadowTexel, locShadowBias;
+static int locFogColor, locFogDensity, locShadowMap, locShadowTexel, locShadowCount;
+static int locLightVP[SHADOW_CASCADES], locShadowRect[SHADOW_CASCADES], locShadowBias[SHADOW_CASCADES];
 static int locIsWater, locTime, locOutputLinear, locPhysicalFalloff;
 static int locLightCount, locLPos, locLCol, locLDir, locLCone, locLRange;
 // material uniforms, set per draw (lit; depth: alphaMode and alphaCutoff)
@@ -282,22 +296,24 @@ void MB_SetMaterial(MeshBuilder *b, int mat) { b->curMat = mat < 0 ? 0 : (mat > 
 int MB_TriMaterial(const MeshBuilder *b, int tri) { return (b->mat && tri >= 0 && tri < b->count/3) ? b->mat[tri] : 0; }
 
 // Resizes the arrays to hold cap vertices. Running out of memory ends the program with a message
-// (LOG_FATAL exits) instead of a crash on the next write.
+// (LOG_FATAL exits) instead of a crash on the next write. A builder whose tangents were dropped
+// (MB_DropTangents) stays without them.
 static void MB_Resize(MeshBuilder *b, int cap)
 {
+    bool noTan = b->count > 0 && !b->tan;
     float *pos = (float *)realloc(b->pos, cap*3*sizeof(float));
     if (pos) b->pos = pos;
     float *nrm = (float *)realloc(b->nrm, cap*3*sizeof(float));
     if (nrm) b->nrm = nrm;
     float *uv = (float *)realloc(b->uv, cap*2*sizeof(float));
     if (uv) b->uv = uv;
-    float *tan = (float *)realloc(b->tan, cap*4*sizeof(float));
+    float *tan = noTan ? NULL : (float *)realloc(b->tan, cap*4*sizeof(float));
     if (tan) b->tan = tan;
     unsigned char *col = (unsigned char *)realloc(b->col, cap*4);
     if (col) b->col = col;
     unsigned short *mat = (unsigned short *)realloc(b->mat, (cap/3 + 1)*sizeof(unsigned short));
     if (mat) b->mat = mat;
-    if (!pos || !nrm || !uv || !tan || !col || !mat)
+    if (!pos || !nrm || !uv || (!tan && !noTan) || !col || !mat)
         TraceLog(LOG_FATAL, "MESH: out of memory (%d vertices, %.0f MB). Close other programs and try again.", cap, cap*53.0/1048576);
     b->cap = cap;
 }
@@ -309,6 +325,13 @@ static void MB_Grow(MeshBuilder *b, int need)
     int nc = b->cap ? b->cap*2 : 64;
     while (nc < b->count + need) nc *= 2;
     MB_Resize(b, nc);
+}
+
+void MB_DropTangents(MeshBuilder *b)
+{
+    if (b->count == 0) return;          // an empty builder makes them again as it grows
+    free(b->tan);
+    b->tan = NULL;
 }
 
 void MB_Fit(MeshBuilder *b)
@@ -325,7 +348,7 @@ void MB_VertexEx(MeshBuilder *b, Vector3 p, Vector3 n, Vector2 uv, Vector4 tan, 
     b->pos[i*3] = p.x; b->pos[i*3 + 1] = p.y; b->pos[i*3 + 2] = p.z;
     b->nrm[i*3] = n.x; b->nrm[i*3 + 1] = n.y; b->nrm[i*3 + 2] = n.z;
     b->uv[i*2] = uv.x; b->uv[i*2 + 1] = uv.y;
-    b->tan[i*4] = tan.x; b->tan[i*4 + 1] = tan.y; b->tan[i*4 + 2] = tan.z; b->tan[i*4 + 3] = tan.w;
+    if (b->tan) { b->tan[i*4] = tan.x; b->tan[i*4 + 1] = tan.y; b->tan[i*4 + 2] = tan.z; b->tan[i*4 + 3] = tan.w; }
     b->col[i*4] = c.r; b->col[i*4 + 1] = c.g; b->col[i*4 + 2] = c.b; b->col[i*4 + 3] = c.a;
     if (b->count % 3 == 0) b->mat[b->count/3 - 1] = (unsigned short)b->curMat;     // a triangle is complete
 }
@@ -405,8 +428,10 @@ static int AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf, int 
             float l = sqrtf(tx*tx + ty*ty + tz*tz); if (l > 0) { tx /= l; ty /= l; tz /= l; }
             b->nrm[k*3] = tx; b->nrm[k*3 + 1] = ty; b->nrm[k*3 + 2] = tz;
             b->uv[k*2] = src->uv[i*2]; b->uv[k*2 + 1] = src->uv[i*2 + 1];
-            Vector4 tg = MB_TransformTangent((Vector4){ src->tan[i*4], src->tan[i*4 + 1], src->tan[i*4 + 2], src->tan[i*4 + 3] }, xf, mirror);
-            b->tan[k*4] = tg.x; b->tan[k*4 + 1] = tg.y; b->tan[k*4 + 2] = tg.z; b->tan[k*4 + 3] = tg.w;
+            // A source without tangents (MB_DropTangents) gives raylib's default one
+            Vector4 tg = src->tan ? MB_TransformTangent((Vector4){ src->tan[i*4], src->tan[i*4 + 1], src->tan[i*4 + 2], src->tan[i*4 + 3] }, xf, mirror)
+                                  : (Vector4){ 1, 0, 0, 1 };
+            if (b->tan) { b->tan[k*4] = tg.x; b->tan[k*4 + 1] = tg.y; b->tan[k*4 + 2] = tg.z; b->tan[k*4 + 3] = tg.w; }
             memcpy(&b->col[k*4], &src->col[i*4], 4);
         }
         b->mat[b->count/3 - 1] = (unsigned short)m;
@@ -604,6 +629,56 @@ Mesh GenTorusMesh(float major, float minor, int seg, int sides)
 // ----------------------------------------------------------------------------
 // Init / passes
 // ----------------------------------------------------------------------------
+// Hardware PCF: the shadow map's depth texture compares instead of returning depth, and filters
+// linearly, so one lookup blends the results of the 4 nearest texels. rlgl has no call for the
+// compare mode: these are plain OpenGL 1.1 (opengl32 on Windows).
+#ifdef _WIN32
+#define GL11_API __declspec(dllimport) __stdcall
+#else
+#define GL11_API
+#endif
+GL11_API void glTexParameteri(unsigned int target, unsigned int pname, int param);
+GL11_API void glGenTextures(int n, unsigned int *ids);
+GL11_API void glTexImage2D(unsigned int target, int level, int internalFormat, int w, int h, int border, unsigned int format, unsigned int type, const void *data);
+#define GL_TEXTURE_2D_ID           0x0DE1
+#define GL_TEXTURE_COMPARE_MODE_ID 0x884C
+#define GL_TEXTURE_COMPARE_FUNC_ID 0x884D
+#define GL_COMPARE_REF_TO_TEX_ID   0x884E
+#define GL_LEQUAL_ID               0x0203
+#define GL_DEPTH_COMPONENT_ID      0x1902
+#define GL_DEPTH_COMPONENT16_ID    0x81A5
+#define GL_UNSIGNED_SHORT_ID       0x1403
+#define GL_TEXTURE_WRAP_S_ID       0x2802
+#define GL_TEXTURE_WRAP_T_ID       0x2803
+#define GL_CLAMP_TO_EDGE_ID        0x812F
+
+// The shadow atlas's depth: 16 bits (half of what rlLoadTextureDepth asks for). Each map's depth
+// range is cut to what can cast into it (MakeShadowMap): steps of about 1.2 cm in the far cascade.
+static unsigned int LoadShadowDepth(int size)
+{
+    unsigned int id = 0;
+    glGenTextures(1, &id);
+    if (!id) return 0;
+    rlActiveTextureSlot(0);
+    rlEnableTexture(id);
+    glTexImage2D(GL_TEXTURE_2D_ID, 0, GL_DEPTH_COMPONENT16_ID, size, size, 0, GL_DEPTH_COMPONENT_ID, GL_UNSIGNED_SHORT_ID, NULL);
+    glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_WRAP_S_ID, GL_CLAMP_TO_EDGE_ID);
+    glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_WRAP_T_ID, GL_CLAMP_TO_EDGE_ID);
+    rlDisableTexture();
+    return id;
+}
+
+static void ShadowCompareMode(unsigned int depthTex)
+{
+    rlActiveTextureSlot(0);
+    rlEnableTexture(depthTex);
+    glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_COMPARE_MODE_ID, GL_COMPARE_REF_TO_TEX_ID);
+    glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_COMPARE_FUNC_ID, GL_LEQUAL_ID);
+    rlDisableTexture();
+    rlTextureParameters(depthTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+    rlTextureParameters(depthTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+}
+
 static RenderTexture2D LoadShadowRT(int size)
 {
     RenderTexture2D t = { 0 };
@@ -612,11 +687,12 @@ static RenderTexture2D LoadShadowRT(int size)
     if (t.id > 0)
     {
         rlEnableFramebuffer(t.id);
-        t.depth.id = rlLoadTextureDepth(size, size, false);
+        t.depth.id = LoadShadowDepth(size);
         t.depth.width = size; t.depth.height = size; t.depth.format = 19; t.depth.mipmaps = 1;
         rlFramebufferAttach(t.id, t.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
         if (!rlFramebufferComplete(t.id)) TraceLog(LOG_WARNING, "Shadow framebuffer incomplete");
         rlDisableFramebuffer();
+        ShadowCompareMode(t.depth.id);
     }
     return t;
 }
@@ -630,8 +706,14 @@ static void FetchLocations(int i)
     case PR_LIT:
         locViewPos = L("viewPos"); locSunDir = L("sunDir"); locSunColor = L("sunColor");
         locAmbSky = L("ambSky"); locAmbGround = L("ambGround");
-        locFogColor = L("fogColor"); locFogDensity = L("fogDensity"); locLightVP = L("lightVP");
-        locShadowMap = L("shadowMap"); locShadowTexel = L("shadowTexel"); locShadowBias = L("shadowBias");
+        locFogColor = L("fogColor"); locFogDensity = L("fogDensity"); locShadowCount = L("shadowCount");
+        locShadowMap = L("shadowMap"); locShadowTexel = L("shadowTexel");
+        for (int c = 0; c < SHADOW_CASCADES; c++)
+        {
+            locLightVP[c] = L(TextFormat("lightVP[%d]", c));
+            locShadowRect[c] = L(TextFormat("shadowRect[%d]", c));
+            locShadowBias[c] = L(TextFormat("shadowBias[%d]", c));
+        }
         locIsWater = L("isWater"); locTime = L("time"); locOutputLinear = L("outputLinear");
         locPhysicalFalloff = L("physicalFalloff");
         locLightCount = L("lightCount"); locLPos = L("lPos"); locLCol = L("lCol"); locLDir = L("lDir");
@@ -775,33 +857,86 @@ void Render_Shutdown(void)
 
 bool Render_InShadowPass(void) { return inShadow; }
 
-void Render_ShadowBegin(Vector3 center, Vector3 sunDir)
+// A map of extent world units across around center, the sun shining along d; snapped to its texels
+// (in light space) so it does not shimmer as the center moves
+static ShadowMap MakeShadowMap(Vector3 center, Vector3 sunDir, float extent, Vector4 rect, float reach)
 {
-    // Snap the center to shadow texels (in light space) to reduce shimmering
-    Vector3 d = Vector3Normalize(sunDir);
-    Vector3 up = (fabsf(d.y) > 0.95f) ? (Vector3){ 0, 0, 1 } : (Vector3){ 0, 1, 0 };
-    Vector3 rx = Vector3Normalize(Vector3CrossProduct(up, d));
-    Vector3 ry = Vector3CrossProduct(d, rx);
-    float texelW = SHADOW_EXTENT/SHADOW_RES;
-    float cx = floorf(Vector3DotProduct(center, rx)/texelW)*texelW;
-    float cy = floorf(Vector3DotProduct(center, ry)/texelW)*texelW;
-    float cz = Vector3DotProduct(center, d);
-    Vector3 c = Vector3Add(Vector3Add(Vector3Scale(rx, cx), Vector3Scale(ry, cy)), Vector3Scale(d, cz));
+    // The depth range covers only what can matter: from SHADOW_BACK toward the sun to reach past the
+    // center, so the 16-bit depth keeps its precision
+    ShadowMap m = { .rect = rect, .extent = extent, .reach = reach };
+    m.zfar = fminf(SHADOW_BACK + reach + 1.0f, (float)SHADOW_FAR);
+    m.d = Vector3Normalize(sunDir);
+    Vector3 up = (fabsf(m.d.y) > 0.95f) ? (Vector3){ 0, 0, 1 } : (Vector3){ 0, 1, 0 };
+    m.rx = Vector3Normalize(Vector3CrossProduct(up, m.d));
+    m.ry = Vector3CrossProduct(m.d, m.rx);
+    m.texelW = extent/(SHADOW_RES*rect.z);
+    float cx = floorf(Vector3DotProduct(center, m.rx)/m.texelW)*m.texelW;
+    float cy = floorf(Vector3DotProduct(center, m.ry)/m.texelW)*m.texelW;
+    float cz = Vector3DotProduct(center, m.d);
+    m.center = Vector3Add(Vector3Add(Vector3Scale(m.rx, cx), Vector3Scale(m.ry, cy)), Vector3Scale(m.d, cz));
+    Matrix view = MatrixLookAt(Vector3Subtract(m.center, Vector3Scale(m.d, SHADOW_BACK)), m.center, up);
+    float h = extent*0.5f;
+    Matrix proj = MatrixOrtho(-h, h, -h, h, SHADOW_NEAR, m.zfar);
+    m.vp = MatrixMultiply(view, proj);
+    return m;
+}
 
-    Camera3D lc = { 0 };
-    lc.target = c;
-    lc.position = Vector3Subtract(c, Vector3Scale(d, 500.0f));
-    lc.up = up;
-    lc.fovy = SHADOW_EXTENT;
-    lc.projection = CAMERA_ORTHOGRAPHIC;
+int Render_ShadowCascades(Camera3D cam, float aspect, Vector3 sunDir)
+{
+    // Split the view out to SHADOW_DISTANCE (between even and logarithmic splits), and fit each
+    // slice of the view frustum in a sphere: its size does not change as the camera turns, so the
+    // map's texels stay put
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    float t = tanf(cam.fovy*0.5f*DEG2RAD);
+    float k = t*t*(1.0f + aspect*aspect);          // squared sideways reach of a slice corner per unit of depth
+    float n = (float)MAIN_NEAR;
+    for (int i = 0; i < SHADOW_CASCADES; i++)
+    {
+        float p = (float)(i + 1)/SHADOW_CASCADES;
+        float f = SHADOW_LAMBDA*(float)MAIN_NEAR*powf(SHADOW_DISTANCE/(float)MAIN_NEAR, p) + (1.0f - SHADOW_LAMBDA)*SHADOW_DISTANCE*p;
+        float z = 0.5f*(n + f)*(1.0f + k), r;
+        if (z >= f) { z = f; r = f*sqrtf(k); }
+        else r = sqrtf((f - z)*(f - z) + f*f*k);
+        r = ceilf(r*4.0f)/4.0f;                         // steadier against float noise
+        Vector4 rect = { (float)(i % 2)*0.5f, (float)(i/2)*0.5f, 0.5f, 0.5f };
+        shadowMaps[i] = MakeShadowMap(Vector3Add(cam.position, Vector3Scale(fwd, z)), sunDir, 2.0f*r, rect, r);
+        n = f;
+    }
+    shadowCount = SHADOW_CASCADES;
+    return shadowCount;
+}
 
+void Render_ShadowBeginCascade(int i)
+{
+    if (i < 0 || i >= shadowCount) return;
+    const ShadowMap *m = &shadowMaps[i];
     BeginTextureMode(shadowRT);
-    ClearBackground(WHITE);
-    rlSetClipPlanes(SHADOW_NEAR, SHADOW_FAR);
-    BeginMode3D(lc);
-    lightVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    if (i == 0) ClearBackground(WHITE);                 // the whole atlas
+    rlDrawRenderBatchActive();
+    rlViewport((int)(m->rect.x*SHADOW_RES), (int)(m->rect.y*SHADOW_RES), (int)(m->rect.z*SHADOW_RES), (int)(m->rect.w*SHADOW_RES));
+    rlSetClipPlanes(SHADOW_NEAR, m->zfar);
+    // BeginMode3D with the map's own matrices
+    rlMatrixMode(RL_PROJECTION);
+    rlPushMatrix();
+    rlLoadIdentity();
+    float h = m->extent*0.5f;
+    rlOrtho(-h, h, -h, h, SHADOW_NEAR, m->zfar);
+    rlMatrixMode(RL_MODELVIEW);
+    rlLoadIdentity();
+    Vector3 up = (fabsf(m->d.y) > 0.95f) ? (Vector3){ 0, 0, 1 } : (Vector3){ 0, 1, 0 };
+    Matrix view = MatrixLookAt(Vector3Subtract(m->center, Vector3Scale(m->d, SHADOW_BACK)), m->center, up);
+    rlMultMatrixf(MatrixToFloat(view));
+    rlEnableDepthTest();
     Cull3D(true);
     inShadow = true;
+    shadowCur = i;
+}
+
+void Render_ShadowBegin(Vector3 center, Vector3 sunDir)
+{
+    shadowMaps[0] = MakeShadowMap(center, sunDir, SHADOW_EXTENT, (Vector4){ 0, 0, 1, 1 }, 1e9f);
+    shadowCount = 1;
+    Render_ShadowBeginCascade(0);
 }
 
 void Render_ShadowEnd(void)
@@ -812,6 +947,7 @@ void Render_ShadowEnd(void)
     if (boundSet) BeginTextureMode(bound);      // ...so go back to the target the passes draw into
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
     inShadow = false;
+    shadowCur = -1;
 }
 
 static Vector3 V3(Vector3 v) { return v; }
@@ -820,9 +956,18 @@ void Render_MainBegin(Camera3D cam, const Env *env)
 {
     UpdateSkyTable(env);
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
-    float texel = 1.0f/SHADOW_RES, bias = 0.00006f;
+    float texel = 1.0f/SHADOW_RES;
     SetShaderValue(litShader, locShadowTexel, &texel, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locShadowBias, &bias, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(litShader, locShadowCount, &shadowCount, SHADER_UNIFORM_INT);
+    for (int i = 0; i < shadowCount; i++)
+    {
+        // x: normal offset per texel in world units, y: depth bias (the map's depth runs 0..1 over zfar - SHADOW_NEAR)
+        const ShadowMap *m = &shadowMaps[i];
+        Vector2 bias = { fmaxf(m->texelW, 0.012f), fmaxf(1.8f*m->texelW, 0.05f)/(m->zfar - (float)SHADOW_NEAR) };
+        SetShaderValueMatrix(litShader, locLightVP[i], m->vp);
+        SetShaderValue(litShader, locShadowRect[i], &m->rect, SHADER_UNIFORM_VEC4);
+        SetShaderValue(litShader, locShadowBias[i], &bias, SHADER_UNIFORM_VEC2);
+    }
     SetShaderValue(litShader, locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
     Vector3 sd = V3(env->sunDir);
     SetShaderValue(litShader, locSunDir, &sd, SHADER_UNIFORM_VEC3);
@@ -833,7 +978,6 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     baseFogDensity = env->fogDensity;
     SetShaderValue(litShader, locFogDensity, &baseFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(litShader, locTime, &env->time, SHADER_UNIFORM_FLOAT);
-    SetShaderValueMatrix(litShader, locLightVP, lightVP);
     int linear = hdrActive ? 1 : 0;
     SetShaderValue(litShader, locOutputLinear, &linear, SHADER_UNIFORM_INT);
     int falloff = env->physical ? 1 : 0;
@@ -882,6 +1026,44 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     rlMultMatrixf(MatrixToFloat(view));
     rlEnableDepthTest();
     Cull3D(true);
+
+    // The view frustum's planes, from the rows of the view-projection matrix
+    Matrix vp = MatrixMultiply(view, MatrixPerspective(cam.fovy*DEG2RAD, aspect, MAIN_NEAR, MAIN_FAR));
+    Vector4 r0 = { vp.m0, vp.m4, vp.m8, vp.m12 }, r1 = { vp.m1, vp.m5, vp.m9, vp.m13 };
+    Vector4 r2 = { vp.m2, vp.m6, vp.m10, vp.m14 }, r3 = { vp.m3, vp.m7, vp.m11, vp.m15 };
+    frustum[0] = Vector4Add(r3, r0); frustum[1] = Vector4Subtract(r3, r0);
+    frustum[2] = Vector4Add(r3, r1); frustum[3] = Vector4Subtract(r3, r1);
+    frustum[4] = Vector4Add(r3, r2); frustum[5] = Vector4Subtract(r3, r2);
+    frustumSet = true;
+}
+
+float Render_ShadowTexel(void) { return (inShadow && shadowCur >= 0) ? shadowMaps[shadowCur].texelW : 0.0f; }
+
+bool Render_BoxVisible(BoundingBox b)
+{
+    Vector3 c = Vector3Scale(Vector3Add(b.min, b.max), 0.5f), e = Vector3Scale(Vector3Subtract(b.max, b.min), 0.5f);
+    if (inShadow)
+    {
+        // In the map's square sideways, and between the sun and the part of the view the map covers
+        if (shadowCur < 0) return true;
+        const ShadowMap *m = &shadowMaps[shadowCur];
+        Vector3 rel = Vector3Subtract(c, m->center);
+        #define REACH(a) (fabsf((a).x)*e.x + fabsf((a).y)*e.y + fabsf((a).z)*e.z)
+        float h = m->extent*0.5f;
+        if (fabsf(Vector3DotProduct(rel, m->rx)) > h + REACH(m->rx)) return false;
+        if (fabsf(Vector3DotProduct(rel, m->ry)) > h + REACH(m->ry)) return false;
+        float along = Vector3DotProduct(rel, m->d), rd = REACH(m->d);
+        #undef REACH
+        return along - rd <= m->reach && along + rd >= -SHADOW_BACK;
+    }
+    if (!frustumSet) return true;
+    for (int i = 0; i < 6; i++)
+    {
+        Vector4 p = frustum[i];
+        float dist = p.x*c.x + p.y*c.y + p.z*c.z + p.w, rad = fabsf(p.x)*e.x + fabsf(p.y)*e.y + fabsf(p.z)*e.z;
+        if (dist + rad < 0) return false;
+    }
+    return true;
 }
 
 void Render_SetViewport(Rectangle r) { vpSet = true; vpRect = r; }
@@ -921,6 +1103,7 @@ void Window_FitToMonitor(void)
 
 void Render_MainEnd(void)
 {
+    frustumSet = false;
     EndMode3D();
     Cull3D(false);
     if (boundSet) rlViewport(0, 0, bound.texture.width, bound.texture.height);
@@ -972,9 +1155,14 @@ static Texture2D OrDefault(Texture2D t) { return t.id ? t : (Texture2D){ rlGetTe
 // Draws with the lit shader (or the depth shader in the shadow pass) and material mr's surface, its
 // base color replaced by c (times the vertex colors); mr NULL: SetMat's surface. alphaMode: the
 // material's (DrawPart and material 0 keep their colors' alpha, as before materials).
+static long drawCount = 0;             // meshes drawn (Render_TakeDrawCount)
+
+long Render_TakeDrawCount(void) { long n = drawCount; drawCount = 0; return n; }
+
 static void DrawWith(Mesh m, Matrix xf, Color c, const MaterialRes *mr)
 {
     if (m.vertexCount == 0) return;
+    drawCount++;
     bool mirror = Mat_Mirrors(xf);
     int alphaMode = mr ? mr->alphaMode : MAT_BLEND;
     float cutoff = mr ? mr->alphaCutoff : 0.5f;

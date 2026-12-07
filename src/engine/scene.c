@@ -186,6 +186,7 @@ void Scene_BuildGeometry(int id)
 {
     ObjCache *c = &sceneCache[id];
     MB_Free(&c->geo.mesh);
+    c->geoDropped = false;
     c->geo.glowCount = 0;
     const Object *o = &sceneObjs[id];
     for (int i = 0; i < o->compCount; i++)
@@ -195,6 +196,11 @@ void Scene_BuildGeometry(int id)
     }
     MeshBuilder *b = &c->geo.mesh;
     MB_Fit(b);                  // kept for chunk rebuilds and picking: no unused room
+    // Tangents only serve normal maps: without one among its materials, the kept copy drops them
+    int mats[64], nm = MB_Materials(b, mats, 64);
+    bool normalMapped = nm == 64;           // too many to tell: keep them
+    for (int k = 0; k < nm && !normalMapped; k++) normalMapped = Mat_Get(mats[k])->normalTex.id != 0;
+    if (!normalMapped) MB_DropTangents(b);
     c->hasGeom = b->count > 0;
     BoundingBox bb = { { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f } };
     for (int i = 0; i < b->count; i++)
@@ -214,6 +220,12 @@ void Scene_BuildGeometry(int id)
     }
     if (!c->hasGeom && !c->geo.glowCount) bb = (BoundingBox){ { -0.5f, 0, -0.5f }, { 0.5f, 1, 0.5f } };
     c->bounds = bb;
+}
+
+const MeshBuilder *Scene_Geometry(int id)
+{
+    if (sceneCache[id].geoDropped) Scene_BuildGeometry(id);
+    return &sceneCache[id].geo.mesh;
 }
 
 // Geometry is rebuilt when the class, the component list or any component data changes

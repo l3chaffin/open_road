@@ -1,8 +1,9 @@
 // Render test: frames drawn into the hidden window and into an offscreen target (Render_BeginTarget)
 // match, and the shadow pass works in both (it binds its own framebuffer, then must return to the
 // target), and a textured glTF draws its texture in its own batch. The start of the reference-image checks
-// the PBR work will grow.
+// the PBR work will grow. Cascaded shadows reach far from the point the lights center on.
 #include "test.h"
+#include "scene_internal.h"
 
 #define W 320
 #define H 240
@@ -148,6 +149,12 @@ int main(void)
     Scene_Sync();
     env = Play_SkyEnv(10);
     CHECK(env.sunDir.y < -0.2f, "the sun is up (%.2f)", env.sunDir.y);
+    // Geometry without a normal map keeps no tangents (memory); appending it still works
+    CHECK(Scene_Geometry(post)->count > 0 && !Scene_Geometry(post)->tan, "the post's kept mesh has no tangents");
+    MeshBuilder copy; MB_Init(&copy);
+    MB_AppendBuilder(&copy, Scene_Geometry(post), MatrixIdentity());
+    CHECK(copy.count == Scene_Geometry(post)->count && copy.tan && copy.tan[0] == 1.0f && copy.tan[3] == 1.0f, "appended, it gets the default tangent");
+    MB_Free(&copy);
 
     // A ground point inside the post's shadow, and the camera looking at it from the side away from the post
     Vector3 top = { 0, 6, 0 };
@@ -224,6 +231,84 @@ int main(void)
         }
     CHECK(red > 1000 && blue > 1000, "the checker texture is drawn (%d red, %d blue pixels of 6400)", red, blue);
     UnloadImage(tex);
+
+    // Cascaded shadows: the maps follow the camera's view, not the point lights are gathered around,
+    // and reach far: a wide block 140 units away shadows the ground with the light center at the
+    // camera (the old single map covered 75 units around it)
+    Scene_Clear();
+    root = Scene_Create(CLS_NODE3D, -1);
+    ground = Scene_Create(CLS_SHAPE, root);
+    Scene_Get(ground)->pos = (Vector3){ 0, -0.05f, 0 };
+    SHAPE_DATA(Scene_Get(ground))->size = (Vector3){ 600, 0.1f, 600 };
+    SHAPE_DATA(Scene_Get(ground))->color = (Color){ 230, 230, 230, 255 };
+    int block = Scene_Create(CLS_SHAPE, root);
+    Scene_Get(block)->pos = (Vector3){ 0, 4, 0 };
+    SHAPE_DATA(Scene_Get(block))->size = (Vector3){ 8, 8, 8 };
+    Scene_Sync();
+    Vector3 corner = { 0, 7, 0 };
+    Vector3 fq = Vector3Add(corner, Vector3Scale(env.sunDir, (corner.y - 0.01f)/-env.sunDir.y));
+    fq.y = 0;
+    Vector3 faway = Vector3Normalize((Vector3){ fq.x, 0, fq.z });
+    cam = (Camera3D){ Vector3Add(fq, Vector3Add(Vector3Scale(faway, 135), (Vector3){ 0, 40, 0 })), fq, { 0, 1, 0 }, 50, CAMERA_PERSPECTIVE };
+    CHECK(Render_ShadowCascades(cam, (float)W/H, env.sunDir) == SHADOW_CASCADES, "%d cascades", SHADOW_CASCADES);
+    Vector2 fsp = GetWorldToScreenEx(fq, cam, W, H);
+    Vector3 flit = Vector3Add(fq, Vector3Scale((Vector3){ -faway.z, 0, faway.x }, 14));
+    Vector2 flp = GetWorldToScreenEx(flit, cam, W, H);
+    BeginDrawing();
+    ClearBackground(BLACK);
+    Play_RenderView(cam, (Rectangle){ 0, 0, W, H }, &env, cam.position);
+    Image far = LoadImageFromScreen();
+    EndDrawing();
+    float fshadow = LumAt(far, (int)fsp.x, (int)fsp.y), fsun = LumAt(far, (int)flp.x, (int)flp.y);
+    CHECK(fshadow < fsun*0.8f, "a shadow 140 units away (shadow %.0f, sun %.0f)", fshadow, fsun);
+    UnloadImage(far);
+
+    // Culling: the main pass keeps boxes in the view frustum; a shadow map keeps boxes over its
+    // square, as far toward the sun as they are, and drops the rest; outside the passes nothing is culled
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    BoundingBox ahead = { Vector3Add(fq, (Vector3){ -1, 0, -1 }), Vector3Add(fq, (Vector3){ 1, 2, 1 }) };
+    Vector3 bp = Vector3Subtract(cam.position, Vector3Scale(fwd, 20));
+    BoundingBox behind = { Vector3Subtract(bp, (Vector3){ 1, 1, 1 }), Vector3Add(bp, (Vector3){ 1, 1, 1 }) };
+    BeginDrawing();
+    Render_SetViewport((Rectangle){ 0, 0, W, H });
+    Render_MainBegin(cam, &env);
+    bool seeAhead = Render_BoxVisible(ahead), seeBehind = Render_BoxVisible(behind);
+    Render_MainEnd();
+    Render_ClearViewport();
+    Render_ShadowCascades(cam, (float)W/H, env.sunDir);
+    Render_ShadowBeginCascade(0);
+    Vector3 nearPt = Vector3Add(cam.position, Vector3Scale(fwd, 3));
+    Vector3 sunward = Vector3Subtract(nearPt, Vector3Scale(env.sunDir, 60));     // high up toward the sun
+    Vector3 aside = Vector3Add(nearPt, Vector3Scale((Vector3){ -faway.z, 0, faway.x }, 120));
+    #define BOX_AT(p) ((BoundingBox){ Vector3Subtract(p, (Vector3){ 0.5f, 0.5f, 0.5f }), Vector3Add(p, (Vector3){ 0.5f, 0.5f, 0.5f }) })
+    bool castNear = Render_BoxVisible(BOX_AT(nearPt)), castSunward = Render_BoxVisible(BOX_AT(sunward)), castAside = Render_BoxVisible(BOX_AT(aside));
+    float texel0 = Render_ShadowTexel();
+    Render_ShadowEnd();
+    Render_ShadowBeginCascade(SHADOW_CASCADES - 1);
+    float texelLast = Render_ShadowTexel();
+    Render_ShadowEnd();
+    EndDrawing();
+    CHECK(seeAhead && !seeBehind, "the view frustum keeps the box ahead (%d) and drops the one behind (%d)", seeAhead, seeBehind);
+    CHECK(castNear && castSunward && !castAside, "the near map keeps casters over it (%d) and toward the sun (%d), drops one aside (%d)", castNear, castSunward, castAside);
+    CHECK(texel0 > 0 && texelLast > texel0*4, "the far map's texels are coarser (%.3f -> %.3f)", texel0, texelLast);
+    CHECK(Render_BoxVisible(behind) && Render_ShadowTexel() == 0, "nothing is culled outside the passes");
+    #undef BOX_AT
+
+    // A caster outside the view still shadows what is in it: looking down at the block's shadow
+    // from close above, with the block out of the frame
+    Vector3 inShadow = Vector3Subtract(fq, Vector3Scale(faway, 1.5f)), inSun = Vector3Add(fq, Vector3Scale(faway, 1.5f));
+    cam = (Camera3D){ Vector3Add(fq, (Vector3){ faway.x*0.5f, 5, faway.z*0.5f }), fq, { 0, 1, 0 }, 50, CAMERA_PERSPECTIVE };
+    Vector2 bsp = GetWorldToScreenEx((Vector3){ 0, 4, 0 }, cam, W, H);
+    CHECK(bsp.x < 0 || bsp.x > W || bsp.y < 0 || bsp.y > H, "the block is out of the frame (%.0f, %.0f)", bsp.x, bsp.y);
+    Vector2 isp = GetWorldToScreenEx(inShadow, cam, W, H), usp = GetWorldToScreenEx(inSun, cam, W, H);
+    BeginDrawing();
+    ClearBackground(BLACK);
+    Play_RenderView(cam, (Rectangle){ 0, 0, W, H }, &env, cam.position);
+    Image outOfView = LoadImageFromScreen();
+    EndDrawing();
+    float os = LumAt(outOfView, (int)isp.x, (int)isp.y), ou = LumAt(outOfView, (int)usp.x, (int)usp.y);
+    CHECK(os < ou*0.8f, "a caster out of view still casts its shadow (shadow %.0f, sun %.0f)", os, ou);
+    UnloadImage(outOfView);
 
     UnloadRenderTexture(rt);
     return Test_Close("render_test");

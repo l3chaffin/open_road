@@ -87,15 +87,19 @@ Env Play_SkyEnv(float hour)
 
 static Color FromV3(Vector3 v) { return (Color){ (unsigned char)Clamp(v.x*255, 0, 255), (unsigned char)Clamp(v.y*255, 0, 255), (unsigned char)Clamp(v.z*255, 0, 255), 255 }; }
 
-void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCenter)
+void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter)
 {
     float glow = SmoothStep01(0.25f, 0.7f, env->night);
-    Scene_AddLights(env, shadowCenter, glow, 160);
+    Scene_AddLights(env, lightCenter, glow, 160);
 
     Rectangle tv = Render_ViewBegin(view);
-    Render_ShadowBegin(shadowCenter, env->sunDir);
-    Scene_Draw(cam.position, glow);
-    Render_ShadowEnd();
+    int cascades = Render_ShadowCascades(cam, view.width/fmaxf(view.height, 1.0f), env->sunDir);
+    for (int i = 0; i < cascades; i++)
+    {
+        Render_ShadowBeginCascade(i);
+        Scene_Draw(cam.position, glow);
+        Render_ShadowEnd();
+    }
 
     DrawRectangleRec(tv, FromV3(env->skyHorizon));
     DrawRectangleGradientV((int)tv.x, (int)tv.y, (int)tv.width, (int)(tv.height*0.55f), FromV3(env->skyTop), FromV3(env->skyHorizon));
