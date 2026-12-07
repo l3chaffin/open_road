@@ -21,7 +21,7 @@ static const char *choiceMenuNames[MAX_CHOICE_MENU + 1];
 static int choiceMenuCount = 0, choiceMenuPid = -1, choiceMenuObj = -1;
 
 // Opens a file in the data folder with the program Windows associates with it (e.g. a text editor for .lua)
-static void OpenDataFile(const char *path)
+void OpenDataFile(const char *path)
 {
     char full[DATA_PATH_MAX];
     snprintf(full, sizeof(full), "%s/%s", Data_Dir(), path);

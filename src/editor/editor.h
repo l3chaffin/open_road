@@ -6,7 +6,8 @@
 //   undo.c        undo / redo, edit tracking, the selection
 //   ops.c         scene tree helpers, loading, creating, deleting, duplicating, reparenting nodes
 //   prefabs.c     prefab instances: make, apply, revert, unpack, reload changed files
-//   import.c      files dropped on the window
+//   import.c      importing files: dropped on the window or dragged from the Assets dock
+//   assets.c      the Assets dock: browses the project folder, opens files, drags them into the scene
 //   play_mode.c   play in a window or in the viewport
 //   viewport.c    the editor camera, viewport input and drawing
 //   gizmo.c       the move / rotate / scale gizmo, selection boxes, colliders, skeletons
@@ -219,9 +220,17 @@ void ClassIcon(int cls, Vector2 c, float s);
 void NodeIcon(int id, Vector2 c, float s);
 
 // import.c
+int ImportParent(void);
+bool ImportFile(const char *path, int parent, Vector2 at);
 void ImportDroppedFiles(void);
 
+// assets.c
+void DrawAssets(Rectangle r);
+void AssetDrag(void);           // after the docks: draws a file being dragged and drops it on the viewport
+void Assets_Show(const char *dir, const char *selected);
+
 // inspector.c
+void OpenDataFile(const char *path);     // with the program Windows associates with the file
 void AddComponent(int type);
 void DrawInspector(Rectangle r);
 

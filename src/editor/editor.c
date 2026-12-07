@@ -259,11 +259,12 @@ int main(int argc, char **argv)
         UI_PopClip();
         UiDoc_MenuResults();
 
-        static const char *bottomTabs[] = { "Output", "Scene Info", "Shortcuts" };
-        Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 3, &bottomTab);
+        static const char *bottomTabs[] = { "Output", "Assets", "Scene Info", "Shortcuts" };
+        Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 4, &bottomTab);
         UI_PushClip(bc);
-        if (bottomTab == 0) DrawOutput(bc); else if (bottomTab == 1) DrawInfo(bc); else DrawShortcuts(bc);
+        if (bottomTab == 0) DrawOutput(bc); else if (bottomTab == 1) DrawAssets(bc); else if (bottomTab == 2) DrawInfo(bc); else DrawShortcuts(bc);
         UI_PopClip();
+        AssetDrag();
 
         Splitters();
         DrawTooltip();
@@ -294,7 +295,7 @@ int main(int argc, char **argv)
             frame++;
             if (frame == 30) { int t = ShotFind("House1"); Select(t >= 0 ? t : cid); FocusSelection(); tool = TOOL_MOVE; }
             if (frame == 90) TakeScreenshot(Data_Path("screenshots/editor_shot1.png"));
-            if (frame == 91) { int c = ShotFind("Car"); Select(c >= 0 ? c : cid); FocusSelection(); tool = TOOL_ROTATE; leftTab = 1; bottomTab = 2; previewHour = 20.5f; previewFollow = false; }
+            if (frame == 91) { int c = ShotFind("Car"); Select(c >= 0 ? c : cid); FocusSelection(); tool = TOOL_ROTATE; leftTab = 1; bottomTab = 3; previewHour = 20.5f; previewFollow = false; }
             if (frame == 150) TakeScreenshot(Data_Path("screenshots/editor_shot2.png"));
             if (frame == 151) { PlayInViewport(); }
             if (frame == 220) TakeScreenshot(Data_Path("screenshots/editor_shot3.png"));
@@ -317,7 +318,7 @@ int main(int argc, char **argv)
                 DoUndo();
                 int w = ShotFind("Windmill");
                 if (w >= 0) { Select(w); FocusSelection(); ec.yaw = Scene_Get(w)->rot.y*DEG2RAD + 0.5f; ec.dist *= 1.2f; ec.pitch = 0.18f; }
-                tool = TOOL_MOVE; bottomTab = 1; previewHour = 16.5f; inspScroll = 0;
+                tool = TOOL_MOVE; bottomTab = 2; previewHour = 16.5f; inspScroll = 0;
                 sectionClosed[CLS_NODE3D] = false;
             }
             if (frame == 350) TakeScreenshot(Data_Path("screenshots/editor_shot5.png"));
@@ -472,7 +473,23 @@ int main(int argc, char **argv)
                 TraceLog(LOG_WARNING, "SHOT: UI widgets %d, with a health bar %d, undone %d, redone %d, unsaved %d", n0, n1, n2, u ? u->lay.widgetCount : -1, dirty);
             }
             if (frame == 1300) TakeScreenshot(Data_Path("screenshots/editor_shot19.png"));
-            if (frame == 1301) break;
+            if (frame == 1301)      // the Assets dock: the prefabs folder, the crate selected; a model placed from it
+            {
+                ActivateDoc(0);
+                bottomTab = 1; bottomH = 300; docksUserSized = true;
+                Assets_Show("prefabs", "prefabs/crate.prefab");
+            }
+            if (frame == 1303)
+            {
+                int n0 = 0, n1 = 0;
+                for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i)) n0++;
+                bool made = ImportFile(Data_Path("models/crate.glb"), ImportParent(), (Vector2){ vpRect.width*0.5f, vpRect.height*0.5f });
+                for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i)) n1++;
+                TraceLog(LOG_WARNING, "SHOT: assets: placed %d, nodes %d -> %d, tab %s", made, n0, n1, docs[curDoc].rel);
+                DoUndo();
+            }
+            if (frame == 1360) TakeScreenshot(Data_Path("screenshots/editor_shot20.png"));
+            if (frame == 1361) break;
         }
     }
 
