@@ -27,7 +27,7 @@ typedef struct AnimState {
     Matrix *skinMat;            // boneCount: invBind*pose*xf
     SkinPart *parts;            // skinned copy of res->mesh, one dynamic mesh per material; NULL until drawn
     int partCount;
-    float *skP, *skN;           // the skinned rest-mesh vertices (positions, normals) the parts copy
+    float *skP, *skN, *skT;     // the skinned rest-mesh vertices (positions, normals, tangents xyz) the parts copy
 } AnimState;
 
 static AnimState *states[MAX_OBJECTS];
@@ -40,7 +40,7 @@ static void FreeState(int id)
     AnimState *st = states[id];
     if (!st) return;
     for (int k = 0; k < st->partCount; k++) { UnloadMesh(st->parts[k].mesh); free(st->parts[k].src); }
-    free(st->parts); free(st->skP); free(st->skN);
+    free(st->parts); free(st->skP); free(st->skN); free(st->skT);
     free(st->pose); free(st->skinMat);
     free(st);
     states[id] = NULL;
@@ -203,7 +203,8 @@ static void BuildParts(AnimState *st)
     st->parts = (SkinPart *)calloc(n > 0 ? n : 1, sizeof(SkinPart));
     st->skP = (float *)malloc(sizeof(float)*3*r->mesh.count);
     st->skN = (float *)malloc(sizeof(float)*3*r->mesh.count);
-    if (!st->parts || !st->skP || !st->skN) return;
+    st->skT = (float *)malloc(sizeof(float)*3*r->mesh.count);
+    if (!st->parts || !st->skP || !st->skN || !st->skT) return;
     for (int k = 0; k < n; k++)
     {
         SkinPart *p = &st->parts[k];
@@ -234,20 +235,22 @@ static void UpdateMesh(AnimState *st)
     int n = r->mesh.count;
     if (n == 0) return;
     if (!st->parts) { BuildParts(st); st->meshDirty = true; }
-    if (!st->meshDirty || !st->skP || !st->skN) return;
-    float *outP = st->skP, *outN = st->skN;
+    if (!st->meshDirty || !st->skP || !st->skN || !st->skT) return;
+    float *outP = st->skP, *outN = st->skN, *outT = st->skT;
     for (int i = 0; i < n; i++)
     {
         const float *w = &s->weights[i*4];
         const unsigned char *j = &s->joints[i*4];
         Vector3 p = { s->srcPos[i*3], s->srcPos[i*3 + 1], s->srcPos[i*3 + 2] };
         Vector3 nn = { s->srcNrm[i*3], s->srcNrm[i*3 + 1], s->srcNrm[i*3 + 2] };
-        Vector3 sp = { 0 }, sn = { 0 };
+        Vector3 tt = s->srcTan ? (Vector3){ s->srcTan[i*4], s->srcTan[i*4 + 1], s->srcTan[i*4 + 2] } : (Vector3){ 0 };
+        Vector3 sp = { 0 }, sn = { 0 }, st3 = { 0 };
         if (w[0] + w[1] + w[2] + w[3] <= 0)
         {
             const Matrix *m = &s->xf;
             sp = Vector3Transform(p, *m);
             sn = (Vector3){ nn.x*m->m0 + nn.y*m->m4 + nn.z*m->m8, nn.x*m->m1 + nn.y*m->m5 + nn.z*m->m9, nn.x*m->m2 + nn.y*m->m6 + nn.z*m->m10 };
+            st3 = (Vector3){ tt.x*m->m0 + tt.y*m->m4 + tt.z*m->m8, tt.x*m->m1 + tt.y*m->m5 + tt.z*m->m9, tt.x*m->m2 + tt.y*m->m6 + tt.z*m->m10 };
         }
         else
             for (int k = 0; k < 4; k++)
@@ -260,11 +263,16 @@ static void UpdateMesh(AnimState *st)
                 sn.x += w[k]*(m->m0*nn.x + m->m4*nn.y + m->m8*nn.z);
                 sn.y += w[k]*(m->m1*nn.x + m->m5*nn.y + m->m9*nn.z);
                 sn.z += w[k]*(m->m2*nn.x + m->m6*nn.y + m->m10*nn.z);
+                st3.x += w[k]*(m->m0*tt.x + m->m4*tt.y + m->m8*tt.z);
+                st3.y += w[k]*(m->m1*tt.x + m->m5*tt.y + m->m9*tt.z);
+                st3.z += w[k]*(m->m2*tt.x + m->m6*tt.y + m->m10*tt.z);
             }
         float l = sqrtf(sn.x*sn.x + sn.y*sn.y + sn.z*sn.z);
         if (l > 0) { sn.x /= l; sn.y /= l; sn.z /= l; }
         outP[i*3] = sp.x; outP[i*3 + 1] = sp.y; outP[i*3 + 2] = sp.z;
         outN[i*3] = sn.x; outN[i*3 + 1] = sn.y; outN[i*3 + 2] = sn.z;
+        Vector3 tn = Vector3Normalize(st3);
+        outT[i*3] = tn.x; outT[i*3 + 1] = tn.y; outT[i*3 + 2] = tn.z;
     }
     for (int k = 0; k < st->partCount; k++)        // each material's mesh takes its vertices
     {
@@ -274,9 +282,12 @@ static void UpdateMesh(AnimState *st)
         {
             memcpy(&p->mesh.vertices[v*3], &outP[p->src[v]*3], 3*sizeof(float));
             memcpy(&p->mesh.normals[v*3], &outN[p->src[v]*3], 3*sizeof(float));
+            if (p->mesh.tangents) memcpy(&p->mesh.tangents[v*4], &outT[p->src[v]*3], 3*sizeof(float));     // w (handedness) stays
         }
         rlUpdateVertexBuffer(p->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION], p->mesh.vertices, p->mesh.vertexCount*3*sizeof(float), 0);
         rlUpdateVertexBuffer(p->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL], p->mesh.normals, p->mesh.vertexCount*3*sizeof(float), 0);
+        if (p->mesh.tangents && p->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT])
+            rlUpdateVertexBuffer(p->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT], p->mesh.tangents, p->mesh.vertexCount*4*sizeof(float), 0);
     }
     st->meshDirty = false;
 }

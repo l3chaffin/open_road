@@ -11,6 +11,33 @@ static PlaySession *active = NULL;      // the running session, for the Lua func
 // ----------------------------------------------------------------------------
 // Sky and rendering
 // ----------------------------------------------------------------------------
+// Physical units: the curves above scaled to real light levels, then exposed. One unit of the
+// engine's scale is about 21,900 cd/m2 by day (the noon sun: about 113,000 lux, the sky about 25,000)
+// and about 4.5 cd/m2 by night (the moon: about 1 lux); in between, the scale moves in log space.
+#define LUM_DAY        21900.0f
+#define LUM_NIGHT      4.5f
+// The automatic exposure is an incident light meter (EV100 = log2(E*100/250)) on the light reaching
+// the ground, minus this bias: it makes noon look as it does without physical units
+#define AUTO_EV_BIAS   1.4f
+
+static float Lum3(Vector3 c) { return 0.2126f*c.x + 0.7152f*c.y + 0.0722f*c.z; }
+
+static void PhysicalLight(Env *e, float day, const EnvironmentData *ed)
+{
+    float k = expf(logf(LUM_NIGHT) + (logf(LUM_DAY) - logf(LUM_NIGHT))*day);
+    // illuminance on level ground (lux): the sun at its angle and the sky dome (pi folded into both)
+    float lux = PI*k*(Lum3(e->sunColor)*fmaxf(-e->sunDir.y, 0.0f) + Lum3(e->ambSky));
+    float ev = log2f(fmaxf(lux, 1e-4f)*100.0f/250.0f) - AUTO_EV_BIAS;
+    ev = fmaxf(ev, ed->minEv) - ed->exposureComp;
+    e->physical = true;
+    e->ev100 = ev;
+    e->preExposure = 1.0f/(1.2f*powf(2.0f, ev));
+    float s = k*e->preExposure;         // luminance, then exposed
+    e->sunColor = Vector3Scale(e->sunColor, s);
+    e->ambSky = Vector3Scale(e->ambSky, s);
+    e->ambGround = Vector3Scale(e->ambGround, s);
+}
+
 Env Play_SkyEnv(float hour)
 {
     Env e = { 0 };
@@ -53,6 +80,8 @@ Env Play_SkyEnv(float hour)
     e.ambGround = Vector3Lerp(gNight, gDay, day);
     if (ed) { e.ambSky = Vector3Scale(e.ambSky, ed->ambientIntensity); e.ambGround = Vector3Scale(e.ambGround, ed->ambientIntensity); }
     e.time = (float)GetTime();
+    e.preExposure = 1.0f;
+    if (ed && ed->physicalUnits) PhysicalLight(&e, day, ed);
     return e;
 }
 
@@ -63,14 +92,14 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCente
     float glow = SmoothStep01(0.25f, 0.7f, env->night);
     Scene_AddLights(env, shadowCenter, glow, 160);
 
+    Rectangle tv = Render_ViewBegin(view);
     Render_ShadowBegin(shadowCenter, env->sunDir);
     Scene_Draw(cam.position, glow);
     Render_ShadowEnd();
 
-    DrawRectangleRec(view, FromV3(env->skyHorizon));
-    DrawRectangleGradientV((int)view.x, (int)view.y, (int)view.width, (int)(view.height*0.55f), FromV3(env->skyTop), FromV3(env->skyHorizon));
+    DrawRectangleRec(tv, FromV3(env->skyHorizon));
+    DrawRectangleGradientV((int)tv.x, (int)tv.y, (int)tv.width, (int)(tv.height*0.55f), FromV3(env->skyTop), FromV3(env->skyHorizon));
 
-    Render_SetViewport(view);
     Render_MainBegin(cam, env);
     {
         Vector3 toSun = env->toSun;
@@ -80,11 +109,12 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCente
         if (toSun.y < 0.1f)
             DrawSphere(Vector3Add(cam.position, Vector3Scale(Vector3Negate(toSun), 1500.0f)), 30.0f, (Color){ 225, 230, 245, 255 });
         Scene_Draw(cam.position, glow);
+        Scene_DrawBlended(cam.position);       // alpha blend materials
         Scene_DrawTransparent(env);            // clouds and water
         Particles_Draw(cam);                   // after everything opaque: particles do not write depth
     }
     Render_MainEnd();
-    Render_ClearViewport();
+    Render_ViewEnd();
 }
 
 // ----------------------------------------------------------------------------

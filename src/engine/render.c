@@ -1,4 +1,5 @@
-// Rendering: lit shader with sun shadows, point/spot lights, fog, fake sky reflections
+// Rendering: the PBR lit shader with sun shadows, point/spot lights, image-based sky light and fog;
+// the shadow pass, the HDR view and its post pass
 #include "internal.h"
 
 #define SHADOW_RES     4096
@@ -11,113 +12,77 @@
 Prims prim;
 
 // ----------------------------------------------------------------------------
-// Shaders
+// Shaders: the GLSL files of src/engine/shaders, compiled in (shaders_embed.c). A project can replace
+// any of them with a file of the same name in its shaders/ folder; Render_PollShaders reloads those
+// when they change, and a file that does not compile leaves the shader as it was.
 // ----------------------------------------------------------------------------
-static const char *litVS =
-"#version 330\n"
-"in vec3 vertexPosition; in vec2 vertexTexCoord; in vec3 vertexNormal; in vec4 vertexColor;\n"
-"uniform mat4 mvp; uniform mat4 matModel; uniform mat4 matNormal;\n"
-"out vec3 fragPosition; out vec2 fragTexCoord; out vec4 fragColor; out vec3 fragNormal;\n"
-"void main() {\n"
-"  fragPosition = vec3(matModel*vec4(vertexPosition, 1.0));\n"
-"  fragTexCoord = vertexTexCoord; fragColor = vertexColor;\n"
-"  fragNormal = normalize(vec3(matNormal*vec4(vertexNormal, 0.0)));\n"
-"  gl_Position = mvp*vec4(vertexPosition, 1.0);\n"
-"}\n";
+extern const char *const Shader_BuiltinFiles[][2];
 
-static const char *litFS =
-"#version 330\n"
-"in vec3 fragPosition; in vec2 fragTexCoord; in vec4 fragColor; in vec3 fragNormal;\n"
-"uniform sampler2D texture0; uniform vec4 colDiffuse;\n"
-"uniform vec3 viewPos;\n"
-"uniform vec3 sunDir; uniform vec3 sunColor; uniform vec3 ambSky; uniform vec3 ambGround;\n"
-"uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 fogColor; uniform float fogDensity;\n"
-"uniform mat4 lightVP; uniform sampler2D shadowMap; uniform float shadowTexel; uniform float shadowBias;\n"
-"uniform float matSpec; uniform float matShine; uniform float matRefl; uniform vec3 matEmissive;\n"
-"uniform int isWater; uniform float time;\n"
-"#define MAXL 12\n"
-"uniform int lightCount; uniform vec3 lPos[MAXL]; uniform vec3 lCol[MAXL]; uniform vec3 lDir[MAXL];\n"
-"uniform float lCone[MAXL]; uniform float lRange[MAXL];\n"
-"out vec4 finalColor;\n"
-"vec3 toLin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n"
-"float ShadowFactor(vec3 N, float ndl) {\n"
-"  vec3 p = fragPosition + N*(0.03 + 0.10*(1.0 - ndl));\n"
-"  vec4 ls = lightVP*vec4(p, 1.0);\n"
-"  vec3 c = ls.xyz/ls.w*0.5 + 0.5;\n"
-"  if (c.x <= 0.0 || c.x >= 1.0 || c.y <= 0.0 || c.y >= 1.0 || c.z >= 1.0) return 1.0;\n"
-"  float sum = 0.0;\n"
-"  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {\n"
-"    float d = texture(shadowMap, c.xy + vec2(x, y)*shadowTexel*1.4).r;\n"
-"    sum += (c.z - shadowBias > d) ? 0.0 : 1.0;\n"
-"  }\n"
-"  vec2 e = min(c.xy, 1.0 - c.xy);\n"
-"  float edge = clamp(min(e.x, e.y)*25.0, 0.0, 1.0);\n"
-"  return mix(1.0, sum/9.0, edge);\n"
-"}\n"
-"vec3 SkyColor(vec3 d) {\n"
-"  vec3 s = mix(skyHorizon, skyTop, pow(clamp(d.y, 0.0, 1.0), 0.6));\n"
-"  if (d.y < 0.0) s = mix(skyHorizon, skyHorizon*0.35, clamp(-d.y*3.0, 0.0, 1.0));\n"
-"  return toLin(s);\n"
-"}\n"
-"vec3 ACES(vec3 x) { return clamp((x*(2.51*x + 0.03))/(x*(2.43*x + 0.59) + 0.14), 0.0, 1.0); }\n"
-"void main() {\n"
-"  vec4 base = texture(texture0, fragTexCoord)*colDiffuse*fragColor;\n"
-"  vec3 albedo = toLin(base.rgb);\n"
-"  vec3 N = normalize(fragNormal);\n"
-"  vec3 V = normalize(viewPos - fragPosition);\n"
-"  if (isWater == 1) {\n"
-"    vec2 q = fragPosition.xz;\n"
-"    N = normalize(vec3(0.05*sin(q.x*0.9 + time*1.3) + 0.03*sin(q.y*1.7 + q.x*0.4 + time*2.1), 1.0,\n"
-"                       0.05*cos(q.y*0.8 + time*1.1) + 0.03*cos(q.x*1.9 - time*1.7)));\n"
-"  }\n"
-"  vec3 L = -normalize(sunDir);\n"
-"  float ndl = max(dot(N, L), 0.0);\n"
-"  float sh = (ndl > 0.0) ? ShadowFactor(N, ndl) : 0.0;\n"
-"  vec3 hemi = mix(ambGround, ambSky, N.y*0.5 + 0.5);\n"
-"  vec3 diffuse = hemi + sunColor*ndl*sh;\n"
-"  vec3 H = normalize(L + V);\n"
-"  float shine = max(matShine, 1.0);\n"
-"  float norm = (shine + 8.0)/25.0;\n"
-"  vec3 spec = sunColor*pow(max(dot(N, H), 0.0), shine)*matSpec*norm*sh*ndl;\n"
-"  for (int i = 0; i < MAXL; i++) {\n"
-"    if (i >= lightCount) break;\n"
-"    vec3 toL = lPos[i] - fragPosition;\n"
-"    float d = length(toL);\n"
-"    vec3 Ld = toL/max(d, 0.001);\n"
-"    float att = clamp(1.0 - d/lRange[i], 0.0, 1.0); att *= att;\n"
-"    if (lCone[i] > -1.5) att *= smoothstep(lCone[i], lCone[i] + 0.06, dot(-Ld, lDir[i]));\n"
-"    float nl = max(dot(N, Ld), 0.0);\n"
-"    diffuse += lCol[i]*nl*att;\n"
-"    spec += lCol[i]*pow(max(dot(N, normalize(Ld + V)), 0.0), shine)*matSpec*norm*att*nl;\n"
-"  }\n"
-"  vec3 col = albedo*diffuse + spec;\n"
-"  if (matRefl > 0.0) {\n"
-"    float ndv = max(dot(N, V), 0.0);\n"
-"    float fr = clamp(matRefl*(0.08 + 0.92*pow(1.0 - ndv, 5.0)), 0.0, 1.0);\n"
-"    vec3 env = SkyColor(reflect(-V, N))*(0.45 + 0.55*max(sh, 0.3));\n"
-"    col = mix(col, env + spec, fr);\n"
-"  }\n"
-"  col += matEmissive;\n"
-"  float dist = length(viewPos - fragPosition);\n"
-"  float f = 1.0 - exp(-pow(dist*fogDensity, 2.0));\n"
-"  col = mix(col, toLin(fogColor), clamp(f, 0.0, 1.0));\n"
-"  col = ACES(col*1.05);\n"
-"  finalColor = vec4(pow(col, vec3(1.0/2.2)), base.a);\n"
-"}\n";
+enum { PR_LIT, PR_DEPTH, PR_POST, PR_UNLIT, PR_BRDF, PR_SKY, PR_COUNT };
+typedef struct Program {
+    const char *vs, *fs;                // file names; vs NULL: raylib's default vertex shader
+    Shader sh;
+    long vsTime, fsTime;                // the project's override files (0: none)
+} Program;
+static Program progs[PR_COUNT] = {
+    { .vs = "lit.vs", .fs = "lit.fs" }, { .vs = "depth.vs", .fs = "depth.fs" }, { .fs = "post.fs" }, { .fs = "unlit.fs" },
+    { .fs = "brdf.fs" }, { .fs = "skyspec.fs" },
+};
+#define litShader   (progs[PR_LIT].sh)
+#define depthShader (progs[PR_DEPTH].sh)
+#define postShader  (progs[PR_POST].sh)
+#define unlitShader (progs[PR_UNLIT].sh)
 
-static const char *depthVS =
-"#version 330\n"
-"in vec3 vertexPosition; uniform mat4 mvp;\n"
-"void main() { gl_Position = mvp*vec4(vertexPosition, 1.0); }\n";
-static const char *depthFS =
-"#version 330\n"
-"out vec4 finalColor;\n"
-"void main() { finalColor = vec4(1.0); }\n";
+static const char *BuiltinSource(const char *name)
+{
+    for (int i = 0; Shader_BuiltinFiles[i][0]; i++) if (strcmp(Shader_BuiltinFiles[i][0], name) == 0) return Shader_BuiltinFiles[i][1];
+    return NULL;
+}
+
+static const char *OverridePath(const char *name) { return name ? Data_Path(TextFormat("shaders/%s", name)) : NULL; }
+static long OverrideTime(const char *name)
+{
+    const char *f = OverridePath(name);
+    return (f && FileExists(f)) ? GetFileModTime(f) : 0;
+}
+
+// A shader file's text: the project's override, else the built-in one (free with FreeSource)
+static char *Source(const char *name, bool builtinOnly)
+{
+    if (!name) return NULL;
+    const char *f = OverridePath(name);
+    if (!builtinOnly && FileExists(f)) return LoadFileText(f);
+    const char *b = BuiltinSource(name);
+    if (!b) return NULL;
+    char *copy = (char *)MemAlloc((unsigned int)strlen(b) + 1);
+    strcpy(copy, b);
+    return copy;
+}
+
+static void FetchLocations(int i);
+
+// (Re)loads program i; false (keeping the old one) if it does not compile
+static bool LoadProgram(int i, bool builtinOnly)
+{
+    Program *pr = &progs[i];
+    char *vs = Source(pr->vs, builtinOnly), *fs = Source(pr->fs, builtinOnly);
+    Shader sh = LoadShaderFromMemory(vs, fs);
+    if (vs) MemFree(vs);
+    if (fs) MemFree(fs);
+    if (!IsShaderValid(sh) || sh.id == rlGetShaderIdDefault())
+    {
+        TraceLog(LOG_WARNING, "SHADER: %s / %s did not compile: kept the previous one", pr->vs ? pr->vs : "default", pr->fs);
+        return false;
+    }
+    if (pr->sh.id && pr->sh.id != rlGetShaderIdDefault()) UnloadShader(pr->sh);
+    pr->sh = sh;
+    FetchLocations(i);
+    return true;
+}
 
 // ----------------------------------------------------------------------------
 // State
 // ----------------------------------------------------------------------------
-static Shader litShader, depthShader;
 static Material litMat, depthMat;
 static RenderTexture2D shadowRT;
 static bool inShadow = false;
@@ -125,34 +90,172 @@ static bool vpSet = false;
 static Rectangle vpRect;
 static Matrix lightVP;
 
-static int locViewPos, locSunDir, locSunColor, locAmbSky, locAmbGround, locSkyTop, locSkyHorizon;
+static int locViewPos, locSunDir, locSunColor, locAmbSky, locAmbGround;
 static int locFogColor, locFogDensity, locLightVP, locShadowMap, locShadowTexel, locShadowBias;
-static int locSpec, locShine, locRefl, locEmissive, locIsWater, locTime;
+static int locIsWater, locTime, locOutputLinear, locPhysicalFalloff;
 static int locLightCount, locLPos, locLCol, locLDir, locLCone, locLRange;
+// material uniforms, set per draw (lit; depth: alphaMode and alphaCutoff)
+static int locMetallic, locRoughness, locSpecular, locNormalScale, locOcclusion, locEmissive, locAlphaMode, locAlphaCutoff, locDrawSide;
+static int locDepthAlphaMode, locDepthAlphaCutoff;
+static int locExposure, locBrdfSize, locSkySize, locSkyTop, locSkyHorizon;
+// SetMat: the surface of DrawPart and of material 0 (the look builders and shapes have had all along)
+static float shimRoughness = 0.58f, shimSpecular = 0.67f;
+static Vector3 shimEmissive;
+// 1x1 default maps, and the image-based light tables
+static Texture2D flatNormal;
+static Texture2D brdfTex, skyTex;
+static unsigned int brdfFbo, skyFbo;
+static Vector3 skyTopMade = { -1, -1, -1 }, skyHorizonMade;
+#define SHADOW_SLOT 11                  // a texture unit no material map uses (DrawMesh binds map i to unit i)
 static float baseFogDensity = 0.003f;
 static bool in3D = false;           // inside a 3D pass: back faces are culled
 static bool doubleSided = false;    // Render_SetDoubleSided
 
-// The host's offscreen target (Render_BeginTarget): passes that bind framebuffers of their own (the
-// shadow map) bind it again when they end, and the main pass sizes its viewport from it
-static RenderTexture2D target;
-static bool targetSet = false;
+// The host's offscreen target (Render_BeginTarget), and the framebuffer the passes draw into: the
+// host's target, or the HDR view's target inside Render_ViewBegin / End. Passes that bind framebuffers
+// of their own (the shadow map) bind it again when they end, and the main pass sizes its viewport from it.
+static RenderTexture2D target, bound;
+static bool targetSet = false, boundSet = false;
 
 void Render_BeginTarget(RenderTexture2D rt)
 {
     BeginTextureMode(rt);
-    target = rt;
-    targetSet = true;
+    target = bound = rt;
+    targetSet = boundSet = true;
 }
 
 void Render_EndTarget(void)
 {
     if (!targetSet) return;
     EndTextureMode();
-    targetSet = false;
+    targetSet = boundSet = false;
 }
 
 bool Render_TargetActive(void) { return targetSet; }
+
+// ----------------------------------------------------------------------------
+// HDR view: a float target (multisampled when the window would be), resolved and tone mapped into
+// the view's rectangle by one post pass
+// ----------------------------------------------------------------------------
+// rlgl has no multisampled renderbuffers: raylib's GL loader (glad, inside libraylib) has the calls
+#ifdef _WIN32
+#define GLAPI_CC __stdcall
+#else
+#define GLAPI_CC
+#endif
+extern void (GLAPI_CC *glad_glGenRenderbuffers)(int n, unsigned int *ids);
+extern void (GLAPI_CC *glad_glDeleteRenderbuffers)(int n, const unsigned int *ids);
+extern void (GLAPI_CC *glad_glBindRenderbuffer)(unsigned int target, unsigned int id);
+extern void (GLAPI_CC *glad_glRenderbufferStorageMultisample)(unsigned int target, int samples, unsigned int format, int w, int h);
+#define GL_RENDERBUFFER_         0x8D41
+#define GL_RGBA16F_              0x881A
+#define GL_DEPTH_COMPONENT24_    0x81A6
+#define GL_FRAMEBUFFER_          0x8D40
+#define GL_COLOR_BUFFER_BIT_     0x4000
+
+typedef struct HdrTarget {
+    int w, h, samples;
+    unsigned int msaaFbo, msaaColor;    // samples > 0: drawn into, then resolved into fbo
+    unsigned int fbo;                   // color: the float texture the post pass reads
+    Texture2D color;
+} HdrTarget;
+
+static HdrTarget hdr;
+static bool hdrActive = false;
+static Rectangle hdrView;               // where Render_ViewEnd draws it, in the host's 2D units
+static int hdrSamples = 0;              // Render_Init: 4, or 0 where the window has no MSAA either
+static float exposure = 1.0f;
+
+static unsigned int MsaaBuffer(int samples, unsigned int format, int w, int h)
+{
+    unsigned int id = 0;
+    glad_glGenRenderbuffers(1, &id);
+    glad_glBindRenderbuffer(GL_RENDERBUFFER_, id);
+    glad_glRenderbufferStorageMultisample(GL_RENDERBUFFER_, samples, format, w, h);
+    glad_glBindRenderbuffer(GL_RENDERBUFFER_, 0);
+    return id;
+}
+
+static void FreeHdr(void)
+{
+    if (hdr.msaaFbo) rlUnloadFramebuffer(hdr.msaaFbo);      // frees its depth buffer too
+    if (hdr.msaaColor) glad_glDeleteRenderbuffers(1, &hdr.msaaColor);
+    if (hdr.fbo) rlUnloadFramebuffer(hdr.fbo);
+    if (hdr.color.id) rlUnloadTexture(hdr.color.id);
+    hdr = (HdrTarget){ 0 };
+}
+
+static bool MakeHdr(int w, int h, int samples)
+{
+    FreeHdr();
+    hdr.w = w; hdr.h = h; hdr.samples = samples;
+    hdr.color = (Texture2D){ rlLoadTexture(NULL, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1), w, h, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+    hdr.fbo = rlLoadFramebuffer();
+    rlFramebufferAttach(hdr.fbo, hdr.color.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+    if (samples == 0) rlFramebufferAttach(hdr.fbo, rlLoadTextureDepth(w, h, true), RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
+    bool ok = hdr.color.id && rlFramebufferComplete(hdr.fbo);
+    if (samples > 0)
+    {
+        hdr.msaaFbo = rlLoadFramebuffer();
+        hdr.msaaColor = MsaaBuffer(samples, GL_RGBA16F_, w, h);
+        rlFramebufferAttach(hdr.msaaFbo, hdr.msaaColor, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_RENDERBUFFER, 0);
+        rlFramebufferAttach(hdr.msaaFbo, MsaaBuffer(samples, GL_DEPTH_COMPONENT24_, w, h), RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
+        ok = ok && rlFramebufferComplete(hdr.msaaFbo);
+    }
+    rlBindFramebuffer(GL_FRAMEBUFFER_, 0);
+    if (!ok) { TraceLog(LOG_WARNING, "HDR view target %dx%d (%d samples) incomplete", w, h, samples); FreeHdr(); }
+    return ok;
+}
+
+Rectangle Render_ViewBegin(Rectangle view)
+{
+    // the view in pixels of the framebuffer it ends up in
+    float sx = targetSet ? 1.0f : (float)GetRenderWidth()/GetScreenWidth(), sy = targetSet ? 1.0f : (float)GetRenderHeight()/GetScreenHeight();
+    int w = (int)fmaxf(1, roundf(view.width*sx)), h = (int)fmaxf(1, roundf(view.height*sy));
+    if (hdrActive) Render_ViewEnd();
+    rlDrawRenderBatchActive();
+    if (w != hdr.w || h != hdr.h || hdrSamples != hdr.samples || !hdr.fbo)
+        if (!MakeHdr(w, h, hdrSamples) && (hdrSamples == 0 || !MakeHdr(w, h, 0)))
+        {
+            // no float target: draw straight into the view, tone mapped by the lit shader
+            Render_SetViewport(view);
+            return view;
+        }
+    hdrView = view;
+    hdrActive = true;
+    bound = (RenderTexture2D){ hdr.samples ? hdr.msaaFbo : hdr.fbo, { 0, w, h, 1, 0 }, { 0 } };
+    boundSet = true;
+    BeginTextureMode(bound);
+    ClearBackground(BLACK);
+    BeginShaderMode(unlitShader);
+    return (Rectangle){ 0, 0, (float)w, (float)h };
+}
+
+void Render_ViewEnd(void)
+{
+    if (!hdrActive) { Render_ClearViewport(); return; }
+    EndShaderMode();
+    EndTextureMode();
+    if (hdr.samples)
+    {
+        rlBindFramebuffer(RL_READ_FRAMEBUFFER, hdr.msaaFbo);
+        rlBindFramebuffer(RL_DRAW_FRAMEBUFFER, hdr.fbo);
+        rlBlitFramebuffer(0, 0, hdr.w, hdr.h, 0, 0, hdr.w, hdr.h, GL_COLOR_BUFFER_BIT_);
+        rlBindFramebuffer(GL_FRAMEBUFFER_, 0);
+    }
+    hdrActive = false;
+    bound = target;
+    boundSet = targetSet;
+    if (targetSet) BeginTextureMode(target);
+    SetShaderValue(postShader, locExposure, &exposure, SHADER_UNIFORM_FLOAT);
+    BeginShaderMode(postShader);
+    DrawTexturePro(hdr.color, (Rectangle){ 0, 0, (float)hdr.w, (float)-hdr.h }, hdrView, (Vector2){ 0, 0 }, 0, WHITE);
+    EndShaderMode();
+}
+
+bool Render_ViewActive(void) { return hdrActive; }
+void Render_SetExposure(float e) { exposure = fmaxf(e, 0.0f); }
+float Render_Exposure(void) { return exposure; }
 
 // Back-face culling on for a 3D pass (until its end); 2D drawing outside the passes is never culled
 static void Cull3D(bool on)
@@ -518,31 +621,126 @@ static RenderTexture2D LoadShadowRT(int size)
     return t;
 }
 
+static void FetchLocations(int i)
+{
+    Shader sh = progs[i].sh;
+    #define L(name) GetShaderLocation(sh, name)
+    switch (i)
+    {
+    case PR_LIT:
+        locViewPos = L("viewPos"); locSunDir = L("sunDir"); locSunColor = L("sunColor");
+        locAmbSky = L("ambSky"); locAmbGround = L("ambGround");
+        locFogColor = L("fogColor"); locFogDensity = L("fogDensity"); locLightVP = L("lightVP");
+        locShadowMap = L("shadowMap"); locShadowTexel = L("shadowTexel"); locShadowBias = L("shadowBias");
+        locIsWater = L("isWater"); locTime = L("time"); locOutputLinear = L("outputLinear");
+        locPhysicalFalloff = L("physicalFalloff");
+        locLightCount = L("lightCount"); locLPos = L("lPos"); locLCol = L("lCol"); locLDir = L("lDir");
+        locLCone = L("lCone"); locLRange = L("lRange");
+        locMetallic = L("metallic"); locRoughness = L("roughness"); locSpecular = L("specular");
+        locNormalScale = L("normalScale"); locOcclusion = L("occlusionStrength"); locEmissive = L("emissive");
+        locAlphaMode = L("alphaMode"); locAlphaCutoff = L("alphaCutoff"); locDrawSide = L("drawSide");
+        // raylib's DrawMesh binds material map k to texture unit k where the shader has a location for it
+        // (not the cubemap slots): base color, metallic, normal, roughness, occlusion, emissive, and the
+        // sky (the height slot) and BRDF tables
+        progs[i].sh.locs[SHADER_LOC_MAP_METALNESS] = L("metallicMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_NORMAL] = L("normalMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_ROUGHNESS] = L("roughnessMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_OCCLUSION] = L("occlusionMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_EMISSION] = L("emissiveMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_HEIGHT] = L("skySpec");
+        progs[i].sh.locs[SHADER_LOC_MAP_BRDF] = L("brdfLut");
+        break;
+    case PR_DEPTH: locDepthAlphaMode = L("alphaMode"); locDepthAlphaCutoff = L("alphaCutoff"); break;
+    case PR_POST: locExposure = L("exposure"); break;
+    case PR_BRDF: locBrdfSize = L("size"); break;
+    case PR_SKY: locSkySize = L("size"); locSkyTop = L("skyTop"); locSkyHorizon = L("skyHorizon"); skyTopMade = (Vector3){ -1, -1, -1 }; break;
+    }
+    #undef L
+}
+
+// A float table drawn by program prog over its whole area
+static Texture2D MakeTable(int w, int h, unsigned int *fbo)
+{
+    Texture2D t = { rlLoadTexture(NULL, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1), w, h, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+    SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(t, TEXTURE_WRAP_CLAMP);
+    *fbo = rlLoadFramebuffer();
+    rlFramebufferAttach(*fbo, t.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+    if (!rlFramebufferComplete(*fbo)) TraceLog(LOG_WARNING, "SHADER: table %dx%d incomplete", w, h);
+    rlBindFramebuffer(0x8D40, 0);
+    return t;
+}
+
+// Fills a table with its program, then returns to the framebuffer and drawing state the passes use
+static void FillTable(Texture2D t, unsigned int fbo, int prog, int locSize)
+{
+    rlDrawRenderBatchActive();
+    Vector2 size = { (float)t.width, (float)t.height };
+    SetShaderValue(progs[prog].sh, locSize, &size, SHADER_UNIFORM_VEC2);
+    BeginTextureMode((RenderTexture2D){ fbo, t, { 0 } });
+    rlSetBlendFactors(1, 0, 0x8006);    // replace: glBlendFunc(ONE, ZERO), set before the mode takes them
+    BeginBlendMode(BLEND_CUSTOM);
+    BeginShaderMode(progs[prog].sh);
+    DrawRectangle(0, 0, t.width, t.height, WHITE);
+    EndShaderMode();
+    EndBlendMode();
+    EndTextureMode();
+    if (boundSet) BeginTextureMode(bound);
+    if (hdrActive) BeginShaderMode(unlitShader);
+}
+
+// The image-based light tables: the BRDF table once, the sky's prefiltered reflection when the sky's
+// colors change
+static bool brdfMade = false;
+static void UpdateSkyTable(const Env *env)
+{
+    if (!brdfMade) { FillTable(brdfTex, brdfFbo, PR_BRDF, locBrdfSize); brdfMade = true; }
+    if (Vector3Equals(env->skyTop, skyTopMade) && Vector3Equals(env->skyHorizon, skyHorizonMade)) return;
+    SetShaderValue(progs[PR_SKY].sh, locSkyTop, &env->skyTop, SHADER_UNIFORM_VEC3);
+    SetShaderValue(progs[PR_SKY].sh, locSkyHorizon, &env->skyHorizon, SHADER_UNIFORM_VEC3);
+    FillTable(skyTex, skyFbo, PR_SKY, locSkySize);
+    skyTopMade = env->skyTop;
+    skyHorizonMade = env->skyHorizon;
+}
+
+int Render_PollShaders(void)
+{
+    int n = 0;
+    for (int i = 0; i < PR_COUNT; i++)
+    {
+        Program *pr = &progs[i];
+        long vt = OverrideTime(pr->vs), ft = OverrideTime(pr->fs);
+        if (vt == pr->vsTime && ft == pr->fsTime) continue;
+        pr->vsTime = vt; pr->fsTime = ft;
+        if (LoadProgram(i, false))
+        {
+            n++;
+            TraceLog(LOG_INFO, "SHADER: reloaded %s", pr->fs);
+            if (i == PR_BRDF) brdfMade = false;
+        }
+    }
+    return n;
+}
+
 void Render_Init(void)
 {
-    litShader = LoadShaderFromMemory(litVS, litFS);
-    depthShader = LoadShaderFromMemory(depthVS, depthFS);
+    for (int i = 0; i < PR_COUNT; i++)
+    {
+        progs[i].vsTime = OverrideTime(progs[i].vs);
+        progs[i].fsTime = OverrideTime(progs[i].fs);
+        if (!LoadProgram(i, false) && !LoadProgram(i, true)) TraceLog(LOG_ERROR, "SHADER: built-in %s did not compile", progs[i].fs);
+    }
+    hdrSamples = Window_MsaaFlag() ? 4 : 0;     // the same rule as the window's MSAA
 
-    litMat = LoadMaterialDefault();   litMat.shader = litShader;
-    depthMat = LoadMaterialDefault(); depthMat.shader = depthShader;
-
-    #define L(name) GetShaderLocation(litShader, name)
-    locViewPos = L("viewPos"); locSunDir = L("sunDir"); locSunColor = L("sunColor");
-    locAmbSky = L("ambSky"); locAmbGround = L("ambGround"); locSkyTop = L("skyTop"); locSkyHorizon = L("skyHorizon");
-    locFogColor = L("fogColor"); locFogDensity = L("fogDensity"); locLightVP = L("lightVP");
-    locShadowMap = L("shadowMap"); locShadowTexel = L("shadowTexel"); locShadowBias = L("shadowBias");
-    locSpec = L("matSpec"); locShine = L("matShine"); locRefl = L("matRefl"); locEmissive = L("matEmissive");
-    locIsWater = L("isWater"); locTime = L("time");
-    locLightCount = L("lightCount"); locLPos = L("lPos"); locLCol = L("lCol"); locLDir = L("lDir");
-    locLCone = L("lCone"); locLRange = L("lRange");
-    #undef L
-
-    float texel = 1.0f/SHADOW_RES;
-    float bias = 0.00006f;
-    SetShaderValue(litShader, locShadowTexel, &texel, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locShadowBias, &bias, SHADER_UNIFORM_FLOAT);
+    litMat = LoadMaterialDefault();
+    depthMat = LoadMaterialDefault();
+    Image fn = GenImageColor(1, 1, (Color){ 128, 128, 255, 255 });
+    flatNormal = LoadTextureFromImage(fn);
+    UnloadImage(fn);
+    brdfTex = MakeTable(64, 64, &brdfFbo);
+    skyTex = MakeTable(64, 16, &skyFbo);
+    brdfMade = false;
     SetMatDefault();
-    SetWater(false);
 
     shadowRT = LoadShadowRT(SHADOW_RES);
 
@@ -565,8 +763,12 @@ void Render_Init(void)
 void Render_Shutdown(void)
 {
     if (shadowRT.id > 0) rlUnloadFramebuffer(shadowRT.id);
-    UnloadShader(litShader);
-    UnloadShader(depthShader);
+    FreeHdr();
+    for (int i = 0; i < PR_COUNT; i++) { if (progs[i].sh.id && progs[i].sh.id != rlGetShaderIdDefault()) UnloadShader(progs[i].sh); progs[i].sh = (Shader){ 0 }; }
+    if (brdfFbo) rlUnloadFramebuffer(brdfFbo);
+    if (skyFbo) rlUnloadFramebuffer(skyFbo);
+    rlUnloadTexture(brdfTex.id); rlUnloadTexture(skyTex.id); UnloadTexture(flatNormal);
+    brdfFbo = skyFbo = 0;
     Particles_FreeTextures();
     Mat_Shutdown();
 }
@@ -607,7 +809,7 @@ void Render_ShadowEnd(void)
     EndMode3D();
     Cull3D(false);
     EndTextureMode();                   // rebinds the screen...
-    if (targetSet) BeginTextureMode(target);    // ...so go back to the host's target
+    if (boundSet) BeginTextureMode(bound);      // ...so go back to the target the passes draw into
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
     inShadow = false;
 }
@@ -616,20 +818,26 @@ static Vector3 V3(Vector3 v) { return v; }
 
 void Render_MainBegin(Camera3D cam, const Env *env)
 {
+    UpdateSkyTable(env);
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
+    float texel = 1.0f/SHADOW_RES, bias = 0.00006f;
+    SetShaderValue(litShader, locShadowTexel, &texel, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(litShader, locShadowBias, &bias, SHADER_UNIFORM_FLOAT);
     SetShaderValue(litShader, locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
     Vector3 sd = V3(env->sunDir);
     SetShaderValue(litShader, locSunDir, &sd, SHADER_UNIFORM_VEC3);
     SetShaderValue(litShader, locSunColor, &env->sunColor, SHADER_UNIFORM_VEC3);
     SetShaderValue(litShader, locAmbSky, &env->ambSky, SHADER_UNIFORM_VEC3);
     SetShaderValue(litShader, locAmbGround, &env->ambGround, SHADER_UNIFORM_VEC3);
-    SetShaderValue(litShader, locSkyTop, &env->skyTop, SHADER_UNIFORM_VEC3);
-    SetShaderValue(litShader, locSkyHorizon, &env->skyHorizon, SHADER_UNIFORM_VEC3);
     SetShaderValue(litShader, locFogColor, &env->fogColor, SHADER_UNIFORM_VEC3);
     baseFogDensity = env->fogDensity;
     SetShaderValue(litShader, locFogDensity, &baseFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(litShader, locTime, &env->time, SHADER_UNIFORM_FLOAT);
     SetShaderValueMatrix(litShader, locLightVP, lightVP);
+    int linear = hdrActive ? 1 : 0;
+    SetShaderValue(litShader, locOutputLinear, &linear, SHADER_UNIFORM_INT);
+    int falloff = env->physical ? 1 : 0;
+    SetShaderValue(litShader, locPhysicalFalloff, &falloff, SHADER_UNIFORM_INT);
 
     Vector3 pos[MAX_LIGHTS] = { 0 }, col[MAX_LIGHTS] = { 0 }, dir[MAX_LIGHTS] = { 0 };
     float cone[MAX_LIGHTS] = { 0 }, range[MAX_LIGHTS] = { 0 };
@@ -647,7 +855,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     SetShaderValueV(litShader, locLRange, range, SHADER_UNIFORM_FLOAT, MAX_LIGHTS);
 
     rlEnableShader(litShader.id);
-    int slot = 10;
+    int slot = SHADOW_SLOT;
     rlActiveTextureSlot(slot);
     rlEnableTexture(shadowRT.depth.id);
     rlSetUniform(locShadowMap, &slot, SHADER_UNIFORM_INT, 1);
@@ -655,11 +863,12 @@ void Render_MainBegin(Camera3D cam, const Env *env)
 
     // Equivalent of BeginMode3D, but rendering into an arbitrary screen rectangle
     rlDrawRenderBatchActive();
-    // Into the host's target (Render_BeginTarget): its own pixels; else the screen, in scaled units
-    float fw = targetSet ? (float)target.texture.width : (float)GetScreenWidth(), fh = targetSet ? (float)target.texture.height : (float)GetScreenHeight();
-    Rectangle r = vpSet ? vpRect : (Rectangle){ 0, 0, fw, fh };
-    float sx = targetSet ? 1.0f : (float)GetRenderWidth()/GetScreenWidth(), sy = targetSet ? 1.0f : (float)GetRenderHeight()/GetScreenHeight();
-    float bh = targetSet ? fh : (float)GetRenderHeight();      // the bound framebuffer's height in pixels
+    // Into the HDR view's target: all of it; the host's target (Render_BeginTarget): its own pixels;
+    // else the screen, in scaled units
+    float fw = boundSet ? (float)bound.texture.width : (float)GetScreenWidth(), fh = boundSet ? (float)bound.texture.height : (float)GetScreenHeight();
+    Rectangle r = (vpSet && !hdrActive) ? vpRect : (Rectangle){ 0, 0, fw, fh };
+    float sx = boundSet ? 1.0f : (float)GetRenderWidth()/GetScreenWidth(), sy = boundSet ? 1.0f : (float)GetRenderHeight()/GetScreenHeight();
+    float bh = boundSet ? fh : (float)GetRenderHeight();      // the bound framebuffer's height in pixels
     rlViewport((int)(r.x*sx), (int)(bh - (r.y + r.height)*sy), (int)(r.width*sx), (int)(r.height*sy));
     rlMatrixMode(RL_PROJECTION);
     rlPushMatrix();
@@ -714,19 +923,22 @@ void Render_MainEnd(void)
 {
     EndMode3D();
     Cull3D(false);
-    if (targetSet) rlViewport(0, 0, target.texture.width, target.texture.height);
+    if (boundSet) rlViewport(0, 0, bound.texture.width, bound.texture.height);
     else rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
-    rlActiveTextureSlot(10);
+    rlActiveTextureSlot(SHADOW_SLOT);
     rlDisableTexture();
     rlActiveTextureSlot(0);
 }
 
+// The old Blinn-Phong settings as PBR: the shininess exponent n gives GGX alpha = sqrt(2/(n + 2))
+// (roughness = sqrt(alpha)), the specular strength scales the dielectric reflectance (0.12 and up: full).
+// Reflectivity is left to Fresnel.
 void SetMat(float spec, float shine, float refl, Vector3 emissive)
 {
-    SetShaderValue(litShader, locSpec, &spec, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locShine, &shine, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locRefl, &refl, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locEmissive, &emissive, SHADER_UNIFORM_VEC3);
+    (void)refl;
+    shimRoughness = powf(2.0f/(fmaxf(shine, 0.0f) + 2.0f), 0.25f);
+    shimSpecular = Clamp(spec/0.12f, 0.0f, 1.0f);
+    shimEmissive = emissive;
 }
 
 void SetMatDefault(void) { SetMat(0.08f, 16.0f, 0.0f, (Vector3){ 0, 0, 0 }); }
@@ -755,26 +967,76 @@ static Color MulColor(Color a, Color b)
     return (Color){ (unsigned char)(a.r*b.r/255), (unsigned char)(a.g*b.g/255), (unsigned char)(a.b*b.b/255), (unsigned char)(a.a*b.a/255) };
 }
 
-// Draws with the lit shader (or the depth shader in the shadow pass): c times the vertex colors, tex sampled by UV
-static void DrawWith(Mesh m, Matrix xf, Color c, Texture2D tex)
+static Texture2D OrDefault(Texture2D t) { return t.id ? t : (Texture2D){ rlGetTextureIdDefault(), 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }; }
+
+// Draws with the lit shader (or the depth shader in the shadow pass) and material mr's surface, its
+// base color replaced by c (times the vertex colors); mr NULL: SetMat's surface. alphaMode: the
+// material's (DrawPart and material 0 keep their colors' alpha, as before materials).
+static void DrawWith(Mesh m, Matrix xf, Color c, const MaterialRes *mr)
 {
     if (m.vertexCount == 0) return;
-    Material mat = inShadow ? depthMat : litMat;
-    mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
-    mat.maps[MATERIAL_MAP_DIFFUSE].texture = tex.id ? tex : (Texture2D){ rlGetTextureIdDefault(), 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
-    bool mirror = in3D && !doubleSided && Mat_Mirrors(xf);     // its triangles reach the screen clockwise
-    if (mirror) rlSetCullFace(RL_CULL_FACE_FRONT);
+    bool mirror = Mat_Mirrors(xf);
+    int alphaMode = mr ? mr->alphaMode : MAT_BLEND;
+    float cutoff = mr ? mr->alphaCutoff : 0.5f;
+    Material mat;
+    if (inShadow)
+    {
+        mat = depthMat;
+        mat.shader = depthShader;
+        SetShaderValue(depthShader, locDepthAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
+        SetShaderValue(depthShader, locDepthAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
+        mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
+        mat.maps[MATERIAL_MAP_DIFFUSE].texture = OrDefault(mr ? mr->baseTex : (Texture2D){ 0 });
+    }
+    else
+    {
+        mat = litMat;
+        mat.shader = litShader;
+        float metallic = mr ? mr->metallic : 0.0f, roughness = mr ? mr->roughness : shimRoughness, specular = mr ? 1.0f : shimSpecular;
+        float normalScale = mr ? mr->normalScale : 1.0f, occlusion = mr ? mr->occlusionStrength : 0.0f;
+        Vector3 emissive = mr ? mr->emissive : shimEmissive;
+        Vector2 side = { doubleSided ? 1.0f : 0.0f, mirror ? -1.0f : 1.0f };
+        SetShaderValue(litShader, locMetallic, &metallic, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(litShader, locRoughness, &roughness, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(litShader, locSpecular, &specular, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(litShader, locNormalScale, &normalScale, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(litShader, locOcclusion, &occlusion, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(litShader, locEmissive, &emissive, SHADER_UNIFORM_VEC3);
+        SetShaderValue(litShader, locAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
+        SetShaderValue(litShader, locAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(litShader, locDrawSide, &side, SHADER_UNIFORM_VEC2);
+        MaterialMap *mp = mat.maps;
+        mp[MATERIAL_MAP_DIFFUSE].color = c;
+        mp[MATERIAL_MAP_DIFFUSE].texture = OrDefault(mr ? mr->baseTex : (Texture2D){ 0 });
+        mp[MATERIAL_MAP_METALNESS].texture = OrDefault(mr ? mr->metallicTex : (Texture2D){ 0 });
+        mp[MATERIAL_MAP_ROUGHNESS].texture = OrDefault(mr ? mr->roughnessTex : (Texture2D){ 0 });
+        mp[MATERIAL_MAP_NORMAL].texture = (mr && mr->normalTex.id) ? mr->normalTex : flatNormal;
+        mp[MATERIAL_MAP_OCCLUSION].texture = OrDefault(mr ? mr->occlusionTex : (Texture2D){ 0 });
+        mp[MATERIAL_MAP_EMISSION].texture = OrDefault(mr ? mr->emissiveTex : (Texture2D){ 0 });
+        mp[MATERIAL_MAP_HEIGHT].texture = skyTex;
+        mp[MATERIAL_MAP_BRDF].texture = brdfTex;
+    }
+    // Meshes without tangents or UVs: the attribute is left off (it reads its constant default)
+    // instead of pointing at a buffer that is not there
+    int *locs = mat.shader.locs, keepTan = locs[SHADER_LOC_VERTEX_TANGENT], keepUv = locs[SHADER_LOC_VERTEX_TEXCOORD01];
+    if (!m.vboId[SHADER_LOC_VERTEX_TANGENT]) locs[SHADER_LOC_VERTEX_TANGENT] = -1;
+    if (!m.vboId[SHADER_LOC_VERTEX_TEXCOORD01]) locs[SHADER_LOC_VERTEX_TEXCOORD01] = -1;
+    bool cullFront = in3D && !doubleSided && mirror;     // its triangles reach the screen clockwise
+    if (cullFront) rlSetCullFace(RL_CULL_FACE_FRONT);
     DrawMesh(m, mat, xf);
-    if (mirror) rlSetCullFace(RL_CULL_FACE_BACK);
+    if (cullFront) rlSetCullFace(RL_CULL_FACE_BACK);
+    locs[SHADER_LOC_VERTEX_TANGENT] = keepTan;
+    locs[SHADER_LOC_VERTEX_TEXCOORD01] = keepUv;
 }
 
-void DrawPart(Mesh m, Matrix xf, Color c) { DrawWith(m, xf, c, (Texture2D){ 0 }); }
+void DrawPart(Mesh m, Matrix xf, Color c) { DrawWith(m, xf, c, NULL); }
 
 void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId)
 {
     const MaterialRes *mr = Mat_Get(matId);
     bool two = mr->doubleSided && !doubleSided;
     if (two) Render_SetDoubleSided(true);
-    DrawWith(m, xf, MulColor(tint, mr->baseColor), mr->baseTex);
+    // material 0 (no textures): SetMat's surface, as DrawPart
+    DrawWith(m, xf, MulColor(tint, mr->baseColor), matId > 0 ? mr : NULL);
     if (two) Render_SetDoubleSided(false);
 }

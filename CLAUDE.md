@@ -3,7 +3,7 @@ Small general-purpose C99 game engine (raylib 6.2, Lua 5.5 scripting) with an ed
 - Build: `make`   Player: `make run`   Editor: `make edit` (another project folder: `make run PROJECT=dir`)
 - Tests: `make test`, or a subset: `make test TESTS="prefab collision"`. `docs` checks the docs' code examples.
 - Layout:
-  - `src/engine/`: engine library, no game code. Public API is `engine.h`. `play.c` is the generic play session; `default_module.c` is the default `GameModule`.
+  - `src/engine/`: engine library, no game code. Public API is `engine.h`. GLSL lives in `src/engine/shaders/` (compiled in; a project's `shaders/` folder overrides a file). `play.c` is the generic play session; `default_module.c` is the default `GameModule`.
   - `src/editor/`: the editor; it reaches the game only through `GameModule` (`GameModule_Get`: the engine's default unless a game links its own)
   - `src/player/`: `player.exe`, runs a scene with the play session
   - `third_party/lua/`: Lua 5.5 source, do not read or edit if compiled version exists.

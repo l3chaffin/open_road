@@ -10,26 +10,28 @@ static int modelCount = 0;
 // ----------------------------------------------------------------------------
 
 // Per-vertex skin data, kept in step with the MeshBuilder (one entry per vertex it gets)
-typedef struct SkinBuild { float *pos, *nrm, *w; unsigned char *j; int count, cap; } SkinBuild;
+typedef struct SkinBuild { float *pos, *nrm, *tan, *w; unsigned char *j; int count, cap; } SkinBuild;
 
-static void SkinVertex(SkinBuild *s, Vector3 p, Vector3 n, const unsigned char *j, const float *w)
+static void SkinVertex(SkinBuild *s, Vector3 p, Vector3 n, Vector4 t, const unsigned char *j, const float *w)
 {
     if (s->count == s->cap)
     {
         int cap = s->cap ? s->cap*2 : 1024;
         float *pos = (float *)realloc(s->pos, cap*3*sizeof(float)), *nrm = (float *)realloc(s->nrm, cap*3*sizeof(float));
-        float *ww = (float *)realloc(s->w, cap*4*sizeof(float));
+        float *ww = (float *)realloc(s->w, cap*4*sizeof(float)), *tan = (float *)realloc(s->tan, cap*4*sizeof(float));
         unsigned char *jj = (unsigned char *)realloc(s->j, cap*4);
         if (pos) s->pos = pos;
         if (nrm) s->nrm = nrm;
         if (ww) s->w = ww;
+        if (tan) s->tan = tan;
         if (jj) s->j = jj;
-        if (!pos || !nrm || !ww || !jj) TraceLog(LOG_FATAL, "RES: out of memory importing a skinned model");
+        if (!pos || !nrm || !ww || !tan || !jj) TraceLog(LOG_FATAL, "RES: out of memory importing a skinned model");
         s->cap = cap;
     }
     int i = s->count++;
     s->pos[i*3] = p.x; s->pos[i*3 + 1] = p.y; s->pos[i*3 + 2] = p.z;
     s->nrm[i*3] = n.x; s->nrm[i*3 + 1] = n.y; s->nrm[i*3 + 2] = n.z;
+    s->tan[i*4] = t.x; s->tan[i*4 + 1] = t.y; s->tan[i*4 + 2] = t.z; s->tan[i*4 + 3] = t.w;
     float sum = 0;
     for (int k = 0; k < 4; k++) sum += w ? w[k] : 0;
     for (int k = 0; k < 4; k++) { s->j[i*4 + k] = j && sum > 0 ? j[k] : 0; s->w[i*4 + k] = sum > 0 ? w[k]/sum : 0; }
@@ -46,7 +48,7 @@ static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, SkinBuild *skin)
     {
         Vector3 p[3], nn[3], rp[3], rn[3];
         Vector2 uv[3];
-        Vector4 tg[3];
+        Vector4 tg[3], rt[3];
         Color c[3];
         int vi[3];
         for (int j = 0; j < 3; j++)
@@ -62,8 +64,8 @@ static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, SkinBuild *skin)
                 nn[j] = Vector3Normalize((Vector3){ a.x*nm.m0 + a.y*nm.m4 + a.z*nm.m8, a.x*nm.m1 + a.y*nm.m5 + a.z*nm.m9, a.x*nm.m2 + a.y*nm.m6 + a.z*nm.m10 });
             }
             uv[j] = m.texcoords ? (Vector2){ m.texcoords[i*2], m.texcoords[i*2 + 1] } : (Vector2){ 0, 0 };
-            tg[j] = m.tangents ? MB_TransformTangent((Vector4){ m.tangents[i*4], m.tangents[i*4 + 1], m.tangents[i*4 + 2], m.tangents[i*4 + 3] }, xf, mirror)
-                               : (Vector4){ 0, 0, 0, 0 };
+            rt[j] = m.tangents ? (Vector4){ m.tangents[i*4], m.tangents[i*4 + 1], m.tangents[i*4 + 2], m.tangents[i*4 + 3] } : (Vector4){ 0, 0, 0, 0 };
+            tg[j] = m.tangents ? MB_TransformTangent(rt[j], xf, mirror) : rt[j];
             c[j] = m.colors ? (Color){ m.colors[i*4], m.colors[i*4 + 1], m.colors[i*4 + 2], 255 } : WHITE;    // the material's color and texture apply when drawing
         }
         if (!m.normals)     // flat shading for files without normals
@@ -80,7 +82,7 @@ static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, SkinBuild *skin)
             if (skin)
             {
                 bool bones = m.boneIndices && m.boneWeights;
-                SkinVertex(skin, rp[j], rn[j], bones ? &m.boneIndices[vi[j]*4] : NULL, bones ? &m.boneWeights[vi[j]*4] : NULL);
+                SkinVertex(skin, rp[j], rn[j], rt[j], bones ? &m.boneIndices[vi[j]*4] : NULL, bones ? &m.boneWeights[vi[j]*4] : NULL);
             }
         }
     }
@@ -97,7 +99,7 @@ static void FreeSkin(ModelSkin *s)
     if (!s) return;
     for (int i = 0; i < s->clipCount; i++) free(s->clips[i].poses);
     free(s->clips); free(s->bones); free(s->bind); free(s->invBind);
-    free(s->srcPos); free(s->srcNrm); free(s->joints); free(s->weights);
+    free(s->srcPos); free(s->srcNrm); free(s->srcTan); free(s->joints); free(s->weights);
     free(s);
 }
 
@@ -120,8 +122,8 @@ static ModelSkin *MakeSkin(const char *file, Model m, SkinBuild *sb)
         s->bind[i] = m.skeleton.bindPose ? TransformMatrix(m.skeleton.bindPose[i]) : MatrixIdentity();
         s->invBind[i] = MatrixInvert(s->bind[i]);
     }
-    s->srcPos = sb->pos; s->srcNrm = sb->nrm; s->joints = sb->j; s->weights = sb->w;
-    sb->pos = sb->nrm = sb->w = NULL; sb->j = NULL;
+    s->srcPos = sb->pos; s->srcNrm = sb->nrm; s->srcTan = sb->tan; s->joints = sb->j; s->weights = sb->w;
+    sb->pos = sb->nrm = sb->tan = sb->w = NULL; sb->j = NULL;
     s->xf = m.transform;
     int ac = 0;
     ModelAnimation *anims = LoadModelAnimations(file, &ac);
@@ -301,6 +303,7 @@ int Res_PollChanges(void)
     static double last = -10;
     if (GetTime() - last < 1.0) return 0;
     last = GetTime();
+    Render_PollShaders();               // the project's shader files (render.c logs what it reloads)
     int n = 0;
     for (int i = 0; i < modelCount; i++)
     {

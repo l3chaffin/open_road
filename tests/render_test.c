@@ -65,6 +65,29 @@ static int Differ(Image a, Image b, int tol)
 }
 
 
+
+// The frame drawn the way it was before the HDR view: straight to the window, tone mapped by the
+// lit shader (the path Render_MainBegin still takes outside Render_ViewBegin / End)
+static Color FromV3(Vector3 v) { return (Color){ (unsigned char)Clamp(v.x*255, 0, 255), (unsigned char)Clamp(v.y*255, 0, 255), (unsigned char)Clamp(v.z*255, 0, 255), 255 }; }
+static Image FrameDirect(void)
+{
+    BeginDrawing();
+    ClearBackground(BLACK);
+    Render_ShadowBegin(cam.target, env.sunDir);
+    Scene_Draw(cam.position, 0);
+    Render_ShadowEnd();
+    DrawRectangle(0, 0, W, H, FromV3(env.skyHorizon));
+    DrawRectangleGradientV(0, 0, W, (int)(H*0.55f), FromV3(env.skyTop), FromV3(env.skyHorizon));
+    Render_SetViewport((Rectangle){ 0, 0, W, H });
+    Render_MainBegin(cam, &env);
+    Scene_Draw(cam.position, 0);
+    Render_MainEnd();
+    Render_ClearViewport();
+    Image img = LoadImageFromScreen();
+    EndDrawing();
+    return img;
+}
+
 // A 2 x 2 quad on y = 0 facing up, textured with a red and blue checker (8 x 8 texels, nearest
 // filtering), written as an embedded .gltf to the data folder
 static void WriteCheckerModel(const char *rel)
@@ -159,6 +182,21 @@ int main(void)
     Image again = Frame(false, rt);
     CHECK(LumAt(again, W/2, H/2) > 5, "drawing to the window after a target");
     UnloadImage(again);
+
+    // The HDR view keeps the old tone curve: the frame matches the one drawn straight to the window
+    // (the sky backdrop goes through the unlit shader's inverse curve, the scene through the post pass)
+    Image hdrImg = Frame(false, rt), direct = FrameDirect();
+    int hdrDiff = Differ(hdrImg, direct, 8);
+    CHECK(hdrDiff < W*H/50, "the HDR view matches the old tone mapping (%d pixels differ)", hdrDiff);
+    CHECK(!Render_ViewActive(), "the HDR view ends with the frame");
+    // Exposure scales the image before the curve: half of it darkens the lit ground (less than half:
+    // it is bright, in the curve's compressed top)
+    Render_SetExposure(0.5f);
+    Image dim = Frame(false, rt);
+    Render_SetExposure(1.0f);
+    float litOn = LumAt(hdrImg, (int)lp.x, (int)lp.y), litDim = LumAt(dim, (int)lp.x, (int)lp.y);
+    CHECK(litDim < litOn - 8 && litDim > litOn*0.4f, "half the exposure darkens the image (%.0f -> %.0f)", litOn, litDim);
+    UnloadImage(hdrImg); UnloadImage(direct); UnloadImage(dim);
 
     // A textured glTF: its material keeps the texture, tangents are made from the UVs, the scene
     // batches it apart from the untextured shapes, and both checker colors reach the screen

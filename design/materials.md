@@ -1,6 +1,6 @@
 # Materials, batching and the road to PBR — design for review
 
-Status: **accepted 2026-12-06** (recommendations 1-3). Phases A and B done; phase C next.
+Status: **accepted 2026-12-06** (recommendations 1-3). Phases A-D done. Light units: the engine's scale by default (pi folded into light colors); the Environment's Physical Units toggle switches to lux / candela with automatic exposure. Phase C kept the window's MSAA for the UI, so the 3D view is multisampled in the HDR target and the 2D UI on the window.
 Conventions: OpenGL throughout (counter-clockwise front faces, culled back faces, right-handed, column vectors).
 
 ## Goals

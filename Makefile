@@ -9,10 +9,11 @@
 #
 # Layout:
 #   src/engine/   engine library (renderer, scene objects, math, play sessions, default game module)
+#   src/engine/shaders/  the renderer's GLSL files, compiled in (tools/embed_shaders.c); projects can override them
 #   src/player/   player.exe: runs a scene with the engine's play session
 #   src/editor/   editor UI and tools - talks to the game only through GameModule (the engine's default unless a game links its own)
 #   third_party/  Lua 5.5, Box3D and raygui sources (compiled into libengine.a)
-#   tools/        small helper programs (make_models.c writes the sample .glb files)
+#   tools/        small helper programs (make_models.c writes the sample .glb files, embed_shaders.c the shader strings)
 #   tests/        test programs (make test); tests/docs/ holds the docs' code examples
 #   build/        intermediate object files and libengine.a
 #   game_files/   the sample project: project.ini, scenes, prefabs, scripts, models, sounds
@@ -52,6 +53,10 @@ EDITOR_OBJ := $(patsubst src/%.c, build/%.o, $(EDITOR_SRC))
 
 ENGINE_LIB := build/libengine.a
 
+# The engine's GLSL files, compiled in as strings (tools/embed_shaders.c); a project can override them
+SHADER_SRC := $(wildcard src/engine/shaders/*.vs src/engine/shaders/*.fs)
+SHADER_OBJ := build/engine/shaders_embed.o
+
 # Add -mwindows to hide the console windows: make RELEASE=1
 ifeq ($(RELEASE),1)
     LDFLAGS += -mwindows
@@ -60,7 +65,7 @@ endif
 all: player.exe editor.exe
 
 # The engine library includes Lua, Box3D and raygui, so programs link only -lengine
-$(ENGINE_LIB): $(ENGINE_OBJ) $(LUA_OBJ) $(BOX3D_OBJ) $(RAYGUI_OBJ)
+$(ENGINE_LIB): $(ENGINE_OBJ) $(SHADER_OBJ) $(LUA_OBJ) $(BOX3D_OBJ) $(RAYGUI_OBJ)
 	ar rcs $@ $^
 
 player.exe: $(PLAYER_OBJ) $(ENGINE_LIB)
@@ -75,6 +80,15 @@ editor.exe: $(EDITOR_OBJ) $(ENGINE_LIB)
 # Each layer only sees the headers it is allowed to use
 build/engine/%.o: src/engine/%.c $(wildcard src/engine/*.h) | build/engine
 	$(CC) $(CFLAGS) -I$(LUA_DIR) -I$(BOX3D_DIR)/include -I$(RAYGUI_DIR) -c $< -o $@
+
+build/engine/shaders_embed.c: $(SHADER_SRC) build/embed_shaders.exe | build/engine
+	./build/embed_shaders.exe $@ $(SHADER_SRC)
+
+build/engine/shaders_embed.o: build/engine/shaders_embed.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/embed_shaders.exe: tools/embed_shaders.c | build/engine
+	$(CC) -std=c99 -O2 -Wall -Wextra $< -o $@
 
 build/player/%.o: src/player/%.c src/engine/engine.h | build/player
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -113,7 +127,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model anim particles cull render comp scene prefab script play lamp proc collision drive world project audio physics save ui docs
+TESTS       ?= model anim particles cull render pbr comp scene prefab script play lamp proc collision drive world project audio physics save ui docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

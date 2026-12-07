@@ -26,6 +26,12 @@ typedef struct ObjCache {
     Mesh *dynMesh;              // uploaded copy of geo.mesh while dynamic, one mesh per material
     int *dynMat;                // their materials
     int dynCount;
+    // Blended (alpha blend material) parts: never batched, drawn at the object's transform after the
+    // opaque scene, objects sorted back to front (Scene_DrawBlended)
+    Mesh *blendMesh;
+    int *blendMat;
+    int blendCount;
+    bool blendBuilt;            // blendMesh matches geo.mesh (it may have no blended parts)
 } ObjCache;
 #define DYNAMIC_SYNCS 60        // an object that has not moved for this many syncs goes back into its chunk
 
@@ -48,5 +54,6 @@ bool Obj_Builds(const Object *o);
 // scene_draw.c
 void Scene_ClearChunks(void);               // Scene_Clear: frees and empties every chunk
 void Scene_DropDynamic(ObjCache *c);        // frees an object's unbatched (moving) meshes
+void Scene_DropBlend(ObjCache *c);          // frees an object's blended meshes
 
 #endif

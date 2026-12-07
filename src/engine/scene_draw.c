@@ -73,22 +73,55 @@ void Scene_DropDynamic(ObjCache *c)
 }
 static void DropDynamic(ObjCache *c) { Scene_DropDynamic(c); }
 
+static bool IsBlend(int mat) { return Mat_Get(mat)->alphaMode == MAT_BLEND; }
+
+// The materials of g, only the blended ones (blend) or only the others
+static int MaterialsOf(const MeshBuilder *g, int *out, bool blend)
+{
+    int all[MAX_CHUNK_MATS], n = MB_Materials(g, all, MAX_CHUNK_MATS), k = 0;
+    for (int i = 0; i < n; i++) if (IsBlend(all[i]) == blend) out[k++] = all[i];
+    return k;
+}
+
+void Scene_DropBlend(ObjCache *c)
+{
+    for (int k = 0; k < c->blendCount; k++) if (c->blendMesh[k].vertexCount) UnloadMesh(c->blendMesh[k]);
+    free(c->blendMesh); free(c->blendMat);
+    c->blendMesh = NULL; c->blendMat = NULL; c->blendCount = 0;
+    c->blendBuilt = false;
+}
+
+// Uploads one mesh per material of g in mats (local space) into *meshOut / *matOut
+static int UploadParts(const MeshBuilder *g, const int *mats, int n, Mesh **meshOut, int **matOut)
+{
+    *meshOut = (Mesh *)calloc(n > 0 ? n : 1, sizeof(Mesh));
+    *matOut = (int *)calloc(n > 0 ? n : 1, sizeof(int));
+    if (!*meshOut || !*matOut) { free(*meshOut); free(*matOut); *meshOut = NULL; *matOut = NULL; return 0; }
+    for (int k = 0; k < n; k++)
+    {
+        MeshBuilder b; MB_Init(&b);
+        MB_AppendBuilderMat(&b, g, MatrixIdentity(), mats[k]);
+        (*meshOut)[k] = MB_BuildGpuOnly(&b);
+        (*matOut)[k] = mats[k];
+    }
+    return n;
+}
+
+static void BuildBlend(ObjCache *c)
+{
+    Scene_DropBlend(c);
+    int mats[MAX_CHUNK_MATS];
+    int n = MaterialsOf(&c->geo.mesh, mats, true);
+    if (n > 0) c->blendCount = UploadParts(&c->geo.mesh, mats, n, &c->blendMesh, &c->blendMat);
+    c->blendBuilt = true;
+}
+
 // An object's geometry as one uploaded mesh per material (drawn at its world transform)
 static void BuildDynamic(ObjCache *c)
 {
     int mats[MAX_CHUNK_MATS];
-    int n = MB_Materials(&c->geo.mesh, mats, MAX_CHUNK_MATS);
-    c->dynMesh = (Mesh *)calloc(n > 0 ? n : 1, sizeof(Mesh));
-    c->dynMat = (int *)calloc(n > 0 ? n : 1, sizeof(int));
-    if (!c->dynMesh || !c->dynMat) { free(c->dynMesh); free(c->dynMat); c->dynMesh = NULL; c->dynMat = NULL; return; }
-    for (int k = 0; k < n; k++)
-    {
-        MeshBuilder b; MB_Init(&b);
-        MB_AppendBuilderMat(&b, &c->geo.mesh, MatrixIdentity(), mats[k]);
-        c->dynMesh[k] = MB_BuildGpuOnly(&b);
-        c->dynMat[k] = mats[k];
-    }
-    c->dynCount = n;
+    int n = MaterialsOf(&c->geo.mesh, mats, false);
+    c->dynCount = UploadParts(&c->geo.mesh, mats, n, &c->dynMesh, &c->dynMat);
     c->dynamic = true;
 }
 
@@ -101,6 +134,7 @@ static void UpdateObjectChunk(int i)
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
         if (c->hasGeom || c->keyValid) { MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geo.glowCount = 0; }
         DropDynamic(c);
+        Scene_DropBlend(c);
         c->worldSeen = false;
         return;
     }
@@ -132,8 +166,10 @@ static void UpdateObjectChunk(int i)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
         DropDynamic(c);
+        Scene_DropBlend(c);
         return;
     }
+    if (geomChanged || !c->blendBuilt) BuildBlend(c);
     bool cast = Scene_CastsShadow(o);
     if (c->movedAt && sceneFrameStamp - c->movedAt < DYNAMIC_SYNCS)
     {
@@ -173,7 +209,7 @@ static void RebuildChunk(int ch)
         ObjCache *c = &sceneCache[i];
         if (!c->inChunk || c->chunk != ch) continue;
         int om[MAX_CHUNK_MATS];
-        int n = MB_Materials(&c->geo.mesh, om, MAX_CHUNK_MATS);
+        int n = MaterialsOf(&c->geo.mesh, om, false);       // blended parts are drawn on their own
         MergeMats(mats[c->chunkCast ? 1 : 0], &nm[c->chunkCast ? 1 : 0], om, n);
     }
     FreeChunk(&chunks[ch]);
@@ -231,6 +267,38 @@ static void DrawGlowParts(Vector3 camPos, float glow)
             DrawPart(g->mesh, MatrixMultiply(g->local, c->world), g->color);
         }
     }
+}
+
+typedef struct BlendItem { int obj; float dist; } BlendItem;
+static int FartherFirst(const void *a, const void *b)
+{
+    float d = ((const BlendItem *)b)->dist - ((const BlendItem *)a)->dist;
+    return d > 0 ? 1 : (d < 0 ? -1 : 0);
+}
+
+void Scene_DrawBlended(Vector3 camPos)
+{
+    if (Render_InShadowPass()) return;              // blended parts cast no shadows
+    static BlendItem items[MAX_OBJECTS];
+    int n = 0;
+    for (int i = 0; i < sceneObjCount; i++)
+    {
+        const ObjCache *c = &sceneCache[i];
+        if (!c->blendCount || !sceneObjs[i].alive || !c->effVisible) continue;
+        Vector3 p = { c->world.m12, c->world.m13, c->world.m14 };
+        items[n++] = (BlendItem){ i, Vector3DistanceSqr(p, camPos) };
+    }
+    if (n == 0) return;
+    qsort(items, n, sizeof(BlendItem), FartherFirst);
+    rlDrawRenderBatchActive();
+    rlDisableDepthMask();                           // behind each other they all show
+    for (int k = 0; k < n; k++)
+    {
+        const ObjCache *c = &sceneCache[items[k].obj];
+        for (int q = 0; q < c->blendCount; q++) DrawPartMat(c->blendMesh[q], c->world, WHITE, c->blendMat[q]);
+    }
+    rlDrawRenderBatchActive();
+    rlEnableDepthMask();
 }
 
 void Scene_Draw(Vector3 camPos, float glow)

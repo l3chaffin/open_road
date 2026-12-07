@@ -67,7 +67,7 @@ const ComponentInfo Engine_ShapeComponent = {
 // ----------------------------------------------------------------------------
 static const PropDesc propsLight[] = {
     { "color", "Color", PT_COLOR, PROP_OFFSET(LightData, color), 0, 0, 0, NULL, 0, 0 },
-    { "intensity", "Intensity", PT_FLOAT, PROP_OFFSET(LightData, intensity), 0, 20, 0.05f, NULL, 0, 0 },
+    { "intensity", "Intensity", PT_FLOAT, PROP_OFFSET(LightData, intensity), 0, 100000, 0.05f, NULL, 0, 0 },    // candela with physical units
     { "range", "Range", PT_FLOAT, PROP_OFFSET(LightData, range), 0.5f, 200, 0.1f, NULL, 0, 0 },
     { "spot_angle", "Spot Angle (deg)", PT_FLOAT, PROP_OFFSET(LightData, spotAngle), 0, 89, 0.5f, NULL, 0, 0 },
     { "night_only", "Night Only", PT_BOOL, PROP_OFFSET(LightData, nightOnly), 0, 0, 0, NULL, 0, 0 },
@@ -87,7 +87,7 @@ static void LightDescribe(const Object *o, const void *data, char *buf, int size
 }
 
 const ComponentInfo Engine_LightComponent = {
-    .name = "Light", .desc = "A point or spot light. The host adds the nearest lights to each frame (Scene_AddLights).",
+    .name = "Light", .desc = "A point or spot light. The host adds the nearest lights to each frame (Scene_AddLights). Intensity is in candela when the Environment uses physical units (a household bulb: about 100).",
     .size = sizeof(LightData), .props = propsLight, .propCount = sizeof(propsLight)/sizeof(propsLight[0]), .addable = true,
     .defaults = LightDefaults, .describe = LightDescribe,
     .usePickBox = true, .pickBox = { { -0.25f, -0.25f, -0.25f }, { 0.25f, 0.25f, 0.25f } },
@@ -135,6 +135,7 @@ int Scene_AddLights(Env *env, Vector3 center, float night, float maxDist)
         const LightData *l = LIGHT_DATA(Scene_Get(ti));
         Matrix w = Scene_World(ti);
         float k = l->intensity*(l->nightOnly ? night : 1.0f);
+        if (env->physical) k *= env->preExposure/PI;    // candela: luminance at 1 m (pi folded, as the shader's lights)
         PointLight L = { 0 };
         L.pos = (Vector3){ w.m12, w.m13, w.m14 };
         L.color = (Vector3){ l->color.r/255.0f*k, l->color.g/255.0f*k, l->color.b/255.0f*k };

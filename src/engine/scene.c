@@ -159,6 +159,7 @@ void Scene_Clear(void)
     {
         MB_Free(&sceneCache[i].geo.mesh);
         Scene_DropDynamic(&sceneCache[i]);
+        Scene_DropBlend(&sceneCache[i]);
         Obj_Release(&sceneObjs[i]);
     }
     memset(sceneCache, 0, sizeof(sceneCache));

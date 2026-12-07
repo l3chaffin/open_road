@@ -127,6 +127,9 @@ static const PropDesc propsEnv[] = {
     { "fog_density", "Fog Density", PT_FLOAT, PROP_OFFSET(EnvironmentData, fogDensity), 0, 0.1f, 0.0001f, NULL, 0, 0 },
     { "sun_intensity", "Sun Intensity", PT_FLOAT, PROP_OFFSET(EnvironmentData, sunIntensity), 0, 4, 0.05f, NULL, 0, 0 },
     { "ambient_intensity", "Ambient Intensity", PT_FLOAT, PROP_OFFSET(EnvironmentData, ambientIntensity), 0, 4, 0.05f, NULL, 0, 0 },
+    { "physical_units", "Physical Units", PT_BOOL, PROP_OFFSET(EnvironmentData, physicalUnits), 0, 0, 0, NULL, 0, 0 },
+    { "exposure_compensation", "Exposure Compensation (EV)", PT_FLOAT, PROP_OFFSET(EnvironmentData, exposureComp), -6, 6, 0.1f, NULL, 0, 0 },
+    { "min_ev", "Min EV (night)", PT_FLOAT, PROP_OFFSET(EnvironmentData, minEv), -6, 16, 0.1f, NULL, 0, 0 },
     { "clouds", "Clouds", PT_INT, PROP_OFFSET(EnvironmentData, clouds), 0, 300, 1, NULL, 0, 0 },
     { "cloud_seed", "Cloud Seed", PT_INT, PROP_OFFSET(EnvironmentData, cloudSeed), 0, 1000000, 1, NULL, 0, 0 },
     { "cloud_height", "Cloud Height", PT_FLOAT, PROP_OFFSET(EnvironmentData, cloudHeight), 0, 5000, 1, NULL, 0, 0 },
@@ -138,12 +141,13 @@ static void EnvDefaults(void *data)
     EnvironmentData *d = (EnvironmentData *)data;
     d->startHour = 15; d->dayMinutes = 12; d->timeFlows = true; d->fogDensity = 0.0021f;
     d->sunIntensity = 1; d->ambientIntensity = 1;
+    d->physicalUnits = false; d->exposureComp = 0; d->minEv = 2;
     d->clouds = 40; d->cloudSeed = 777; d->cloudHeight = 160; d->cloudSpread = 700;
 }
 
 const ComponentInfo Engine_EnvironmentComponent = {
-    .name = "Environment", .desc = "Time of day, fog, light levels and clouds for the play session. The first visible one is used.",
-    .size = sizeof(EnvironmentData), .props = propsEnv, .propCount = 10, .addable = false, .defaults = EnvDefaults, .icon = "sun",
+    .name = "Environment", .desc = "Time of day, fog, light levels and clouds for the play session. The first visible one is used. Physical Units: real light levels (lux, candela) with automatic exposure.",
+    .size = sizeof(EnvironmentData), .props = propsEnv, .propCount = sizeof(propsEnv)/sizeof(propsEnv[0]), .addable = false, .defaults = EnvDefaults, .icon = "sun",
 };
 
 static const int terrainComps[] = { COMP_TERRAIN };

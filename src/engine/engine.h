@@ -277,6 +277,11 @@ typedef struct Env {
     float time;
     PointLight lights[MAX_LIGHTS];
     int lightCount;
+    // Physical units (EnvironmentData.physicalUnits): light colors are luminance times preExposure,
+    // lights fall off with the square of distance (Scene_AddLights takes candela)
+    bool physical;
+    float ev100;            // the exposure chosen for the scene's light level
+    float preExposure;      // 1/(1.2 * 2^ev100): what luminance (cd/m2) is multiplied by
 } Env;
 
 void Render_Init(void);
@@ -288,6 +293,19 @@ void Render_ClearViewport(void);
 void Render_BeginTarget(RenderTexture2D rt);
 void Render_EndTarget(void);
 bool Render_TargetActive(void);
+// HDR view: the passes between these draw into a float target the size of view (multisampled where
+// the window would be), and Render_ViewEnd draws it into view through one post pass (exposure, the
+// ACES curve, sRGB). Returns the view in the target's 2D units, for drawing a backdrop before the main
+// pass. raylib's default drawing inside it takes its colors as final screen colors.
+Rectangle Render_ViewBegin(Rectangle view);
+void Render_ViewEnd(void);
+bool Render_ViewActive(void);
+void Render_SetExposure(float e);         // multiplies the HDR view before the tone curve (default 1)
+float Render_Exposure(void);
+// The engine's shaders (lit, depth, post, unlit, brdf, skyspec) are compiled in; a project overrides one
+// with a file of the same name in its shaders/ folder (lit.vs, lit.fs, ...). Reloads overrides that
+// changed (Res_PollChanges calls it); a file that does not compile keeps the shader as it was.
+int Render_PollShaders(void);
 unsigned int Window_MsaaFlag(void);      // before InitWindow: FLAG_MSAA_4X_HINT, or 0 on a display scaled 175% or more
 void Window_FitToMonitor(void);          // shrink a high-DPI window that would not fit the monitor
 void Render_ShadowBegin(Vector3 center, Vector3 sunDir);
@@ -592,6 +610,7 @@ typedef struct ModelSkin {
     int clipCount;
     AnimClip *clips;
     float *srcPos, *srcNrm;     // per vertex of ModelRes.mesh, before the file's transform (xf)
+    float *srcTan;              // and its tangent (xyz; w as in the file)
     unsigned char *joints;      // 4 bone indices per vertex
     float *weights;             // 4 weights per vertex (all 0: the vertex follows no bone)
     Matrix xf;                  // the file's model transform, applied after skinning
@@ -716,7 +735,7 @@ typedef struct ShapeData {
 // Hosts add the scene's lights to an Env with Scene_AddLights.
 typedef struct LightData {
     Color color;
-    float intensity, range;
+    float intensity, range;     // intensity: the engine's scale, or candela with physical units (Environment)
     float spotAngle;            // half-angle of the cone in degrees; 0 = shines in every direction
     bool nightOnly;             // scaled by the night factor passed to Scene_AddLights
 } LightData;
@@ -1081,6 +1100,11 @@ typedef struct EnvironmentData {
     bool timeFlows;
     float fogDensity;
     float sunIntensity, ambientIntensity;   // 1 = normal
+    // Physical units: the sun, sky and moon at real light levels (lux), Light intensities in candela
+    // with inverse-square falloff, and an automatic exposure (Play_SkyEnv). Off: the engine's own scale.
+    bool physicalUnits;
+    float exposureComp;         // EV added to the automatic exposure (+1: twice as bright)
+    float minEv;                // the darkest scenes (night) are exposed no further than this EV100
     int clouds;                 // number of cloud clusters
     int cloudSeed;
     float cloudHeight;          // meters above the node
@@ -1101,6 +1125,9 @@ int Path_Nearest(Vector3 p, float *dist);        // the visible Path node closes
 const EnvironmentData *Scene_Environment(void);  // the first visible WorldEnvironment's data, or NULL
 // Clouds of the environment and Water nodes, after the opaque scene (inside Render_MainBegin/End)
 void Scene_DrawTransparent(const Env *env);
+// Parts with alpha blend materials, after the opaque scene (inside Render_MainBegin/End): objects
+// sorted back to front, depth not written, no shadows
+void Scene_DrawBlended(Vector3 camPos);
 
 // For ScriptFn functions: Lua values the engine uses
 void Script_PushVec3(struct lua_State *L, Vector3 v);
