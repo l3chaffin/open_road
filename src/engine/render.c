@@ -130,6 +130,38 @@ static int locFogColor, locFogDensity, locLightVP, locShadowMap, locShadowTexel,
 static int locSpec, locShine, locRefl, locEmissive, locIsWater, locTime;
 static int locLightCount, locLPos, locLCol, locLDir, locLCone, locLRange;
 static float baseFogDensity = 0.003f;
+static bool in3D = false;           // inside a 3D pass: back faces are culled
+static bool doubleSided = false;    // Render_SetDoubleSided
+
+// The host's offscreen target (Render_BeginTarget): passes that bind framebuffers of their own (the
+// shadow map) bind it again when they end, and the main pass sizes its viewport from it
+static RenderTexture2D target;
+static bool targetSet = false;
+
+void Render_BeginTarget(RenderTexture2D rt)
+{
+    BeginTextureMode(rt);
+    target = rt;
+    targetSet = true;
+}
+
+void Render_EndTarget(void)
+{
+    if (!targetSet) return;
+    EndTextureMode();
+    targetSet = false;
+}
+
+bool Render_TargetActive(void) { return targetSet; }
+
+// Back-face culling on for a 3D pass (until its end); 2D drawing outside the passes is never culled
+static void Cull3D(bool on)
+{
+    in3D = on;
+    doubleSided = false;
+    rlSetCullFace(RL_CULL_FACE_BACK);
+    if (on) rlEnableBackfaceCulling(); else rlDisableBackfaceCulling();
+}
 
 // ----------------------------------------------------------------------------
 // Mesh builder
@@ -138,9 +170,13 @@ void MB_Init(MeshBuilder *b) { memset(b, 0, sizeof(*b)); }
 
 void MB_Free(MeshBuilder *b)
 {
-    free(b->pos); free(b->nrm); free(b->uv); free(b->col);
+    free(b->pos); free(b->nrm); free(b->uv); free(b->tan); free(b->col); free(b->mat);
     MB_Init(b);
 }
+
+void MB_SetMaterial(MeshBuilder *b, int mat) { b->curMat = mat < 0 ? 0 : (mat > 65535 ? 65535 : mat); }
+
+int MB_TriMaterial(const MeshBuilder *b, int tri) { return (b->mat && tri >= 0 && tri < b->count/3) ? b->mat[tri] : 0; }
 
 // Resizes the arrays to hold cap vertices. Running out of memory ends the program with a message
 // (LOG_FATAL exits) instead of a crash on the next write.
@@ -152,10 +188,14 @@ static void MB_Resize(MeshBuilder *b, int cap)
     if (nrm) b->nrm = nrm;
     float *uv = (float *)realloc(b->uv, cap*2*sizeof(float));
     if (uv) b->uv = uv;
+    float *tan = (float *)realloc(b->tan, cap*4*sizeof(float));
+    if (tan) b->tan = tan;
     unsigned char *col = (unsigned char *)realloc(b->col, cap*4);
     if (col) b->col = col;
-    if (!pos || !nrm || !uv || !col)
-        TraceLog(LOG_FATAL, "MESH: out of memory (%d vertices, %.0f MB). Close other programs and try again.", cap, cap*36.0/1048576);
+    unsigned short *mat = (unsigned short *)realloc(b->mat, (cap/3 + 1)*sizeof(unsigned short));
+    if (mat) b->mat = mat;
+    if (!pos || !nrm || !uv || !tan || !col || !mat)
+        TraceLog(LOG_FATAL, "MESH: out of memory (%d vertices, %.0f MB). Close other programs and try again.", cap, cap*53.0/1048576);
     b->cap = cap;
 }
 
@@ -175,29 +215,48 @@ void MB_Fit(MeshBuilder *b)
     MB_Resize(b, b->count);
 }
 
-void MB_Vertex(MeshBuilder *b, Vector3 p, Vector3 n, Color c)
+void MB_VertexEx(MeshBuilder *b, Vector3 p, Vector3 n, Vector2 uv, Vector4 tan, Color c)
 {
     MB_Grow(b, 1);
     int i = b->count++;
     b->pos[i*3] = p.x; b->pos[i*3 + 1] = p.y; b->pos[i*3 + 2] = p.z;
     b->nrm[i*3] = n.x; b->nrm[i*3 + 1] = n.y; b->nrm[i*3 + 2] = n.z;
-    b->uv[i*2] = 0; b->uv[i*2 + 1] = 0;
+    b->uv[i*2] = uv.x; b->uv[i*2 + 1] = uv.y;
+    b->tan[i*4] = tan.x; b->tan[i*4 + 1] = tan.y; b->tan[i*4 + 2] = tan.z; b->tan[i*4 + 3] = tan.w;
     b->col[i*4] = c.r; b->col[i*4 + 1] = c.g; b->col[i*4 + 2] = c.b; b->col[i*4 + 3] = c.a;
+    if (b->count % 3 == 0) b->mat[b->count/3 - 1] = (unsigned short)b->curMat;     // a triangle is complete
 }
+
+void MB_Vertex(MeshBuilder *b, Vector3 p, Vector3 n, Color c) { MB_VertexEx(b, p, n, (Vector2){ 0, 0 }, (Vector4){ 0, 0, 0, 0 }, c); }
 
 void MB_Tri(MeshBuilder *b, Vector3 a, Vector3 bb, Vector3 c, Vector3 na, Vector3 nb, Vector3 nc, Color ca, Color cb, Color cc)
 {
     MB_Vertex(b, a, na, ca); MB_Vertex(b, bb, nb, cb); MB_Vertex(b, c, nc, cc);
 }
 
+// Corner k of an unindexed triangle list with each triangle's last two corners swapped
+static int FlipCorner(int k) { int r = k % 3; return r == 0 ? k : k - r + 3 - r; }
+
+// A tangent through xf: its direction turns with the matrix (not the normal matrix), and a mirroring
+// matrix flips its handedness so the bitangent (cross(normal, tangent)*w) still follows the UVs
+Vector4 MB_TransformTangent(Vector4 t, Matrix xf, bool mirror)
+{
+    if (t.x == 0 && t.y == 0 && t.z == 0) return t;
+    Vector3 d = Vector3Normalize((Vector3){ xf.m0*t.x + xf.m4*t.y + xf.m8*t.z, xf.m1*t.x + xf.m5*t.y + xf.m9*t.z, xf.m2*t.x + xf.m6*t.y + xf.m10*t.z });
+    return (Vector4){ d.x, d.y, d.z, mirror ? -t.w : t.w };
+}
+
 void MB_Append(MeshBuilder *b, Mesh src, Matrix xf, Color c)
 {
     Matrix nm = MatrixTranspose(MatrixInvert(xf));
     int n = src.indices ? src.triangleCount*3 : src.vertexCount;
+    bool mirror = Mat_Mirrors(xf);
+    bool flip = mirror && n % 3 == 0;         // keep triangles counter-clockwise
     MB_Grow(b, n);
     for (int k = 0; k < n; k++)
     {
-        int i = src.indices ? src.indices[k] : k;
+        int kk = flip ? FlipCorner(k) : k;
+        int i = src.indices ? src.indices[kk] : kk;
         Vector3 p = { src.vertices[i*3], src.vertices[i*3 + 1], src.vertices[i*3 + 2] };
         Vector3 nn = src.normals ? (Vector3){ src.normals[i*3], src.normals[i*3 + 1], src.normals[i*3 + 2] } : (Vector3){ 0, 1, 0 };
         Vector3 tp = Vector3Transform(p, xf);
@@ -210,51 +269,93 @@ void MB_Append(MeshBuilder *b, Mesh src, Matrix xf, Color c)
             vc.g = (unsigned char)(c.g*src.colors[i*4 + 1]/255);
             vc.b = (unsigned char)(c.b*src.colors[i*4 + 2]/255);
         }
-        MB_Vertex(b, tp, tn, vc);
+        Vector2 uv = src.texcoords ? (Vector2){ src.texcoords[i*2], src.texcoords[i*2 + 1] } : (Vector2){ 0, 0 };
+        Vector4 tg = src.tangents ? MB_TransformTangent((Vector4){ src.tangents[i*4], src.tangents[i*4 + 1], src.tangents[i*4 + 2], src.tangents[i*4 + 3] }, xf, mirror)
+                                  : (Vector4){ 0, 0, 0, 0 };
+        MB_VertexEx(b, tp, tn, uv, tg, vc);
     }
 }
 
-void MB_AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf)
+// src's triangles (all of them if mat < 0) through xf, each keeping its material
+static int AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf, int mat)
 {
+    if (src->count < 3) return 0;
     Matrix nm = MatrixTranspose(MatrixInvert(xf));
-    MB_Grow(b, src->count);
-    for (int i = 0; i < src->count; i++)
+    bool mirror = Mat_Mirrors(xf);
+    int tris = src->count/3, added = 0;
+    MB_Grow(b, mat < 0 ? tris*3 : 0);
+    for (int t = 0; t < tris; t++)
     {
-        float x = src->pos[i*3], y = src->pos[i*3 + 1], z = src->pos[i*3 + 2];
-        float nx = src->nrm[i*3], ny = src->nrm[i*3 + 1], nz = src->nrm[i*3 + 2];
-        int k = b->count++;
-        b->pos[k*3]     = xf.m0*x + xf.m4*y + xf.m8*z + xf.m12;
-        b->pos[k*3 + 1] = xf.m1*x + xf.m5*y + xf.m9*z + xf.m13;
-        b->pos[k*3 + 2] = xf.m2*x + xf.m6*y + xf.m10*z + xf.m14;
-        float tx = nx*nm.m0 + ny*nm.m4 + nz*nm.m8, ty = nx*nm.m1 + ny*nm.m5 + nz*nm.m9, tz = nx*nm.m2 + ny*nm.m6 + nz*nm.m10;
-        float l = sqrtf(tx*tx + ty*ty + tz*tz); if (l > 0) { tx /= l; ty /= l; tz /= l; }
-        b->nrm[k*3] = tx; b->nrm[k*3 + 1] = ty; b->nrm[k*3 + 2] = tz;
-        b->uv[k*2] = 0; b->uv[k*2 + 1] = 0;
-        memcpy(&b->col[k*4], &src->col[i*4], 4);
+        int m = src->mat ? src->mat[t] : 0;
+        if (mat >= 0 && m != mat) continue;
+        MB_Grow(b, 3);
+        for (int c = 0; c < 3; c++)
+        {
+            int i = t*3 + (mirror ? (3 - c) % 3 : c);       // a mirroring matrix: corners 0, 2, 1 to stay counter-clockwise
+            float x = src->pos[i*3], y = src->pos[i*3 + 1], z = src->pos[i*3 + 2];
+            float nx = src->nrm[i*3], ny = src->nrm[i*3 + 1], nz = src->nrm[i*3 + 2];
+            int k = b->count++;
+            b->pos[k*3]     = xf.m0*x + xf.m4*y + xf.m8*z + xf.m12;
+            b->pos[k*3 + 1] = xf.m1*x + xf.m5*y + xf.m9*z + xf.m13;
+            b->pos[k*3 + 2] = xf.m2*x + xf.m6*y + xf.m10*z + xf.m14;
+            float tx = nx*nm.m0 + ny*nm.m4 + nz*nm.m8, ty = nx*nm.m1 + ny*nm.m5 + nz*nm.m9, tz = nx*nm.m2 + ny*nm.m6 + nz*nm.m10;
+            float l = sqrtf(tx*tx + ty*ty + tz*tz); if (l > 0) { tx /= l; ty /= l; tz /= l; }
+            b->nrm[k*3] = tx; b->nrm[k*3 + 1] = ty; b->nrm[k*3 + 2] = tz;
+            b->uv[k*2] = src->uv[i*2]; b->uv[k*2 + 1] = src->uv[i*2 + 1];
+            Vector4 tg = MB_TransformTangent((Vector4){ src->tan[i*4], src->tan[i*4 + 1], src->tan[i*4 + 2], src->tan[i*4 + 3] }, xf, mirror);
+            b->tan[k*4] = tg.x; b->tan[k*4 + 1] = tg.y; b->tan[k*4 + 2] = tg.z; b->tan[k*4 + 3] = tg.w;
+            memcpy(&b->col[k*4], &src->col[i*4], 4);
+        }
+        b->mat[b->count/3 - 1] = (unsigned short)m;
+        added++;
     }
+    return added;
 }
 
-Mesh MB_Build(MeshBuilder *b)
+void MB_AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf) { AppendBuilder(b, src, xf, -1); }
+int MB_AppendBuilderMat(MeshBuilder *b, const MeshBuilder *src, Matrix xf, int mat) { return AppendBuilder(b, src, xf, mat < 0 ? 0 : mat); }
+
+int MB_Materials(const MeshBuilder *b, int *out, int max)
+{
+    int n = 0, tris = b->count/3, last = -1;
+    for (int t = 0; t < tris; t++)
+    {
+        int m = b->mat ? b->mat[t] : 0;
+        if (m == last) continue;            // runs of one material are the common case
+        last = m;
+        bool seen = false;
+        for (int k = 0; k < n; k++) if (out[k] == m) { seen = true; break; }
+        if (!seen && n < max) out[n++] = m;
+    }
+    return n;
+}
+
+// The arrays become the Mesh's (UnloadMesh frees them); the materials are dropped
+static Mesh MeshOf(MeshBuilder *b)
 {
     Mesh m = { 0 };
     m.vertexCount = b->count;
     m.triangleCount = b->count/3;
-    MB_Fit(b);                          // the mesh keeps the arrays: no unused room
-    m.vertices = b->pos; m.normals = b->nrm; m.texcoords = b->uv; m.colors = b->col;
-    if (m.vertexCount > 0) UploadMesh(&m, false);
+    m.vertices = b->pos; m.normals = b->nrm; m.texcoords = b->uv; m.tangents = b->tan; m.colors = b->col;
+    free(b->mat);
     MB_Init(b);
+    return m;
+}
+
+Mesh MB_Build(MeshBuilder *b)
+{
+    MB_Fit(b);                          // the mesh keeps the arrays: no unused room
+    Mesh m = MeshOf(b);
+    if (m.vertexCount > 0) UploadMesh(&m, false);
     return m;
 }
 
 Mesh MB_BuildGpuOnly(MeshBuilder *b)
 {
-    Mesh m = { 0 };
-    m.vertexCount = b->count;
-    m.triangleCount = b->count/3;
-    m.vertices = b->pos; m.normals = b->nrm; m.texcoords = b->uv; m.colors = b->col;
+    Mesh m = MeshOf(b);
     if (m.vertexCount > 0) UploadMesh(&m, false);
-    MB_Free(b);
-    m.vertices = m.normals = m.texcoords = NULL;
+    free(m.vertices); free(m.normals); free(m.texcoords); free(m.tangents); free(m.colors);
+    m.vertices = m.normals = m.texcoords = m.tangents = NULL;
     m.colors = NULL;
     return m;
 }
@@ -320,7 +421,7 @@ Mesh GenConeMesh(int slices)
         Vector3 nm = Vector3Normalize((Vector3){ cosf(am), 1, sinf(am) });
         if (slices <= 6) { n0 = nm; n1 = nm; }   // faceted pyramid
         MB_Tri(&b, p0, (Vector3){ 0, 1, 0 }, p1, n0, nm, n1, WHITE, WHITE, WHITE);
-        MB_Tri(&b, (Vector3){ 0, 0, 0 }, p1, p0, dn, dn, dn, WHITE, WHITE, WHITE);
+        MB_Tri(&b, (Vector3){ 0, 0, 0 }, p0, p1, dn, dn, dn, WHITE, WHITE, WHITE);
     }
     return MB_Build(&b);
 }
@@ -335,6 +436,7 @@ Mesh GenBoxMesh(void)
         if (axis == 0) { n = (Vector3){ s, 0, 0 }; u = (Vector3){ 0, 1, 0 }; v = (Vector3){ 0, 0, 1 }; }
         if (axis == 1) { n = (Vector3){ 0, s, 0 }; u = (Vector3){ 0, 0, 1 }; v = (Vector3){ 1, 0, 0 }; }
         if (axis == 2) { n = (Vector3){ 0, 0, s }; u = (Vector3){ 1, 0, 0 }; v = (Vector3){ 0, 1, 0 }; }
+        v = Vector3Scale(v, s);     // u x v = n: the corners go counter-clockwise seen from outside
         Vector3 c = Vector3Scale(n, 0.5f);
         Vector3 p0 = Vector3Add(c, Vector3Add(Vector3Scale(u, -0.5f), Vector3Scale(v, -0.5f)));
         Vector3 p1 = Vector3Add(c, Vector3Add(Vector3Scale(u,  0.5f), Vector3Scale(v, -0.5f)));
@@ -388,7 +490,7 @@ Mesh GenTorusMesh(float major, float minor, int seg, int sides)
             float b0 = 2*PI*j/sides, b1 = 2*PI*(j + 1)/sides;
             #define TP(a, bb) (Vector3){ (major + minor*cosf(bb))*cosf(a), minor*sinf(bb), (major + minor*cosf(bb))*sinf(a) }
             #define TN(a, bb) (Vector3){ cosf(bb)*cosf(a), sinf(bb), cosf(bb)*sinf(a) }
-            Quad(&b, TP(a0, b0), TP(a1, b0), TP(a1, b1), TP(a0, b1), TN(a0, b0), TN(a1, b0), TN(a1, b1), TN(a0, b1));
+            Quad(&b, TP(a0, b0), TP(a0, b1), TP(a1, b1), TP(a1, b0), TN(a0, b0), TN(a0, b1), TN(a1, b1), TN(a1, b0));
             #undef TP
             #undef TN
         }
@@ -455,6 +557,8 @@ void Render_Init(void)
     prim.sphereTiny = GenSphereMesh(3, 6);
     prim.cylTiny = GenCylMesh(3, false);
 
+    // OpenGL conventions: counter-clockwise triangles face the viewer. Back faces are culled only in
+    // the 3D passes (Render_ShadowBegin / MainBegin): 2D drawing (UI, icons) is never culled.
     rlDisableBackfaceCulling();
 }
 
@@ -463,6 +567,8 @@ void Render_Shutdown(void)
     if (shadowRT.id > 0) rlUnloadFramebuffer(shadowRT.id);
     UnloadShader(litShader);
     UnloadShader(depthShader);
+    Particles_FreeTextures();
+    Mat_Shutdown();
 }
 
 bool Render_InShadowPass(void) { return inShadow; }
@@ -492,13 +598,16 @@ void Render_ShadowBegin(Vector3 center, Vector3 sunDir)
     rlSetClipPlanes(SHADOW_NEAR, SHADOW_FAR);
     BeginMode3D(lc);
     lightVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    Cull3D(true);
     inShadow = true;
 }
 
 void Render_ShadowEnd(void)
 {
     EndMode3D();
-    EndTextureMode();
+    Cull3D(false);
+    EndTextureMode();                   // rebinds the screen...
+    if (targetSet) BeginTextureMode(target);    // ...so go back to the host's target
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
     inShadow = false;
 }
@@ -546,9 +655,12 @@ void Render_MainBegin(Camera3D cam, const Env *env)
 
     // Equivalent of BeginMode3D, but rendering into an arbitrary screen rectangle
     rlDrawRenderBatchActive();
-    Rectangle r = vpSet ? vpRect : (Rectangle){ 0, 0, (float)GetScreenWidth(), (float)GetScreenHeight() };
-    float sx = (float)GetRenderWidth()/GetScreenWidth(), sy = (float)GetRenderHeight()/GetScreenHeight();
-    rlViewport((int)(r.x*sx), (int)(GetRenderHeight() - (r.y + r.height)*sy), (int)(r.width*sx), (int)(r.height*sy));
+    // Into the host's target (Render_BeginTarget): its own pixels; else the screen, in scaled units
+    float fw = targetSet ? (float)target.texture.width : (float)GetScreenWidth(), fh = targetSet ? (float)target.texture.height : (float)GetScreenHeight();
+    Rectangle r = vpSet ? vpRect : (Rectangle){ 0, 0, fw, fh };
+    float sx = targetSet ? 1.0f : (float)GetRenderWidth()/GetScreenWidth(), sy = targetSet ? 1.0f : (float)GetRenderHeight()/GetScreenHeight();
+    float bh = targetSet ? fh : (float)GetRenderHeight();      // the bound framebuffer's height in pixels
+    rlViewport((int)(r.x*sx), (int)(bh - (r.y + r.height)*sy), (int)(r.width*sx), (int)(r.height*sy));
     rlMatrixMode(RL_PROJECTION);
     rlPushMatrix();
     rlLoadIdentity();
@@ -560,6 +672,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     Matrix view = MatrixLookAt(cam.position, cam.target, cam.up);
     rlMultMatrixf(MatrixToFloat(view));
     rlEnableDepthTest();
+    Cull3D(true);
 }
 
 void Render_SetViewport(Rectangle r) { vpSet = true; vpRect = r; }
@@ -600,7 +713,9 @@ void Window_FitToMonitor(void)
 void Render_MainEnd(void)
 {
     EndMode3D();
-    rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
+    Cull3D(false);
+    if (targetSet) rlViewport(0, 0, target.texture.width, target.texture.height);
+    else rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
     rlActiveTextureSlot(10);
     rlDisableTexture();
     rlActiveTextureSlot(0);
@@ -628,10 +743,38 @@ void SetFogScale(float s)
     SetShaderValue(litShader, locFogDensity, &d, SHADER_UNIFORM_FLOAT);
 }
 
-void DrawPart(Mesh m, Matrix xf, Color c)
+void Render_SetDoubleSided(bool on)
+{
+    rlDrawRenderBatchActive();          // batched drawing so far keeps the state it was made with
+    doubleSided = on;
+    if (in3D) { if (on) rlDisableBackfaceCulling(); else rlEnableBackfaceCulling(); }
+}
+
+static Color MulColor(Color a, Color b)
+{
+    return (Color){ (unsigned char)(a.r*b.r/255), (unsigned char)(a.g*b.g/255), (unsigned char)(a.b*b.b/255), (unsigned char)(a.a*b.a/255) };
+}
+
+// Draws with the lit shader (or the depth shader in the shadow pass): c times the vertex colors, tex sampled by UV
+static void DrawWith(Mesh m, Matrix xf, Color c, Texture2D tex)
 {
     if (m.vertexCount == 0) return;
     Material mat = inShadow ? depthMat : litMat;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
+    mat.maps[MATERIAL_MAP_DIFFUSE].texture = tex.id ? tex : (Texture2D){ rlGetTextureIdDefault(), 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    bool mirror = in3D && !doubleSided && Mat_Mirrors(xf);     // its triangles reach the screen clockwise
+    if (mirror) rlSetCullFace(RL_CULL_FACE_FRONT);
     DrawMesh(m, mat, xf);
+    if (mirror) rlSetCullFace(RL_CULL_FACE_BACK);
+}
+
+void DrawPart(Mesh m, Matrix xf, Color c) { DrawWith(m, xf, c, (Texture2D){ 0 }); }
+
+void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId)
+{
+    const MaterialRes *mr = Mat_Get(matId);
+    bool two = mr->doubleSided && !doubleSided;
+    if (two) Render_SetDoubleSided(true);
+    DrawWith(m, xf, MulColor(tint, mr->baseColor), mr->baseTex);
+    if (two) Render_SetDoubleSided(false);
 }

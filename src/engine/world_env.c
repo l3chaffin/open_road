@@ -82,7 +82,9 @@ void Scene_DrawTransparent(const Env *env)
         Vector3 c = Scene_WorldPos(id);
         SetWater(true);
         SetMat(2.0f, 300.0f, 0.85f, (Vector3){ 0 });
+        Render_SetDoubleSided(true);        // seen from below too (underwater)
         DrawPart(waterQuad, MatrixMultiply(MatrixScale(w->size, 1, w->size), MatrixTranslate(c.x, c.y, c.z)), w->color);
+        Render_SetDoubleSided(false);
         SetWater(false);
     }
     SetMatDefault();

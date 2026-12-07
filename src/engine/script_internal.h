@@ -44,6 +44,7 @@ typedef struct ScriptFile {
     double buildCheckedAt;
     int buildVersion;           // goes up each time the file is run again: geometry is rebuilt
     char buildError[256];       // the latest error (cleared when the file is run again)
+    bool windWarned;            // warned that its build function winds triangles against their normals (this version)
     int declCount;
     ParamDecl decl[PROC_MAX_PARAMS];
 } ScriptFile;

@@ -8,6 +8,8 @@
 // ----------------------------------------------------------------------------
 // Playback state, one per animated node (not saved, not part of the component data)
 // ----------------------------------------------------------------------------
+typedef struct SkinPart { int mat; Mesh mesh; int *src; } SkinPart;   // src: the rest-mesh vertex of each vertex
+
 typedef struct AnimState {
     int gen;                    // Scene_Generation it was made in
     const ModelRes *res;        // the model it was made for, at this version
@@ -23,7 +25,9 @@ typedef struct AnimState {
     bool poseDirty, meshDirty;
     Matrix *pose;               // boneCount: each bone in model space
     Matrix *skinMat;            // boneCount: invBind*pose*xf
-    Mesh mesh;                  // skinned copy of res->mesh (uploaded as a dynamic mesh), vertexCount 0 until drawn
+    SkinPart *parts;            // skinned copy of res->mesh, one dynamic mesh per material; NULL until drawn
+    int partCount;
+    float *skP, *skN;           // the skinned rest-mesh vertices (positions, normals) the parts copy
 } AnimState;
 
 static AnimState *states[MAX_OBJECTS];
@@ -35,7 +39,8 @@ static void FreeState(int id)
 {
     AnimState *st = states[id];
     if (!st) return;
-    if (st->mesh.vertexCount) UnloadMesh(st->mesh);
+    for (int k = 0; k < st->partCount; k++) { UnloadMesh(st->parts[k].mesh); free(st->parts[k].src); }
+    free(st->parts); free(st->skP); free(st->skN);
     free(st->pose); free(st->skinMat);
     free(st);
     states[id] = NULL;
@@ -188,7 +193,39 @@ static void UpdatePose(AnimState *st)
     st->meshDirty = true;
 }
 
-// Skins the rest mesh with the current pose into st->mesh (made and uploaded the first time)
+// Skins the rest mesh with the current pose into st->parts: one dynamic mesh per material (made and
+// uploaded the first time), each with the rest-mesh vertex every one of its vertices copies
+static void BuildParts(AnimState *st)
+{
+    const ModelRes *r = st->res;
+    int mats[64];
+    int n = MB_Materials(&r->mesh, mats, 64);
+    st->parts = (SkinPart *)calloc(n > 0 ? n : 1, sizeof(SkinPart));
+    st->skP = (float *)malloc(sizeof(float)*3*r->mesh.count);
+    st->skN = (float *)malloc(sizeof(float)*3*r->mesh.count);
+    if (!st->parts || !st->skP || !st->skN) return;
+    for (int k = 0; k < n; k++)
+    {
+        SkinPart *p = &st->parts[k];
+        MeshBuilder b; MB_Init(&b);
+        int tris = MB_AppendBuilderMat(&b, &r->mesh, MatrixIdentity(), mats[k]);
+        MB_Fit(&b);
+        p->src = (int *)malloc(sizeof(int)*3*(tris > 0 ? tris : 1));
+        int v = 0;
+        for (int t = 0; p->src && t < r->mesh.count/3; t++)
+            if (MB_TriMaterial(&r->mesh, t) == mats[k]) for (int c = 0; c < 3; c++) p->src[v++] = t*3 + c;
+        Mesh m = { 0 };
+        m.vertexCount = b.count;
+        m.triangleCount = b.count/3;
+        m.vertices = b.pos; m.normals = b.nrm; m.texcoords = b.uv; m.tangents = b.tan; m.colors = b.col;
+        free(b.mat);
+        UploadMesh(&m, true);
+        p->mesh = m;
+        p->mat = mats[k];
+    }
+    st->partCount = n;
+}
+
 static void UpdateMesh(AnimState *st)
 {
     UpdatePose(st);
@@ -196,21 +233,9 @@ static void UpdateMesh(AnimState *st)
     const ModelSkin *s = r->skin;
     int n = r->mesh.count;
     if (n == 0) return;
-    if (st->mesh.vertexCount == 0)
-    {
-        MeshBuilder b; MB_Init(&b);
-        MB_AppendBuilder(&b, &r->mesh, MatrixIdentity());
-        MB_Fit(&b);
-        Mesh m = { 0 };
-        m.vertexCount = b.count;
-        m.triangleCount = b.count/3;
-        m.vertices = b.pos; m.normals = b.nrm; m.texcoords = b.uv; m.colors = b.col;
-        UploadMesh(&m, true);
-        st->mesh = m;
-        st->meshDirty = true;
-    }
-    if (!st->meshDirty) return;
-    float *outP = st->mesh.vertices, *outN = st->mesh.normals;
+    if (!st->parts) { BuildParts(st); st->meshDirty = true; }
+    if (!st->meshDirty || !st->skP || !st->skN) return;
+    float *outP = st->skP, *outN = st->skN;
     for (int i = 0; i < n; i++)
     {
         const float *w = &s->weights[i*4];
@@ -241,8 +266,18 @@ static void UpdateMesh(AnimState *st)
         outP[i*3] = sp.x; outP[i*3 + 1] = sp.y; outP[i*3 + 2] = sp.z;
         outN[i*3] = sn.x; outN[i*3 + 1] = sn.y; outN[i*3 + 2] = sn.z;
     }
-    rlUpdateVertexBuffer(st->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION], outP, n*3*sizeof(float), 0);
-    rlUpdateVertexBuffer(st->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL], outN, n*3*sizeof(float), 0);
+    for (int k = 0; k < st->partCount; k++)        // each material's mesh takes its vertices
+    {
+        SkinPart *p = &st->parts[k];
+        if (!p->src || !p->mesh.vertexCount) continue;
+        for (int v = 0; v < p->mesh.vertexCount; v++)
+        {
+            memcpy(&p->mesh.vertices[v*3], &outP[p->src[v]*3], 3*sizeof(float));
+            memcpy(&p->mesh.normals[v*3], &outN[p->src[v]*3], 3*sizeof(float));
+        }
+        rlUpdateVertexBuffer(p->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION], p->mesh.vertices, p->mesh.vertexCount*3*sizeof(float), 0);
+        rlUpdateVertexBuffer(p->mesh.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL], p->mesh.normals, p->mesh.vertexCount*3*sizeof(float), 0);
+    }
     st->meshDirty = false;
 }
 
@@ -408,7 +443,7 @@ static void AnimatorDraw(const Object *o, const void *data, Matrix world)
     AnimState *st = State(o->id);
     if (!st) return;
     UpdateMesh(st);
-    if (st->mesh.vertexCount) DrawPart(st->mesh, world, md->tint);
+    for (int k = 0; k < st->partCount; k++) DrawPartMat(st->parts[k].mesh, world, md->tint, st->parts[k].mat);
 }
 
 static int AnimatorChoices(const Object *o, const void *data, const char *key, char out[][OBJ_NAME], int max)

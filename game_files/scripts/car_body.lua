@@ -70,6 +70,12 @@ local function cabin_point(z, t)
     return vec3(lerp(hw * 0.86, wt, ys) * xs, lerp(y0, top, ys), z)
 end
 
+-- A triangle counter-clockwise seen from the side its normals point to (OpenGL front face)
+local function tri(mesh, a, b, c, col, na, nb, nc)
+    if cross(b - a, c - a):dot(na + nb + nc) >= 0 then mesh:triangle(a, b, c, col, na, nb, nc)
+    else mesh:triangle(a, c, b, col, na, nc, nb) end
+end
+
 -- A grid of points (rows along z, columns around), smooth normals pointing away from `center(z)`,
 -- and one quad per cell colored by `pick(center, normal, t)`
 local function loft(mesh, rows, cols, z0, z1, t0, t1, point, center, pick, closed)
@@ -98,8 +104,8 @@ local function loft(mesh, rows, cols, z0, z1, t0, t1, point, center, pick, close
             local a, b, c, d = P[i][k], P[i + 1][k], P[i + 1][k + 1], P[i][k + 1]
             local na, nb, nc, nd = N[i][k], N[i + 1][k], N[i + 1][k + 1], N[i][k + 1]
             local col = pick((a + b + c + d) * 0.25, (na + nb + nc + nd):normalized(), lerp(t0, t1, (k + 0.5) / cols))
-            mesh:triangle(a, b, c, col, na, nb, nc)
-            mesh:triangle(a, c, d, col, na, nc, nd)
+            tri(mesh, a, b, c, col, na, nb, nc)
+            tri(mesh, a, c, d, col, na, nc, nd)
         end
     end
 end

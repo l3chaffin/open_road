@@ -23,7 +23,9 @@ typedef struct ObjCache {
     bool worldSeen, movedLast;  // movedLast: it moved in the sync before
     int movedAt;                // frameStamp of the last sync that moved it (after moving in the one before too)
     bool dynamic, dynCast;
-    Mesh dynMesh;               // uploaded copy of geo.mesh while dynamic
+    Mesh *dynMesh;              // uploaded copy of geo.mesh while dynamic, one mesh per material
+    int *dynMat;                // their materials
+    int dynCount;
 } ObjCache;
 #define DYNAMIC_SYNCS 60        // an object that has not moved for this many syncs goes back into its chunk
 
@@ -45,5 +47,6 @@ bool Obj_Builds(const Object *o);
 
 // scene_draw.c
 void Scene_ClearChunks(void);               // Scene_Clear: frees and empties every chunk
+void Scene_DropDynamic(ObjCache *c);        // frees an object's unbatched (moving) meshes
 
 #endif

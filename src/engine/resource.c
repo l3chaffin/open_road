@@ -1,37 +1,13 @@
 // Resources: a cache of imported model files, and the engine's Model component that shows one.
-#include "engine.h"
+#include "internal.h"
+#include "external/cgltf.h"     // raylib's own glTF parser (built into libraylib): material flags raylib does not load
 
 static ModelRes *models[MAX_MODEL_RES];
 static int modelCount = 0;
 
 // ----------------------------------------------------------------------------
-// Import: any raylib-supported model file -> one vertex-colored MeshBuilder
+// Import: any raylib-supported model file -> one MeshBuilder (UVs, tangents, a material per mesh)
 // ----------------------------------------------------------------------------
-typedef struct TexImage { unsigned int id; Image img; } TexImage;
-
-static Color MulColor(Color a, Color b)
-{
-    return (Color){ (unsigned char)(a.r*b.r/255), (unsigned char)(a.g*b.g/255), (unsigned char)(a.b*b.b/255), (unsigned char)(a.a*b.a/255) };
-}
-
-// CPU copy of a material texture, read back once per import (NULL for none / the default white texture)
-static const Image *TextureImage(Texture2D t, TexImage *cache, int *n, int max)
-{
-    if (t.id == 0 || t.id == rlGetTextureIdDefault()) return NULL;
-    for (int i = 0; i < *n; i++) if (cache[i].id == t.id) return cache[i].img.data ? &cache[i].img : NULL;
-    if (*n >= max) return NULL;
-    cache[*n] = (TexImage){ t.id, LoadImageFromTexture(t) };
-    return cache[(*n)++].img.data ? &cache[*n - 1].img : NULL;
-}
-
-static Color SampleImage(const Image *img, float u, float v)
-{
-    u -= floorf(u); v -= floorf(v);
-    int x = (int)(u*img->width), y = (int)(v*img->height);
-    if (x >= img->width) x = img->width - 1;
-    if (y >= img->height) y = img->height - 1;
-    return GetImageColor(*img, x, y);
-}
 
 // Per-vertex skin data, kept in step with the MeshBuilder (one entry per vertex it gets)
 typedef struct SkinBuild { float *pos, *nrm, *w; unsigned char *j; int count, cap; } SkinBuild;
@@ -60,13 +36,17 @@ static void SkinVertex(SkinBuild *s, Vector3 p, Vector3 n, const unsigned char *
 }
 
 // skin: also records each vertex before xf with its bones (NULL: a model without a skeleton)
-static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, Color base, const Image *tex, SkinBuild *skin)
+static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, SkinBuild *skin)
 {
     Matrix nm = MatrixTranspose(MatrixInvert(xf));
     int n = m.indices ? m.triangleCount*3 : m.vertexCount;
+    bool mirror = Mat_Mirrors(xf);
+    int o1 = mirror ? 2 : 1, o2 = 3 - o1;      // a mirroring transform: swap corners 1 and 2 to stay counter-clockwise
     for (int k = 0; k + 2 < n; k += 3)
     {
         Vector3 p[3], nn[3], rp[3], rn[3];
+        Vector2 uv[3];
+        Vector4 tg[3];
         Color c[3];
         int vi[3];
         for (int j = 0; j < 3; j++)
@@ -81,25 +61,28 @@ static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, Color base, const Imag
                 rn[j] = a;
                 nn[j] = Vector3Normalize((Vector3){ a.x*nm.m0 + a.y*nm.m4 + a.z*nm.m8, a.x*nm.m1 + a.y*nm.m5 + a.z*nm.m9, a.x*nm.m2 + a.y*nm.m6 + a.z*nm.m10 });
             }
-            c[j] = base;
-            if (m.colors) c[j] = MulColor(c[j], (Color){ m.colors[i*4], m.colors[i*4 + 1], m.colors[i*4 + 2], m.colors[i*4 + 3] });
-            if (tex && m.texcoords) c[j] = MulColor(c[j], SampleImage(tex, m.texcoords[i*2], m.texcoords[i*2 + 1]));
-            c[j].a = 255;
+            uv[j] = m.texcoords ? (Vector2){ m.texcoords[i*2], m.texcoords[i*2 + 1] } : (Vector2){ 0, 0 };
+            tg[j] = m.tangents ? MB_TransformTangent((Vector4){ m.tangents[i*4], m.tangents[i*4 + 1], m.tangents[i*4 + 2], m.tangents[i*4 + 3] }, xf, mirror)
+                               : (Vector4){ 0, 0, 0, 0 };
+            c[j] = m.colors ? (Color){ m.colors[i*4], m.colors[i*4 + 1], m.colors[i*4 + 2], 255 } : WHITE;    // the material's color and texture apply when drawing
         }
         if (!m.normals)     // flat shading for files without normals
         {
-            Vector3 f = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p[1], p[0]), Vector3Subtract(p[2], p[0])));
+            Vector3 f = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p[o1], p[0]), Vector3Subtract(p[o2], p[0])));   // the emitted order
             nn[0] = nn[1] = nn[2] = f;
             Vector3 rf = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(rp[1], rp[0]), Vector3Subtract(rp[2], rp[0])));
             rn[0] = rn[1] = rn[2] = rf;
         }
-        MB_Tri(b, p[0], p[1], p[2], nn[0], nn[1], nn[2], c[0], c[1], c[2]);
-        if (skin)
-            for (int j = 0; j < 3; j++)
+        for (int jj = 0; jj < 3; jj++)
+        {
+            int j = jj == 0 ? 0 : (jj == 1 ? o1 : o2);
+            MB_VertexEx(b, p[j], nn[j], uv[j], tg[j], c[j]);
+            if (skin)
             {
                 bool bones = m.boneIndices && m.boneWeights;
                 SkinVertex(skin, rp[j], rn[j], bones ? &m.boneIndices[vi[j]*4] : NULL, bones ? &m.boneWeights[vi[j]*4] : NULL);
             }
+        }
     }
 }
 
@@ -163,7 +146,71 @@ static ModelSkin *MakeSkin(const char *file, Model m, SkinBuild *sb)
     return s;
 }
 
-static bool Import(const char *file, MeshBuilder *b, int *meshCount, ModelSkin **skinOut)
+// Moves a texture out of a raylib material map (UnloadModel then leaves it alone); id 0 if the map has none
+static Texture2D TakeTexture(Texture2D *t)
+{
+    Texture2D r = { 0 };
+    if (t->id && t->id != rlGetTextureIdDefault()) r = *t;
+    *t = (Texture2D){ rlGetTextureIdDefault(), 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    return r;
+}
+
+// Filtering as the file asks: nearest (pixel art, palettes) or smooth with mipmaps
+static void FilterTexture(Texture2D *t, bool nearest)
+{
+    if (!t->id) return;
+    if (nearest) { SetTextureFilter(*t, TEXTURE_FILTER_POINT); return; }
+    if (t->mipmaps <= 1) GenTextureMipmaps(t);
+    SetTextureFilter(*t, TEXTURE_FILTER_TRILINEAR);
+}
+
+static bool NearestSampler(const cgltf_texture_view *v)
+{
+    return v->texture && v->texture->sampler && v->texture->sampler->mag_filter == cgltf_filter_type_nearest;
+}
+
+// The engine material for raylib material j of the file (gm: its glTF material, NULL for other formats)
+static int DefineMaterial(const char *rel, int j, Material *rm, const cgltf_material *gm)
+{
+    MaterialRes mr = Mat_DefaultValues();
+    MaterialMap *mp = rm->maps;
+    mr.baseColor = mp[MATERIAL_MAP_ALBEDO].color;
+    mr.baseTex = TakeTexture(&mp[MATERIAL_MAP_ALBEDO].texture);
+    mr.metallicTex = TakeTexture(&mp[MATERIAL_MAP_METALNESS].texture);
+    mr.roughnessTex = TakeTexture(&mp[MATERIAL_MAP_ROUGHNESS].texture);
+    mr.normalTex = TakeTexture(&mp[MATERIAL_MAP_NORMAL].texture);
+    mr.occlusionTex = TakeTexture(&mp[MATERIAL_MAP_OCCLUSION].texture);
+    mr.emissiveTex = TakeTexture(&mp[MATERIAL_MAP_EMISSION].texture);
+    Color e = mp[MATERIAL_MAP_EMISSION].color;
+    mr.emissive = (Vector3){ e.r/255.0f, e.g/255.0f, e.b/255.0f };
+    bool nearest = false;
+    if (gm)
+    {
+        mr.metallic = gm->has_pbr_metallic_roughness ? gm->pbr_metallic_roughness.metallic_factor : 0;
+        mr.roughness = gm->has_pbr_metallic_roughness ? gm->pbr_metallic_roughness.roughness_factor : 1;
+        mr.doubleSided = gm->double_sided;
+        mr.alphaMode = gm->alpha_mode == cgltf_alpha_mode_blend ? MAT_BLEND : (gm->alpha_mode == cgltf_alpha_mode_mask ? MAT_MASK : MAT_OPAQUE);
+        mr.alphaCutoff = gm->alpha_cutoff;
+        if (gm->normal_texture.texture) mr.normalScale = gm->normal_texture.scale;
+        if (gm->occlusion_texture.texture) mr.occlusionStrength = gm->occlusion_texture.scale;
+        nearest = NearestSampler(&gm->pbr_metallic_roughness.base_color_texture);
+    }
+    else if (e.r == 0 && e.g == 0 && e.b == 0) mr.emissive = (Vector3){ 0 };
+    Texture2D *texs[6] = { &mr.baseTex, &mr.metallicTex, &mr.roughnessTex, &mr.normalTex, &mr.occlusionTex, &mr.emissiveTex };
+    for (int k = 0; k < 6; k++)
+    {
+        bool again = false;
+        for (int q = 0; q < k; q++) if (texs[q]->id == texs[k]->id) again = true;
+        if (!again) FilterTexture(texs[k], nearest);
+        else for (int q = 0; q < k; q++) if (texs[q]->id == texs[k]->id) { *texs[k] = *texs[q]; break; }
+    }
+    return Mat_Define(TextFormat("%s#%d", rel, j), &mr);
+}
+
+static bool IsGltf(const char *file) { return IsFileExtension(file, ".gltf;.glb"); }
+
+// rel: the file relative to the data folder (names its materials)
+static bool Import(const char *file, const char *rel, MeshBuilder *b, int *meshCount, ModelSkin **skinOut)
 {
     if (!FileExists(file)) return false;
     Model m = LoadModel(file);
@@ -171,21 +218,32 @@ static bool Import(const char *file, MeshBuilder *b, int *meshCount, ModelSkin *
     for (int i = 0; i < m.meshCount; i++) verts += m.meshes[i].vertexCount;
     if (verts == 0) { UnloadModel(m); return false; }
     bool skinned = m.skeleton.boneCount > 0 && m.skeleton.bones != NULL;
+    // Materials: raylib's material j of a glTF file is the file's material j - 1 (0 is raylib's default)
+    cgltf_data *gd = NULL;
+    if (IsGltf(file))
+    {
+        cgltf_options opt = { 0 };
+        if (cgltf_parse_file(&opt, file, &gd) != cgltf_result_success) gd = NULL;
+    }
+    int *matIds = (int *)calloc(m.materialCount > 0 ? m.materialCount : 1, sizeof(int));
+    for (int j = 0; matIds && j < m.materialCount; j++)
+    {
+        if (IsGltf(file) && j == 0) { matIds[j] = 0; continue; }     // meshes without a material: the engine's default
+        const cgltf_material *gm = (gd && j >= 1 && (cgltf_size)(j - 1) < gd->materials_count) ? &gd->materials[j - 1] : NULL;
+        matIds[j] = m.materials[j].maps ? DefineMaterial(rel, j, &m.materials[j], gm) : 0;
+    }
     SkinBuild sb = { 0 };
-    TexImage texCache[16]; int texN = 0;
     for (int i = 0; i < m.meshCount; i++)
     {
-        Color base = WHITE;
-        const Image *tex = NULL;
         int mi = m.meshMaterial ? m.meshMaterial[i] : 0;
-        if (m.materials && mi >= 0 && mi < m.materialCount && m.materials[mi].maps)
-        {
-            base = m.materials[mi].maps[MATERIAL_MAP_ALBEDO].color;
-            tex = TextureImage(m.materials[mi].maps[MATERIAL_MAP_ALBEDO].texture, texCache, &texN, 16);
-        }
-        AppendMesh(b, m.meshes[i], m.transform, base, tex, skinned ? &sb : NULL);
+        MB_SetMaterial(b, (matIds && mi >= 0 && mi < m.materialCount) ? matIds[mi] : 0);
+        Mesh *me = &m.meshes[i];
+        if (me->texcoords && me->normals && !me->tangents) GenMeshTangents(me);     // for normal maps (raylib's generator)
+        AppendMesh(b, *me, m.transform, skinned ? &sb : NULL);
     }
-    for (int i = 0; i < texN; i++) UnloadImage(texCache[i].img);
+    MB_SetMaterial(b, 0);
+    free(matIds);
+    if (gd) cgltf_free(gd);
     *meshCount = m.meshCount;
     if (skinned && sb.count == b->count) *skinOut = MakeSkin(file, m, &sb);
     free(sb.pos); free(sb.nrm); free(sb.w); free(sb.j);
@@ -202,7 +260,7 @@ static void Load(ModelRes *r)
     r->skin = NULL;
     r->meshCount = 0;
     r->modTime = FileExists(file) ? GetFileModTime(file) : 0;
-    r->ok = r->path[0] && Import(file, &r->mesh, &r->meshCount, &r->skin);
+    r->ok = r->path[0] && Import(file, r->path, &r->mesh, &r->meshCount, &r->skin);
     if (!r->ok)
     {
         MB_Free(&r->mesh);

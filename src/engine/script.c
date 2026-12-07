@@ -318,6 +318,7 @@ void Script_OpenApi(lua_State *S, bool build)
     Script_OpenGameApi(S);
     Save_OpenLua(S);
     Anim_OpenLua(S);
+    Particles_OpenLua(S);
     UiRun_OpenLua(S);
     for (int i = 0; i < extraCount; i++)
     {
@@ -350,6 +351,7 @@ void Script_Begin(void)
     Audio_Begin();                  // the session's sounds
     Physics_Begin();                // bodies for the scene as it is now (synced)
     Anim_Begin();                   // autoplay Animators start
+    Particles_Begin();              // emitters with Play On Start start on their first update
     UiRun_Begin();                  // UICanvas layouts open (they may run their scripts)
 }
 
@@ -428,6 +430,7 @@ void Script_Update(float dt, bool input)
     Physics_Update(dt);             // after the scripts: they may push bodies or move nodes; calls contact hooks
     Audio_Update();                 // after the scripts: autoplay of nodes they created, sounds of nodes they deleted
     Anim_Update(dt);                // after the scripts: clips they started; calls on_animation_end
+    Particles_Update(dt);           // after the scripts: emitters they started, moved or created
 }
 
 void Script_DrawHud(Rectangle view)
@@ -456,6 +459,7 @@ void Script_End(void)
     Audio_End();
     Physics_End();
     Anim_End();
+    Particles_End();
     lua_close(L);
     L = NULL;
     memset(inst, 0, sizeof(inst));

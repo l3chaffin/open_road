@@ -81,6 +81,7 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 shadowCente
             DrawSphere(Vector3Add(cam.position, Vector3Scale(Vector3Negate(toSun), 1500.0f)), 30.0f, (Color){ 225, 230, 245, 255 });
         Scene_Draw(cam.position, glow);
         Scene_DrawTransparent(env);            // clouds and water
+        Particles_Draw(cam);                   // after everything opaque: particles do not write depth
     }
     Render_MainEnd();
     Render_ClearViewport();

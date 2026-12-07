@@ -176,6 +176,7 @@ static int BuildFile(const char *path, bool quiet)
     sf->buildTime = t;
     sf->buildVersion++;
     sf->buildError[0] = 0;
+    sf->windWarned = false;
     if (quiet && t)
     {
         char full[DATA_PATH_MAX];
@@ -292,6 +293,7 @@ static void ProcBuild(const Object *o, const void *data, ObjGeometry *g)
     m->g = g;
     luaL_setmetatable(B, MESH_MT);
     char err[256];
+    int first = g->mesh.count;      // this component's triangles start here
     inBuild = true;
     bool ok = Script_PCall(B, 2, err, sizeof(err));
     inBuild = false;
@@ -303,6 +305,26 @@ static void ProcBuild(const Object *o, const void *data, ObjGeometry *g)
         bool hasFile = strncmp(err, sf->path, strlen(sf->path)) == 0;
         snprintf(msg, sizeof(msg), "%.*s%s%.300s (in build on '%s')", OBJ_NAME, hasFile ? "" : sf->path, hasFile ? "" : ": ", err, o->name);
         BuildError(f, msg);
+    }
+    if (ok && !sf->windWarned)      // once per version of the file: triangles facing away from their normals are culled
+    {
+        int bad = 0, tris = 0;
+        const MeshBuilder *mb = &g->mesh;
+        for (int k = first; k + 2 < mb->count; k += 3)
+        {
+            const float *p = &mb->pos[k*3], *n = &mb->nrm[k*3];
+            Vector3 a = { p[0], p[1], p[2] }, b = { p[3], p[4], p[5] }, c = { p[6], p[7], p[8] };
+            Vector3 fn = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+            if (Vector3Length(fn) <= 1e-4f*Vector3Distance(a, b)*Vector3Distance(a, c)) continue;
+            tris++;
+            if (Vector3DotProduct(fn, (Vector3){ n[0] + n[3] + n[6], n[1] + n[4] + n[7], n[2] + n[5] + n[8] }) <= 0) bad++;
+        }
+        if (bad > 0 && bad*10 >= tris)
+        {
+            sf->windWarned = true;
+            Script_Say(LOG_WARNING, "%s: %d of %d triangles are clockwise seen from the side their normals point to, so they are hidden "
+                       "from the front (back faces are culled). List each triangle's corners counter-clockwise seen from outside.", sf->path, bad, tris);
+        }
     }
 }
 

@@ -1,0 +1,172 @@
+; prefab file
+[scene format=2]
+
+[node id=0 class="Node3D" parent=-1 order=1]
+name = "Campfire"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Prop"]
+snap_to_ground = true
+cast_shadow = true
+
+[node id=1 class="Shape" parent=0 order=2]
+name = "Log1"
+position = 0 0.12 0
+rotation = 0 30 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.22 1.3 0.22
+color = 105 70 45 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=2 class="Shape" parent=0 order=3]
+name = "Log2"
+position = 0 0.12 0
+rotation = 0 -30 90
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.22 1.3 0.22
+color = 95 62 40 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=3 class="Shape" parent=0 order=4]
+name = "Embers"
+position = 0 0.05 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.8 0.08 0.8
+color = 60 30 20 255
+glow = 1
+glow_color = 255 110 40 255
+cast_shadow = false
+
+[node id=4 class="Particles" parent=0 order=5]
+name = "Flames"
+position = 0 0.2 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="ParticleEmitter"]
+autoplay = true
+loop = true
+duration = 2
+rate = 45
+burst = 0
+max_particles = 200
+lifetime = 0.8
+lifetime_var = 0.25
+emit_shape = 1
+extent = 0.3 0.05 0.3
+speed = 1.3
+speed_var = 0.4
+spread = 12
+gravity = 0 0.8 0
+drag = 0.5
+start_size = 0.55
+end_size = 0.12
+start_color = 255 210 110 255
+end_color = 255 60 15 255
+start_alpha = 0.9
+end_alpha = 0
+random_rotation = true
+spin = 0
+spin_var = 60
+blend = 0
+texture = ""
+local_space = false
+
+[node id=5 class="Particles" parent=0 order=6]
+name = "Sparks"
+position = 0 0.4 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="ParticleEmitter"]
+autoplay = true
+loop = true
+duration = 2
+rate = 6
+burst = 0
+max_particles = 60
+lifetime = 1.4
+lifetime_var = 0.5
+emit_shape = 1
+extent = 0.25 0.05 0.25
+speed = 2.5
+speed_var = 1
+spread = 25
+gravity = 0 -1.5 0
+drag = 0.3
+start_size = 0.06
+end_size = 0.02
+start_color = 255 230 150 255
+end_color = 255 120 40 255
+start_alpha = 1
+end_alpha = 0
+random_rotation = false
+spin = 0
+spin_var = 0
+blend = 0
+texture = ""
+local_space = false
+
+[node id=6 class="Particles" parent=0 order=7]
+name = "Smoke"
+position = 0 1.1 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="ParticleEmitter"]
+autoplay = true
+loop = true
+duration = 2
+rate = 8
+burst = 0
+max_particles = 80
+lifetime = 4
+lifetime_var = 1
+emit_shape = 1
+extent = 0.2 0.1 0.2
+speed = 0.9
+speed_var = 0.3
+spread = 10
+gravity = 0.25 0.15 0
+drag = 0.2
+start_size = 0.5
+end_size = 2.2
+start_color = 110 105 100 255
+end_color = 170 170 170 255
+start_alpha = 0.45
+end_alpha = 0
+random_rotation = true
+spin = 0
+spin_var = 25
+blend = 1
+texture = ""
+local_space = false
+
+[node id=7 class="Light" parent=0 order=8]
+name = "Glow"
+position = 0 0.8 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Light"]
+color = 255 140 60 255
+intensity = 2.5
+range = 10
+spot_angle = 0
+night_only = false

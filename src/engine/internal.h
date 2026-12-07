@@ -3,9 +3,22 @@
 #define ENGINE_INTERNAL_H
 #include "engine.h"
 
+// A transform that mirrors (negative determinant) turns counter-clockwise triangles clockwise:
+// baking must reverse their order, drawing must cull the other faces
+static inline bool Mat_Mirrors(Matrix m)
+{
+    return m.m0*(m.m5*m.m10 - m.m6*m.m9) - m.m4*(m.m1*m.m10 - m.m2*m.m9) + m.m8*(m.m1*m.m6 - m.m2*m.m5) < 0;
+}
+
 // render.c: mesh builder memory
 void MB_Fit(MeshBuilder *b);            // frees the unused room (for builders kept around)
 Mesh MB_BuildGpuOnly(MeshBuilder *b);   // like MB_Build, but keeps no CPU copy (vertices etc. are NULL)
+// Appends only src's triangles of material mat (a batch of one material); returns how many triangles
+int MB_AppendBuilderMat(MeshBuilder *b, const MeshBuilder *src, Matrix xf, int mat);
+// The distinct materials of b's triangles, in first-use order (at most max); returns how many
+int MB_Materials(const MeshBuilder *b, int *out, int max);
+// A tangent (xyz, handedness w) through xf, for a vertex appended through it (mirror: Mat_Mirrors(xf))
+Vector4 MB_TransformTangent(Vector4 t, Matrix xf, bool mirror);
 
 // collision.c: the colliders of visible nodes, in world space (Scene_Sync)
 void Collision_Gather(void);
@@ -42,6 +55,10 @@ void Script_Log(int level, const char *text);      // to the script log (Script_
 
 // animation.c: adds the "anim" table to a play session's Lua state
 void Anim_OpenLua(struct lua_State *S);
+
+// particles.c: the "particles" table of a play session's Lua state; its textures (Render_Shutdown frees them)
+void Particles_OpenLua(struct lua_State *S);
+void Particles_FreeTextures(void);
 
 // save.c: adds the "save" table to a play session's Lua state
 void Save_OpenLua(struct lua_State *S);

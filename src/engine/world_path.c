@@ -197,8 +197,8 @@ static void Strip(MeshBuilder *b, const PathState *ps, int i, float o0, float o1
         Vector3 v10 = RoadVertex(ps, B, rB, a0, lift), v11 = RoadVertex(ps, B, rB, a1, lift);
         Vector3 n0 = terrain ? World_TerrainNormal(v00.x, v00.z) : (Vector3){ 0, 1, 0 };
         Vector3 n1 = terrain ? World_TerrainNormal(v11.x, v11.z) : (Vector3){ 0, 1, 0 };
-        MB_Tri(b, v00, v11, v01, n0, n1, n0, col, col, col);
-        MB_Tri(b, v00, v10, v11, n0, n1, n1, col, col, col);
+        MB_Tri(b, v00, v01, v11, n0, n0, n1, col, col, col);     // counter-clockwise seen from above
+        MB_Tri(b, v00, v11, v10, n0, n1, n1, col, col, col);
     }
 }
 

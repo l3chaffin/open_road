@@ -187,19 +187,59 @@ static inline int RngI(Rng *r, int n) { int v = (int)RngF(r, 0, (float)n); retur
 // ----------------------------------------------------------------------------
 // Mesh builder (render.c)
 // ----------------------------------------------------------------------------
+// Unindexed triangles (3 vertices each), counter-clockwise seen from the front (OpenGL convention).
+// Each triangle has a material id (Mat_Get): MB_SetMaterial sets it for the triangles added after it
+// (0, the default material, until then). Vertices added without UVs get UV (0, 0) and no tangent.
 typedef struct MeshBuilder {
     float *pos, *nrm, *uv;
+    float *tan;                 // per vertex: tangent xyz and handedness w (+1 or -1); all 0 without UVs
     unsigned char *col;
-    int count, cap;
+    unsigned short *mat;        // per triangle: material id (kept on the CPU, not uploaded)
+    int count, cap;             // vertices
+    int curMat;                 // material of the next triangles (MB_SetMaterial)
 } MeshBuilder;
 
 void MB_Init(MeshBuilder *b);
 void MB_Free(MeshBuilder *b);
+void MB_SetMaterial(MeshBuilder *b, int mat);
 void MB_Vertex(MeshBuilder *b, Vector3 p, Vector3 n, Color c);
+void MB_VertexEx(MeshBuilder *b, Vector3 p, Vector3 n, Vector2 uv, Vector4 tan, Color c);
+int MB_TriMaterial(const MeshBuilder *b, int tri);  // the material of triangle tri (vertices tri*3 .. tri*3 + 2)
 void MB_Tri(MeshBuilder *b, Vector3 a, Vector3 bb, Vector3 c, Vector3 na, Vector3 nb, Vector3 nc, Color ca, Color cb, Color cc);
-void MB_Append(MeshBuilder *b, Mesh src, Matrix xf, Color c);
-void MB_AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf);
-Mesh MB_Build(MeshBuilder *b);      // uploads, builder becomes empty
+void MB_Append(MeshBuilder *b, Mesh src, Matrix xf, Color c);              // its UVs and tangents too; triangles get b's current material
+void MB_AppendBuilder(MeshBuilder *b, const MeshBuilder *src, Matrix xf);  // keeps each triangle's material
+Mesh MB_Build(MeshBuilder *b);      // uploads (materials are dropped: one Mesh draws with one material); builder becomes empty
+
+// ----------------------------------------------------------------------------
+// Materials (material.c): glTF metallic-roughness materials, shared by id
+//
+// Every triangle of a MeshBuilder names a material. Material 0 is the default: no textures, white,
+// so the vertex colors alone give the color (Shapes, build scripts, terrain, roads). Imported models
+// define one material per material of their file, named "<file>#<index>". The registry owns the
+// textures. The current renderer uses the base color (factor and texture) and doubleSided; the
+// other values wait for the PBR shader.
+// ----------------------------------------------------------------------------
+#define MAX_MATERIALS 1024
+enum { MAT_OPAQUE, MAT_MASK, MAT_BLEND };
+typedef struct MaterialRes {
+    char name[OBJ_NAME];        // "default", "models/robot.glb#2"
+    Color baseColor;            // factor (sRGB), times the base texture and the vertex color
+    float metallic, roughness;  // factors 0..1
+    Vector3 emissive;           // factor (linear)
+    float normalScale, occlusionStrength, alphaCutoff;
+    int alphaMode;              // MAT_OPAQUE, MAT_MASK, MAT_BLEND
+    bool doubleSided;           // both sides drawn (back faces are not culled)
+    Texture2D baseTex, metallicTex, roughnessTex, normalTex, occlusionTex, emissiveTex;   // id 0: none
+} MaterialRes;
+
+MaterialRes Mat_DefaultValues(void);             // white, metallic 0, roughness 0.6, opaque, no textures
+// Defines the material called name (replacing one of that name, which keeps its id) and returns its id;
+// the registry takes ownership of m's textures. 0 if the registry is full.
+int Mat_Define(const char *name, const MaterialRes *m);
+int Mat_Find(const char *name);                  // -1 if none
+const MaterialRes *Mat_Get(int id);              // never NULL: the default material for an unknown id
+int Mat_Count(void);
+void Mat_Shutdown(void);                         // frees every material's textures (Render_Shutdown)
 
 typedef struct Prims {
     Mesh cube, sphere, sphereLo, cyl, cylHi, cone, cone4, torus, sphereTiny, cylTiny;
@@ -241,8 +281,13 @@ typedef struct Env {
 
 void Render_Init(void);
 void Render_Shutdown(void);
-void Render_SetViewport(Rectangle r);     // 3D main pass renders into this screen rectangle
+void Render_SetViewport(Rectangle r);     // 3D main pass renders into this screen rectangle (target pixels inside Render_BeginTarget)
 void Render_ClearViewport(void);
+// Render a frame into a texture instead of the screen: use these instead of raylib's Begin/EndTextureMode
+// around the passes, so the shadow pass (which binds its own framebuffer) returns to rt, not the screen.
+void Render_BeginTarget(RenderTexture2D rt);
+void Render_EndTarget(void);
+bool Render_TargetActive(void);
 unsigned int Window_MsaaFlag(void);      // before InitWindow: FLAG_MSAA_4X_HINT, or 0 on a display scaled 175% or more
 void Window_FitToMonitor(void);          // shrink a high-DPI window that would not fit the monitor
 void Render_ShadowBegin(Vector3 center, Vector3 sunDir);
@@ -254,7 +299,14 @@ void SetMat(float spec, float shine, float refl, Vector3 emissive);
 void SetMatDefault(void);
 void SetWater(bool on);
 void SetFogScale(float s);
+// OpenGL conventions: counter-clockwise triangles face the viewer, and the 3D passes (between
+// Render_ShadowBegin / End and Render_MainBegin / End) cull back faces. DrawPart culls the other
+// side for a mirroring transform (negative scale), so mirrored nodes still show their outside.
+// Double-sided drawing (water, thin cards) shows both sides until turned off or the pass ends.
+void Render_SetDoubleSided(bool on);
 void DrawPart(Mesh m, Matrix xf, Color c);
+// DrawPart with material matId (Mat_Get): its base color times tint, its base texture by UV, its doubleSided
+void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId);
 
 // ----------------------------------------------------------------------------
 // Scene objects (scene.c)
@@ -272,8 +324,8 @@ void DrawPart(Mesh m, Matrix xf, Color c);
 #define MAX_COMPONENT_TYPES  64
 #define MAX_COMPONENTS       8      // per object
 
-enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -471,6 +523,7 @@ void Scene_Draw(Vector3 camPos, float glow);     // glow 0..1 scales emissive pa
 bool Scene_RayPick(Ray r, int *idOut, float *distOut);
 int Scene_ChunkRebuilds(void);
 int Scene_VertexCount(void);
+int Scene_BatchCount(void);                     // batched meshes (draw calls) of static geometry: one per area, material and shadow setting
 void Scene_UniqueName(int id);
 
 // ----------------------------------------------------------------------------
@@ -835,6 +888,74 @@ bool Audio_IsPlaying(int id);
 // spatial; range as in AudioData). False if it cannot be played.
 bool Audio_PlayOneShot(const char *path, float volume, float pitch, const Vector3 *at, float range);
 bool Audio_SoundLoaded(const char *path);        // the file is loaded and playable (loads it on first use)
+
+// ----------------------------------------------------------------------------
+// Particles (particles.c): the ParticleEmitter component and the Particles class
+//
+// An emitter sends out camera-facing quads (raylib billboards) along the node's +Y axis, within
+// Spread degrees of it, from a point, a sphere or a box (Shape Size: the sphere's radii or the box's
+// half sizes). Each particle lives Lifetime seconds, falls with Gravity (world units/s^2, e.g.
+// 0 -9.8 0), slows with Drag, and goes from its start size, color and opacity to its end ones.
+// Additive blending suits glowing things (fire, sparks), alpha blending smoke and dust. Without a
+// Texture each particle is a soft round dot. With Local Space on, particles move with the node.
+// Running state is kept per node and is not saved. A play session runs Particles_Begin / Update /
+// End (from Script_Begin / Update / End): emitters with Play On Start start on their first update.
+// Outside a session (the editor) every emitter runs as a preview when the host calls
+// Particles_Update. Hidden emitters emit nothing; the host draws with Particles_Draw after the
+// opaque scene (Play_RenderView does).
+//
+// Lua functions, in the table "particles" (every play session):
+//   particles.play(node)           start emitting from the beginning of a cycle (with its Burst)
+//   particles.stop(node)           stop emitting; particles already out live on
+//   particles.clear(node)          remove every particle at once
+//   particles.burst(node [, n])    emit n particles now (default: the emitter's Burst); returns how many
+//   particles.is_playing(node), particles.count(node)
+// Its properties are node.rate, node.burst, node.speed, node.start_color... (read every frame).
+// ----------------------------------------------------------------------------
+#define PARTICLES_MAX 4096          // most particles one emitter can hold
+enum { PARTICLE_SHAPE_POINT, PARTICLE_SHAPE_SPHERE, PARTICLE_SHAPE_BOX, PARTICLE_SHAPE_COUNT };
+enum { PARTICLE_BLEND_ADDITIVE, PARTICLE_BLEND_ALPHA, PARTICLE_BLEND_COUNT };
+typedef struct ParticleData {
+    bool autoplay;              // starts when play starts (or when the node is created while playing)
+    bool loop;                  // cycles of Duration seconds forever; else stops emitting after one
+    float duration;             // seconds of one cycle
+    float rate;                 // particles per second while emitting
+    int burst;                  // particles emitted at once at the start of each cycle
+    int maxParticles;           // alive at once (1..PARTICLES_MAX); new ones wait for room
+    float lifetime, lifetimeVar;    // seconds, plus or minus a random amount up to lifetimeVar
+    int shape;                  // PARTICLE_SHAPE_*
+    Vector3 extent;             // sphere radii or box half sizes (node space)
+    float speed, speedVar;      // units per second
+    float spread;               // degrees from the node's +Y axis (180: every direction)
+    Vector3 gravity;            // acceleration in world space
+    float drag;                 // 0: none; higher slows particles faster
+    float startSize, endSize;   // world units
+    Color startColor, endColor; // their alpha is not used: see startAlpha, endAlpha
+    float startAlpha, endAlpha; // opacity 0..1
+    bool randomRotation;        // each particle starts at a random angle
+    float spin, spinVar;        // degrees per second
+    int blend;                  // PARTICLE_BLEND_*
+    char texture[OBJ_NAME];     // image relative to the data folder; "" = a soft round dot
+    bool localSpace;            // particles move with the node after leaving it
+} ParticleData;
+#define PARTICLE_DATA(o) OBJ_COMP(o, COMP_PARTICLES, ParticleData)
+extern const char *const Particles_TextureExtensions[2];     // ".png", ".jpg"
+
+void Particles_Defaults(ParticleData *d);        // the values a new ParticleEmitter starts with
+void Particles_Begin(void);                      // a session: every emitter starts over (Script_Begin)
+void Particles_Update(float dt);                 // emit and move (play sessions; the editor's previews)
+void Particles_End(void);                        // forget every emitter's particles (Script_End)
+bool Particles_SessionRunning(void);
+void Particles_Draw(Camera3D cam);               // inside Render_MainBegin / End, after the opaque scene
+// Control of node id's emitter; nothing / false / 0 if the node has no ParticleEmitter
+bool Particles_Play(int id);                     // start a cycle (and its burst), even if Play On Start is off
+void Particles_Stop(int id);                     // stop emitting; particles already out live on
+void Particles_Clear(int id);                    // remove its particles
+int Particles_Burst(int id, int n);              // emit n now; returns how many fit
+bool Particles_IsPlaying(int id);
+int Particles_Count(int id);                     // particles alive
+BoundingBox Particles_Bounds(int id);            // world box around their centers (empty box if none)
+int Particles_Total(void);                       // particles alive in every emitter
 
 // ----------------------------------------------------------------------------
 // Scripting (script*.c): Lua 5.5 scripts attached to nodes with the Script component

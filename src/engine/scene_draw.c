@@ -20,24 +20,39 @@ float Scene_Extent(void) { return worldHalf; }
 void Scene_SetSyncCallback(void (*fn)(void)) { syncCallback = fn; }
 
 // ----------------------------------------------------------------------------
-// Chunks: static geometry batched by area (moving objects are drawn on their own)
+// Chunks: static geometry batched by area and material (moving objects are drawn on their own)
 // ----------------------------------------------------------------------------
 #define CH_N 12
-typedef struct Chunk { Mesh cast, nocast; bool dirty; } Chunk;
+#define MAX_CHUNK_MATS 64           // materials one object or chunk can batch (more: the extra ones use the default)
+typedef struct Batch { int mat; bool cast; Mesh mesh; } Batch;     // one draw call
+typedef struct Chunk { Batch *batch; int count; bool dirty; } Chunk;
 static Chunk chunks[CH_N*CH_N];
 static int chunkRebuilds = 0;
 
 int Scene_ChunkRebuilds(void) { return chunkRebuilds; }
 
+static void FreeChunk(Chunk *ch)
+{
+    for (int k = 0; k < ch->count; k++) if (ch->batch[k].mesh.vertexCount) UnloadMesh(ch->batch[k].mesh);
+    free(ch->batch);
+    ch->batch = NULL;
+    ch->count = 0;
+}
+
 void Scene_ClearChunks(void)
 {
     for (int c = 0; c < CH_N*CH_N; c++)
     {
-        if (chunks[c].cast.vertexCount) UnloadMesh(chunks[c].cast);
-        if (chunks[c].nocast.vertexCount) UnloadMesh(chunks[c].nocast);
-        memset(&chunks[c], 0, sizeof(Chunk));
+        FreeChunk(&chunks[c]);
         chunks[c].dirty = true;
     }
+}
+
+int Scene_BatchCount(void)
+{
+    int n = 0;
+    for (int c = 0; c < CH_N*CH_N; c++) n += chunks[c].count;
+    return n;
 }
 
 static int ChunkOf(Matrix w)
@@ -49,11 +64,32 @@ static int ChunkOf(Matrix w)
     return cz*CH_N + cx;
 }
 
-static void DropDynamic(ObjCache *c)
+void Scene_DropDynamic(ObjCache *c)
 {
-    if (c->dynMesh.vertexCount) UnloadMesh(c->dynMesh);
-    memset(&c->dynMesh, 0, sizeof(Mesh));
+    for (int k = 0; k < c->dynCount; k++) if (c->dynMesh[k].vertexCount) UnloadMesh(c->dynMesh[k]);
+    free(c->dynMesh); free(c->dynMat);
+    c->dynMesh = NULL; c->dynMat = NULL; c->dynCount = 0;
     c->dynamic = false;
+}
+static void DropDynamic(ObjCache *c) { Scene_DropDynamic(c); }
+
+// An object's geometry as one uploaded mesh per material (drawn at its world transform)
+static void BuildDynamic(ObjCache *c)
+{
+    int mats[MAX_CHUNK_MATS];
+    int n = MB_Materials(&c->geo.mesh, mats, MAX_CHUNK_MATS);
+    c->dynMesh = (Mesh *)calloc(n > 0 ? n : 1, sizeof(Mesh));
+    c->dynMat = (int *)calloc(n > 0 ? n : 1, sizeof(int));
+    if (!c->dynMesh || !c->dynMat) { free(c->dynMesh); free(c->dynMat); c->dynMesh = NULL; c->dynMat = NULL; return; }
+    for (int k = 0; k < n; k++)
+    {
+        MeshBuilder b; MB_Init(&b);
+        MB_AppendBuilderMat(&b, &c->geo.mesh, MatrixIdentity(), mats[k]);
+        c->dynMesh[k] = MB_BuildGpuOnly(&b);
+        c->dynMat[k] = mats[k];
+    }
+    c->dynCount = n;
+    c->dynamic = true;
 }
 
 static void UpdateObjectChunk(int i)
@@ -102,14 +138,7 @@ static void UpdateObjectChunk(int i)
     if (c->movedAt && sceneFrameStamp - c->movedAt < DYNAMIC_SYNCS)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
-        if (!c->dynamic || geomChanged)
-        {
-            DropDynamic(c);
-            MeshBuilder b; MB_Init(&b);
-            MB_AppendBuilder(&b, &c->geo.mesh, MatrixIdentity());
-            c->dynMesh = MB_Build(&b);
-            c->dynamic = true;
-        }
+        if (!c->dynamic || geomChanged) { DropDynamic(c); BuildDynamic(c); }
         c->dynCast = cast;
         return;
     }
@@ -123,19 +152,44 @@ static void UpdateObjectChunk(int i)
     }
 }
 
+static void MergeMats(int *into, int *n, const int *add, int addN)
+{
+    for (int k = 0; k < addN; k++)
+    {
+        bool seen = false;
+        for (int q = 0; q < *n; q++) if (into[q] == add[k]) { seen = true; break; }
+        if (seen) continue;
+        if (*n < MAX_CHUNK_MATS) into[(*n)++] = add[k];
+        else { static bool warned = false; if (!warned) TraceLog(LOG_WARNING, "SCENE: more than %d materials in one area: some are not drawn", MAX_CHUNK_MATS); warned = true; }
+    }
+}
+
+// One batch per material and shadow setting of the objects in the chunk
 static void RebuildChunk(int ch)
 {
-    MeshBuilder bc, bn; MB_Init(&bc); MB_Init(&bn);
+    int mats[2][MAX_CHUNK_MATS], nm[2] = { 0, 0 };
     for (int i = 0; i < sceneObjCount; i++)
     {
         ObjCache *c = &sceneCache[i];
         if (!c->inChunk || c->chunk != ch) continue;
-        MB_AppendBuilder(c->chunkCast ? &bc : &bn, &c->geo.mesh, c->chunkWorld);
+        int om[MAX_CHUNK_MATS];
+        int n = MB_Materials(&c->geo.mesh, om, MAX_CHUNK_MATS);
+        MergeMats(mats[c->chunkCast ? 1 : 0], &nm[c->chunkCast ? 1 : 0], om, n);
     }
-    if (chunks[ch].cast.vertexCount) UnloadMesh(chunks[ch].cast);
-    if (chunks[ch].nocast.vertexCount) UnloadMesh(chunks[ch].nocast);
-    chunks[ch].cast = MB_BuildGpuOnly(&bc);            // drawn only: no CPU copy
-    chunks[ch].nocast = MB_BuildGpuOnly(&bn);
+    FreeChunk(&chunks[ch]);
+    chunks[ch].batch = (Batch *)calloc(nm[0] + nm[1] > 0 ? nm[0] + nm[1] : 1, sizeof(Batch));
+    for (int cast = 0; cast < 2 && chunks[ch].batch; cast++)
+        for (int k = 0; k < nm[cast]; k++)
+        {
+            MeshBuilder b; MB_Init(&b);
+            for (int i = 0; i < sceneObjCount; i++)
+            {
+                ObjCache *c = &sceneCache[i];
+                if (c->inChunk && c->chunk == ch && (c->chunkCast ? 1 : 0) == cast) MB_AppendBuilderMat(&b, &c->geo.mesh, c->chunkWorld, mats[cast][k]);
+            }
+            if (b.count == 0) { MB_Free(&b); continue; }
+            chunks[ch].batch[chunks[ch].count++] = (Batch){ mats[cast][k], cast == 1, MB_BuildGpuOnly(&b) };     // drawn only: no CPU copy
+        }
     chunks[ch].dirty = false;
     chunkRebuilds++;
 }
@@ -159,7 +213,7 @@ void Scene_Sync(void)
 int Scene_VertexCount(void)
 {
     int n = 0;
-    for (int c = 0; c < CH_N*CH_N; c++) n += chunks[c].cast.vertexCount + chunks[c].nocast.vertexCount;
+    for (int c = 0; c < CH_N*CH_N; c++) for (int k = 0; k < chunks[c].count; k++) n += chunks[c].batch[k].mesh.vertexCount;
     return n;
 }
 
@@ -185,14 +239,16 @@ void Scene_Draw(Vector3 camPos, float glow)
     Matrix I = MatrixIdentity();
     SetMat(0.12f, 20.0f, 0.0f, (Vector3){ 0 });
     for (int c = 0; c < CH_N*CH_N; c++)
-    {
-        DrawPart(chunks[c].cast, I, WHITE);
-        if (!shadow) DrawPart(chunks[c].nocast, I, WHITE);
-    }
+        for (int k = 0; k < chunks[c].count; k++)
+        {
+            const Batch *b = &chunks[c].batch[k];
+            if (b->cast || !shadow) DrawPartMat(b->mesh, I, WHITE, b->mat);
+        }
     for (int i = 0; i < sceneObjCount; i++)          // moving objects
     {
         const ObjCache *c = &sceneCache[i];
-        if (c->dynamic && c->dynMesh.vertexCount && (c->dynCast || !shadow)) DrawPart(c->dynMesh, c->world, WHITE);
+        if (!c->dynamic || (!c->dynCast && shadow)) continue;
+        for (int k = 0; k < c->dynCount; k++) DrawPartMat(c->dynMesh[k], c->world, WHITE, c->dynMat[k]);
     }
     DrawGlowParts(camPos, glow);
     // Per-frame draw hooks (things that move every frame and so are not batched)

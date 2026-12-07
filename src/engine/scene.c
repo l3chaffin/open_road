@@ -158,7 +158,7 @@ void Scene_Clear(void)
     for (int i = 0; i < sceneObjCount; i++)
     {
         MB_Free(&sceneCache[i].geo.mesh);
-        if (sceneCache[i].dynMesh.vertexCount) UnloadMesh(sceneCache[i].dynMesh);
+        Scene_DropDynamic(&sceneCache[i]);
         Obj_Release(&sceneObjs[i]);
     }
     memset(sceneCache, 0, sizeof(sceneCache));

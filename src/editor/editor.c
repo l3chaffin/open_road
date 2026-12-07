@@ -234,7 +234,7 @@ int main(int argc, char **argv)
         // While playing, the play session syncs after its scripts run. A second sync here would see
         // nothing move, and the engine treats a node as moving only when it moves in two syncs in a
         // row: moving nodes would then stay in their static chunks, rebuilt every frame.
-        if (!playing) { Anim_Update(dt); Scene_Sync(); }    // previews (the play session updates its own animations)
+        if (!playing) { Anim_Update(dt); Particles_Update(dt); Scene_Sync(); }    // previews (the play session updates its own animations and particles)
 
         BeginDrawing();
         ClearBackground(COL_BG);
