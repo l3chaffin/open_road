@@ -23479,7 +23479,7 @@ layer = 0
 trigger = false
 enabled = true
 
-[node id=5276 class="Shape" parent=0 order=8780]
+[node id=1773 class="Shape" parent=0 order=8780]
 name = "Shape"
 position = 197.361 1.71306 52.1519
 rotation = 0 0 0
@@ -23511,7 +23511,7 @@ layer = 0
 trigger = false
 enabled = true
 
-[node id=5277 class="Shape" parent=0 order=8780.5]
+[node id=1774 class="Shape" parent=0 order=8780.5]
 name = "Shape2"
 position = 195.417 1.71306 52.1519
 rotation = 0 0 0
@@ -23543,7 +23543,7 @@ layer = 0
 trigger = false
 enabled = true
 
-[node id=5278 class="Shape" parent=0 order=8781]
+[node id=1775 class="Shape" parent=0 order=8781]
 name = "Shape3"
 position = 198.997 1.71306 52.1519
 rotation = 0 0 0
@@ -23575,7 +23575,7 @@ layer = 0
 trigger = false
 enabled = true
 
-[node id=5279 class="Shape" parent=0 order=8781.5]
+[node id=1776 class="Shape" parent=0 order=8781.5]
 name = "Shape4"
 position = 198.997 3.21221 52.1519
 rotation = 0 0 0
@@ -23607,7 +23607,7 @@ layer = 0
 trigger = false
 enabled = true
 
-[node id=5280 class="Shape" parent=0 order=8782]
+[node id=1777 class="Shape" parent=0 order=8782]
 name = "Shape5"
 position = 196.726 3.21221 52.1519
 rotation = 0 0 0
@@ -23639,7 +23639,7 @@ layer = 0
 trigger = false
 enabled = true
 
-[node id=5281 class="Shape" parent=0 order=8782.5]
+[node id=1778 class="Shape" parent=0 order=8782.5]
 name = "Shape6"
 position = 195.007 3.21221 52.1519
 rotation = 0 0 0
@@ -23670,4 +23670,11 @@ size = 1 1 1
 layer = 0
 trigger = false
 enabled = true
+
+[node id=5282 class="Node3D" parent=0 order=12289 prefab="prefabs/campfire.prefab"]
+name = "Campfire"
+position = 205.003 0 51.9864
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
 

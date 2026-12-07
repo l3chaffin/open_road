@@ -21,6 +21,9 @@ time_flows = true
 fog_density = 0.0021
 sun_intensity = 1
 ambient_intensity = 1
+physical_units = true
+exposure_compensation = 0
+min_ev = 2
 clouds = 40
 cloud_seed = 777
 cloud_height = 160
@@ -23670,4 +23673,11 @@ size = 1 1 1
 layer = 0
 trigger = false
 enabled = true
+
+[node id=1779 class="Node3D" parent=0 order=12289 prefab="prefabs/campfire.prefab"]
+name = "Campfire"
+position = 205.003 0 51.9864
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
 
