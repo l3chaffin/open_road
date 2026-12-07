@@ -1,5 +1,5 @@
 // Rendering: the PBR lit shader with cascaded sun shadows, point/spot lights, image-based sky light and fog;
-// the shadow pass, the HDR view and its post pass
+// the shadow pass, the HDR view and its post pass (SSAO, bloom, tone curve)
 #include "internal.h"
 
 #define SHADOW_RES     4096       // the shadow atlas: one map, or SHADOW_CASCADES maps in a 2x2 grid
@@ -21,7 +21,7 @@ Prims prim;
 // ----------------------------------------------------------------------------
 extern const char *const Shader_BuiltinFiles[][2];
 
-enum { PR_LIT, PR_DEPTH, PR_POST, PR_UNLIT, PR_BRDF, PR_SKY, PR_COUNT };
+enum { PR_LIT, PR_DEPTH, PR_POST, PR_UNLIT, PR_BRDF, PR_SKY, PR_SSAO, PR_AOBLUR, PR_BLOOMDOWN, PR_BLOOMUP, PR_COUNT };
 typedef struct Program {
     const char *vs, *fs;                // file names; vs NULL: raylib's default vertex shader
     Shader sh;
@@ -29,7 +29,8 @@ typedef struct Program {
 } Program;
 static Program progs[PR_COUNT] = {
     { .vs = "lit.vs", .fs = "lit.fs" }, { .vs = "depth.vs", .fs = "depth.fs" }, { .fs = "post.fs" }, { .fs = "unlit.fs" },
-    { .fs = "brdf.fs" }, { .fs = "skyspec.fs" },
+    { .fs = "brdf.fs" }, { .fs = "skyspec.fs" }, { .fs = "ssao.fs" }, { .fs = "ao_blur.fs" },
+    { .fs = "bloom_down.fs" }, { .fs = "bloom_up.fs" },
 };
 #define litShader   (progs[PR_LIT].sh)
 #define depthShader (progs[PR_DEPTH].sh)
@@ -111,7 +112,11 @@ static int locLightCount, locLPos, locLCol, locLDir, locLCone, locLRange;
 // material uniforms, set per draw (lit; depth: alphaMode and alphaCutoff)
 static int locMetallic, locRoughness, locSpecular, locNormalScale, locOcclusion, locEmissive, locAlphaMode, locAlphaCutoff, locDrawSide;
 static int locDepthAlphaMode, locDepthAlphaCutoff;
-static int locExposure, locBrdfSize, locSkySize, locSkyTop, locSkyHorizon;
+static int locExposure, locUseAo, locUseBloom, locBloomIntensity, locAoTex, locBloomTex;
+static int locSsaoTexel, locSsaoTanHalf, locSsaoNearFar, locSsaoRadius, locSsaoIntensity, locSsaoSamples, locSsaoFade;
+static int locBlurTexel, locBlurNearFar, locBlurDepth;
+static int locDownTexel, locDownFirst, locDownExposure, locDownThreshold, locUpTexel, locUpSpread, locUpCurrent;
+static int locBrdfSize, locSkySize, locSkyTop, locSkyHorizon;
 // SetMat: the surface of DrawPart and of material 0 (the look builders and shapes have had all along)
 static float shimRoughness = 0.58f, shimSpecular = 0.67f;
 static Vector3 shimEmissive;
@@ -166,13 +171,31 @@ extern void (GLAPI_CC *glad_glRenderbufferStorageMultisample)(unsigned int targe
 #define GL_DEPTH_COMPONENT24_    0x81A6
 #define GL_FRAMEBUFFER_          0x8D40
 #define GL_COLOR_BUFFER_BIT_     0x4000
+#define GL_DEPTH_BUFFER_BIT_     0x0100
+static unsigned int LoadViewDepth(int w, int h);
 
 typedef struct HdrTarget {
     int w, h, samples;
     unsigned int msaaFbo, msaaColor;    // samples > 0: drawn into, then resolved into fbo
     unsigned int fbo;                   // color: the float texture the post pass reads
     Texture2D color;
+    Texture2D depth;                    // fbo's depth (resolved from msaaFbo when SSAO needs it)
 } HdrTarget;
+
+// Post effects: their settings, and the targets they draw into (sized with the HDR view)
+#define BLOOM_LEVELS 6
+typedef struct PostTargets {
+    int w, h;                           // the HDR view's size they were made for
+    Texture2D aoRaw, ao;                // SSAO, then blurred (one channel, full size)
+    unsigned int aoRawFbo, aoFbo;
+    int levels;                         // bloom: down[0] is half size, each next half again
+    Texture2D down[BLOOM_LEVELS], up[BLOOM_LEVELS];
+    unsigned int downFbo[BLOOM_LEVELS], upFbo[BLOOM_LEVELS];
+} PostTargets;
+static PostTargets post;
+static PostFx postFx;                   // all off
+static Vector2 viewTanHalf;             // the main pass's projection (Render_MainBegin), for SSAO
+static bool viewProjSet = false;
 
 static HdrTarget hdr;
 static bool hdrActive = false;
@@ -196,7 +219,7 @@ static void FreeHdr(void)
     if (hdr.msaaColor) glad_glDeleteRenderbuffers(1, &hdr.msaaColor);
     if (hdr.fbo) rlUnloadFramebuffer(hdr.fbo);
     if (hdr.color.id) rlUnloadTexture(hdr.color.id);
-    hdr = (HdrTarget){ 0 };
+    hdr = (HdrTarget){ 0 };             // hdr.depth went with fbo
 }
 
 static bool MakeHdr(int w, int h, int samples)
@@ -206,8 +229,9 @@ static bool MakeHdr(int w, int h, int samples)
     hdr.color = (Texture2D){ rlLoadTexture(NULL, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1), w, h, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
     hdr.fbo = rlLoadFramebuffer();
     rlFramebufferAttach(hdr.fbo, hdr.color.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
-    if (samples == 0) rlFramebufferAttach(hdr.fbo, rlLoadTextureDepth(w, h, true), RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
-    bool ok = hdr.color.id && rlFramebufferComplete(hdr.fbo);
+    hdr.depth = (Texture2D){ LoadViewDepth(w, h), w, h, 1, 19 };
+    rlFramebufferAttach(hdr.fbo, hdr.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
+    bool ok = hdr.color.id && hdr.depth.id && rlFramebufferComplete(hdr.fbo);
     if (samples > 0)
     {
         hdr.msaaFbo = rlLoadFramebuffer();
@@ -219,6 +243,122 @@ static bool MakeHdr(int w, int h, int samples)
     rlBindFramebuffer(GL_FRAMEBUFFER_, 0);
     if (!ok) { TraceLog(LOG_WARNING, "HDR view target %dx%d (%d samples) incomplete", w, h, samples); FreeHdr(); }
     return ok;
+}
+
+static void FreePost(void)
+{
+    if (post.aoRawFbo) rlUnloadFramebuffer(post.aoRawFbo);     // frees the attached textures too
+    if (post.aoFbo) rlUnloadFramebuffer(post.aoFbo);
+    for (int i = 0; i < BLOOM_LEVELS; i++)
+    {
+        if (post.downFbo[i]) rlUnloadFramebuffer(post.downFbo[i]);
+        if (post.upFbo[i]) rlUnloadFramebuffer(post.upFbo[i]);
+    }
+    post = (PostTargets){ 0 };
+}
+
+// A color target the passes draw into, filtered linearly and clamped at the edges
+static Texture2D PostTarget(int w, int h, int format, unsigned int *fbo)
+{
+    Texture2D t = { rlLoadTexture(NULL, w, h, format, 1), w, h, 1, format };
+    rlTextureParameters(t.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+    rlTextureParameters(t.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+    rlTextureParameters(t.id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+    rlTextureParameters(t.id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+    *fbo = rlLoadFramebuffer();
+    rlFramebufferAttach(*fbo, t.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+    if (!rlFramebufferComplete(*fbo)) TraceLog(LOG_WARNING, "post target %dx%d incomplete", w, h);
+    rlBindFramebuffer(GL_FRAMEBUFFER_, 0);
+    return t;
+}
+
+// The post targets for the HDR view's size, made when first needed
+static void EnsurePost(bool ao, bool bloom)
+{
+    if (post.w != hdr.w || post.h != hdr.h) { FreePost(); post.w = hdr.w; post.h = hdr.h; }
+    if (ao && !post.aoFbo)
+    {
+        post.aoRaw = PostTarget(hdr.w, hdr.h, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, &post.aoRawFbo);
+        post.ao = PostTarget(hdr.w, hdr.h, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, &post.aoFbo);
+    }
+    if (bloom && !post.levels)
+    {
+        int w = hdr.w/2, h = hdr.h/2;
+        while (post.levels < BLOOM_LEVELS && w >= 4 && h >= 4)
+        {
+            int i = post.levels++;
+            post.down[i] = PostTarget(w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, &post.downFbo[i]);
+            post.up[i] = PostTarget(w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, &post.upFbo[i]);
+            w /= 2; h /= 2;
+        }
+    }
+}
+
+// One full-target pass: src drawn through sh over all of the target, replacing what was there
+// (extra: a second texture at sampler location extraLoc). Texture coordinates follow OpenGL's (v up)
+// in the source and the target alike.
+static void PostPass(unsigned int fbo, Texture2D dst, Shader sh, Texture2D src, int extraLoc, Texture2D extra)
+{
+    BeginTextureMode((RenderTexture2D){ fbo, dst, { 0 } });
+    rlSetBlendFactors(1, 0, 0x8006);    // replace: glBlendFunc(ONE, ZERO)
+    BeginBlendMode(BLEND_CUSTOM);
+    BeginShaderMode(sh);
+    if (extraLoc >= 0 && extra.id) SetShaderValueTexture(sh, extraLoc, extra);
+    DrawTexturePro(src, (Rectangle){ 0, 0, (float)src.width, (float)-src.height }, (Rectangle){ 0, 0, (float)dst.width, (float)dst.height }, (Vector2){ 0, 0 }, 0, WHITE);
+    EndShaderMode();
+    EndBlendMode();
+    EndTextureMode();
+}
+
+// SSAO into post.ao from the view's depth; false if it is off
+static bool RunSsao(void)
+{
+    if (!postFx.ssao || !viewProjSet || !hdr.depth.id || postFx.ssaoIntensity <= 0) return false;
+    EnsurePost(true, false);
+    if (!post.aoFbo) return false;
+    Shader sh = progs[PR_SSAO].sh, bl = progs[PR_AOBLUR].sh;
+    Vector2 texel = { 1.0f/hdr.w, 1.0f/hdr.h }, nf = { (float)MAIN_NEAR, (float)MAIN_FAR };
+    SetShaderValue(sh, locSsaoTexel, &texel, SHADER_UNIFORM_VEC2);
+    SetShaderValue(sh, locSsaoTanHalf, &viewTanHalf, SHADER_UNIFORM_VEC2);
+    SetShaderValue(sh, locSsaoNearFar, &nf, SHADER_UNIFORM_VEC2);
+    SetShaderValue(sh, locSsaoRadius, &postFx.ssaoRadius, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(sh, locSsaoIntensity, &postFx.ssaoIntensity, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(sh, locSsaoSamples, &postFx.ssaoSamples, SHADER_UNIFORM_INT);
+    SetShaderValue(sh, locSsaoFade, &postFx.ssaoDistance, SHADER_UNIFORM_FLOAT);
+    PostPass(post.aoRawFbo, post.aoRaw, sh, hdr.depth, -1, (Texture2D){ 0 });
+    SetShaderValue(bl, locBlurTexel, &texel, SHADER_UNIFORM_VEC2);
+    SetShaderValue(bl, locBlurNearFar, &nf, SHADER_UNIFORM_VEC2);
+    PostPass(post.aoFbo, post.ao, bl, post.aoRaw, locBlurDepth, hdr.depth);
+    return true;
+}
+
+// Bloom into post.up[0] (half size, exposed); false if it is off
+static bool RunBloom(void)
+{
+    if (!postFx.bloom || postFx.bloomIntensity <= 0) return false;
+    EnsurePost(false, true);
+    if (post.levels < 2) return false;
+    Shader dn = progs[PR_BLOOMDOWN].sh, up = progs[PR_BLOOMUP].sh;
+    SetShaderValue(dn, locDownExposure, &exposure, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(dn, locDownThreshold, &postFx.bloomThreshold, SHADER_UNIFORM_FLOAT);
+    for (int i = 0; i < post.levels; i++)
+    {
+        Texture2D src = i == 0 ? hdr.color : post.down[i - 1];
+        Vector2 texel = { 1.0f/src.width, 1.0f/src.height };
+        int first = i == 0 ? 1 : 0;
+        SetShaderValue(dn, locDownTexel, &texel, SHADER_UNIFORM_VEC2);
+        SetShaderValue(dn, locDownFirst, &first, SHADER_UNIFORM_INT);
+        PostPass(post.downFbo[i], post.down[i], dn, src, -1, (Texture2D){ 0 });
+    }
+    SetShaderValue(up, locUpSpread, &postFx.bloomSpread, SHADER_UNIFORM_FLOAT);
+    for (int i = post.levels - 2; i >= 0; i--)
+    {
+        Texture2D src = i == post.levels - 2 ? post.down[i + 1] : post.up[i + 1];
+        Vector2 texel = { 1.0f/src.width, 1.0f/src.height };
+        SetShaderValue(up, locUpTexel, &texel, SHADER_UNIFORM_VEC2);
+        PostPass(post.upFbo[i], post.up[i], up, src, locUpCurrent, post.down[i]);
+    }
+    return true;
 }
 
 Rectangle Render_ViewBegin(Rectangle view)
@@ -237,6 +377,7 @@ Rectangle Render_ViewBegin(Rectangle view)
         }
     hdrView = view;
     hdrActive = true;
+    viewProjSet = false;
     bound = (RenderTexture2D){ hdr.samples ? hdr.msaaFbo : hdr.fbo, { 0, w, h, 1, 0 }, { 0 } };
     boundSet = true;
     BeginTextureMode(bound);
@@ -254,18 +395,40 @@ void Render_ViewEnd(void)
     {
         rlBindFramebuffer(RL_READ_FRAMEBUFFER, hdr.msaaFbo);
         rlBindFramebuffer(RL_DRAW_FRAMEBUFFER, hdr.fbo);
-        rlBlitFramebuffer(0, 0, hdr.w, hdr.h, 0, 0, hdr.w, hdr.h, GL_COLOR_BUFFER_BIT_);
+        bool ssao = postFx.ssao && viewProjSet;     // depth only when SSAO reads it
+        rlBlitFramebuffer(0, 0, hdr.w, hdr.h, 0, 0, hdr.w, hdr.h, GL_COLOR_BUFFER_BIT_ | (ssao ? GL_DEPTH_BUFFER_BIT_ : 0));
         rlBindFramebuffer(GL_FRAMEBUFFER_, 0);
     }
     hdrActive = false;
+    int useAo = RunSsao() ? 1 : 0, useBloom = RunBloom() ? 1 : 0;
+    viewProjSet = false;
     bound = target;
     boundSet = targetSet;
     if (targetSet) BeginTextureMode(target);
     SetShaderValue(postShader, locExposure, &exposure, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(postShader, locUseAo, &useAo, SHADER_UNIFORM_INT);
+    SetShaderValue(postShader, locUseBloom, &useBloom, SHADER_UNIFORM_INT);
+    SetShaderValue(postShader, locBloomIntensity, &postFx.bloomIntensity, SHADER_UNIFORM_FLOAT);
     BeginShaderMode(postShader);
+    if (useAo) SetShaderValueTexture(postShader, locAoTex, post.ao);
+    if (useBloom) SetShaderValueTexture(postShader, locBloomTex, post.up[0]);
     DrawTexturePro(hdr.color, (Rectangle){ 0, 0, (float)hdr.w, (float)-hdr.h }, hdrView, (Vector2){ 0, 0 }, 0, WHITE);
     EndShaderMode();
 }
+
+void Render_SetPostFx(const PostFx *fx)
+{
+    postFx = fx ? *fx : (PostFx){ 0 };
+    postFx.bloomIntensity = fmaxf(postFx.bloomIntensity, 0.0f);
+    postFx.bloomThreshold = fmaxf(postFx.bloomThreshold, 0.0f);
+    postFx.bloomSpread = Clamp(postFx.bloomSpread, 0.0f, 1.0f);
+    postFx.ssaoRadius = fmaxf(postFx.ssaoRadius, 0.01f);
+    postFx.ssaoIntensity = fmaxf(postFx.ssaoIntensity, 0.0f);
+    postFx.ssaoSamples = postFx.ssaoSamples < 4 ? 4 : (postFx.ssaoSamples > 64 ? 64 : postFx.ssaoSamples);
+    if (postFx.ssaoDistance <= 0) postFx.ssaoDistance = 200;
+}
+
+PostFx Render_PostFx(void) { return postFx; }
 
 bool Render_ViewActive(void) { return hdrActive; }
 void Render_SetExposure(float e) { exposure = fmaxf(e, 0.0f); }
@@ -668,6 +831,26 @@ static unsigned int LoadShadowDepth(int size)
     return id;
 }
 
+// The HDR view's depth: 24 bits like its multisampled buffer (a depth blit needs matching formats),
+// read by SSAO with nearest filtering
+#define GL_DEPTH_COMPONENT24_ID    0x81A6
+#define GL_UNSIGNED_INT_ID         0x1405
+static unsigned int LoadViewDepth(int w, int h)
+{
+    unsigned int id = 0;
+    glGenTextures(1, &id);
+    if (!id) return 0;
+    rlActiveTextureSlot(0);
+    rlEnableTexture(id);
+    glTexImage2D(GL_TEXTURE_2D_ID, 0, GL_DEPTH_COMPONENT24_ID, w, h, 0, GL_DEPTH_COMPONENT_ID, GL_UNSIGNED_INT_ID, NULL);
+    glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_WRAP_S_ID, GL_CLAMP_TO_EDGE_ID);
+    glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_WRAP_T_ID, GL_CLAMP_TO_EDGE_ID);
+    rlDisableTexture();
+    rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    return id;
+}
+
 static void ShadowCompareMode(unsigned int depthTex)
 {
     rlActiveTextureSlot(0);
@@ -733,7 +916,17 @@ static void FetchLocations(int i)
         progs[i].sh.locs[SHADER_LOC_MAP_BRDF] = L("brdfLut");
         break;
     case PR_DEPTH: locDepthAlphaMode = L("alphaMode"); locDepthAlphaCutoff = L("alphaCutoff"); break;
-    case PR_POST: locExposure = L("exposure"); break;
+    case PR_POST:
+        locExposure = L("exposure"); locUseAo = L("useAo"); locUseBloom = L("useBloom");
+        locBloomIntensity = L("bloomIntensity"); locAoTex = L("aoTex"); locBloomTex = L("bloomTex");
+        break;
+    case PR_SSAO:
+        locSsaoTexel = L("texel"); locSsaoTanHalf = L("tanHalf"); locSsaoNearFar = L("nearFar"); locSsaoRadius = L("radius");
+        locSsaoIntensity = L("intensity"); locSsaoSamples = L("samples"); locSsaoFade = L("fadeDistance");
+        break;
+    case PR_AOBLUR: locBlurTexel = L("texel"); locBlurNearFar = L("nearFar"); locBlurDepth = L("depthTex"); break;
+    case PR_BLOOMDOWN: locDownTexel = L("texel"); locDownFirst = L("firstLevel"); locDownExposure = L("exposure"); locDownThreshold = L("threshold"); break;
+    case PR_BLOOMUP: locUpTexel = L("texel"); locUpSpread = L("spread"); locUpCurrent = L("current"); break;
     case PR_BRDF: locBrdfSize = L("size"); break;
     case PR_SKY: locSkySize = L("size"); locSkyTop = L("skyTop"); locSkyHorizon = L("skyHorizon"); skyTopMade = (Vector3){ -1, -1, -1 }; break;
     }
@@ -846,6 +1039,7 @@ void Render_Shutdown(void)
 {
     if (shadowRT.id > 0) rlUnloadFramebuffer(shadowRT.id);
     FreeHdr();
+    FreePost();
     for (int i = 0; i < PR_COUNT; i++) { if (progs[i].sh.id && progs[i].sh.id != rlGetShaderIdDefault()) UnloadShader(progs[i].sh); progs[i].sh = (Shader){ 0 }; }
     if (brdfFbo) rlUnloadFramebuffer(brdfFbo);
     if (skyFbo) rlUnloadFramebuffer(skyFbo);
@@ -1036,6 +1230,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     double aspect = r.width/(double)fmaxf(r.height, 1.0f);
     double top = MAIN_NEAR*tan(cam.fovy*0.5*DEG2RAD), right = top*aspect;
     rlFrustum(-right, right, -top, top, MAIN_NEAR, MAIN_FAR);
+    if (hdrActive) { viewTanHalf = (Vector2){ (float)(right/MAIN_NEAR), (float)(top/MAIN_NEAR) }; viewProjSet = true; }
     rlMatrixMode(RL_MODELVIEW);
     rlLoadIdentity();
     Matrix view = MatrixLookAt(cam.position, cam.target, cam.up);

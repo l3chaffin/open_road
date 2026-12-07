@@ -1,6 +1,7 @@
 // Render test: frames drawn into the hidden window and into an offscreen target (Render_BeginTarget)
 // match, and the shadow pass works in both (it binds its own framebuffer, then must return to the
-// target), and a textured glTF draws its texture in its own batch. The start of the reference-image checks
+// target), and a textured glTF draws its texture in its own batch. The Environment's post effects:
+// SSAO darkens the ground at a box's foot, bloom spreads the bright sky, and both turn off cleanly. The start of the reference-image checks
 // the PBR work will grow. Cascaded shadows reach far from the point the lights center on.
 #include "test.h"
 #include "scene_internal.h"
@@ -375,6 +376,47 @@ int main(void)
     }
     CHECK(wallLum[1] < wallLum[0]*0.8f, "a terrain seen from behind by the sun casts its shadow (%.0f, %.0f without)", wallLum[1], wallLum[0]);
     remove(Data_Path("scripts/_wall.lua"));
+
+    // Post effects from the scene's Environment (Play_RenderView passes them to Render_SetPostFx)
+    Scene_Clear();
+    root = Scene_Create(CLS_NODE3D, -1);
+    ground = Scene_Create(CLS_SHAPE, root);
+    Scene_Get(ground)->pos = (Vector3){ 0, -0.05f, 0 };
+    SHAPE_DATA(Scene_Get(ground))->size = (Vector3){ 400, 0.1f, 400 };
+    SHAPE_DATA(Scene_Get(ground))->color = (Color){ 120, 120, 120, 255 };
+    int box = Scene_Create(CLS_SHAPE, root);
+    Scene_Get(box)->pos = (Vector3){ 0, 1, 0 };
+    SHAPE_DATA(Scene_Get(box))->size = (Vector3){ 2, 2, 2 };
+    int envNode = Scene_Create(CLS_ENVIRONMENT, root);
+    EnvironmentData *ed = ENVIRONMENT_DATA(Scene_Get(envNode));
+    ed->clouds = 0;
+    Scene_Sync();
+    CHECK(ed->bloom && ed->ssao, "a new Environment has bloom and SSAO on");
+    cam = (Camera3D){ { 0, 2.5f, 6 }, { 0, 0.3f, 0 }, { 0, 1, 0 }, 50, CAMERA_PERSPECTIVE };
+    Vector2 footP = GetWorldToScreenEx((Vector3){ 0, 0, 1.08f }, cam, W, H);       // ground just in front of the box
+    Vector2 openP = GetWorldToScreenEx((Vector3){ 2.6f, 0, 0.5f }, cam, W, H);      // ground well away from it
+    ed->bloom = false; ed->ssao = false;
+    Image plain = Frame(false, rt);
+    ed->ssao = true;
+    Image ao = Frame(false, rt);
+    float footOff = LumAt(plain, (int)footP.x, (int)footP.y), footOn = LumAt(ao, (int)footP.x, (int)footP.y);
+    float openOff = LumAt(plain, (int)openP.x, (int)openP.y), openOn = LumAt(ao, (int)openP.x, (int)openP.y);
+    CHECK(footOn < footOff*0.9f, "SSAO darkens the ground at the box's foot (%.0f -> %.0f)", footOff, footOn);
+    CHECK(openOn > openOff*0.95f, "SSAO leaves open ground alone (%.0f -> %.0f)", openOff, openOn);
+    CHECK(LumAt(ao, W/2, 6) > LumAt(plain, W/2, 6) - 1, "SSAO leaves the sky alone");
+    ed->ssao = false; ed->bloom = true; ed->bloomThreshold = 0.5f; ed->bloomIntensity = 1.0f;
+    Image bloom = Frame(false, rt);
+    int bloomDiff = Differ(plain, bloom, 2);
+    float skyOff = 0, skyOn = 0;
+    for (int x = 20; x < W - 20; x += 10) { skyOff += LumAt(plain, x, 4); skyOn += LumAt(bloom, x, 4); }
+    CHECK(bloomDiff > W*H/10 && skyOn > skyOff, "bloom brightens the bright sky (%d pixels change)", bloomDiff);
+    ed->bloom = false;
+    Image fxOff = Frame(false, rt);
+    CHECK(Differ(plain, fxOff, 1) == 0, "turning the effects off restores the frame");
+    PostFx fx = Render_PostFx();
+    CHECK(!fx.bloom && !fx.ssao, "Render_PostFx follows the Environment");
+    UnloadImage(plain); UnloadImage(ao); UnloadImage(bloom); UnloadImage(fxOff);
+    Render_SetPostFx(NULL);
 
     UnloadRenderTexture(rt);
     return Test_Close("render_test");

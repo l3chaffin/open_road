@@ -135,6 +135,15 @@ static const PropDesc propsEnv[] = {
     { "physical_units", "Physical Units", PT_BOOL, PROP_OFFSET(EnvironmentData, physicalUnits), 0, 0, 0, NULL, 0, 0 },
     { "exposure_compensation", "Exposure Compensation (EV)", PT_FLOAT, PROP_OFFSET(EnvironmentData, exposureComp), -6, 6, 0.1f, NULL, 0, 0 },
     { "min_ev", "Min EV (night)", PT_FLOAT, PROP_OFFSET(EnvironmentData, minEv), -6, 16, 0.1f, NULL, 0, 0 },
+    { "bloom", "Bloom", PT_BOOL, PROP_OFFSET(EnvironmentData, bloom), 0, 0, 0, NULL, 0, 0 },
+    { "bloom_intensity", "Bloom Intensity", PT_FLOAT, PROP_OFFSET(EnvironmentData, bloomIntensity), 0, 4, 0.01f, NULL, 0, 0 },
+    { "bloom_threshold", "Bloom Threshold", PT_FLOAT, PROP_OFFSET(EnvironmentData, bloomThreshold), 0, 10, 0.05f, NULL, 0, 0 },
+    { "bloom_spread", "Bloom Spread", PT_FLOAT, PROP_OFFSET(EnvironmentData, bloomSpread), 0, 1, 0.01f, NULL, 0, 0 },
+    { "ssao", "SSAO", PT_BOOL, PROP_OFFSET(EnvironmentData, ssao), 0, 0, 0, NULL, 0, 0 },
+    { "ssao_radius", "SSAO Radius", PT_FLOAT, PROP_OFFSET(EnvironmentData, ssaoRadius), 0.05f, 10, 0.05f, NULL, 0, 0 },
+    { "ssao_intensity", "SSAO Intensity", PT_FLOAT, PROP_OFFSET(EnvironmentData, ssaoIntensity), 0, 4, 0.05f, NULL, 0, 0 },
+    { "ssao_samples", "SSAO Samples", PT_INT, PROP_OFFSET(EnvironmentData, ssaoSamples), 4, 64, 1, NULL, 0, 0 },
+    { "ssao_distance", "SSAO Distance", PT_FLOAT, PROP_OFFSET(EnvironmentData, ssaoDistance), 10, 2500, 5, NULL, 0, 0 },
     { "clouds", "Clouds", PT_INT, PROP_OFFSET(EnvironmentData, clouds), 0, 300, 1, NULL, 0, 0 },
     { "cloud_seed", "Cloud Seed", PT_INT, PROP_OFFSET(EnvironmentData, cloudSeed), 0, 1000000, 1, NULL, 0, 0 },
     { "cloud_height", "Cloud Height", PT_FLOAT, PROP_OFFSET(EnvironmentData, cloudHeight), 0, 5000, 1, NULL, 0, 0 },
@@ -147,11 +156,13 @@ static void EnvDefaults(void *data)
     d->startHour = 15; d->dayMinutes = 12; d->timeFlows = true; d->fogDensity = 0.0021f;
     d->sunIntensity = 1; d->ambientIntensity = 1;
     d->physicalUnits = false; d->exposureComp = 0; d->minEv = 2;
+    d->bloom = true; d->bloomIntensity = 0.35f; d->bloomThreshold = 1.0f; d->bloomSpread = 0.7f;
+    d->ssao = true; d->ssaoRadius = 0.75f; d->ssaoIntensity = 1.2f; d->ssaoSamples = 16; d->ssaoDistance = 200;
     d->clouds = 40; d->cloudSeed = 777; d->cloudHeight = 160; d->cloudSpread = 700;
 }
 
 const ComponentInfo Engine_EnvironmentComponent = {
-    .name = "Environment", .desc = "Time of day, fog, light levels and clouds for the play session. The first visible one is used. Physical Units: real light levels (lux, candela) with automatic exposure.",
+    .name = "Environment", .desc = "Time of day, fog, light levels and clouds for the play session. The first visible one is used. Physical Units: real light levels (lux, candela) with automatic exposure. Bloom and SSAO: post effects of the view.",
     .size = sizeof(EnvironmentData), .props = propsEnv, .propCount = sizeof(propsEnv)/sizeof(propsEnv[0]), .addable = false, .defaults = EnvDefaults, .icon = "sun",
 };
 

@@ -303,6 +303,23 @@ void Render_ViewEnd(void);
 bool Render_ViewActive(void);
 void Render_SetExposure(float e);         // multiplies the HDR view before the tone curve (default 1)
 float Render_Exposure(void);
+// Post effects of the HDR view, applied by Render_ViewEnd (all off by default; Play_RenderView sets
+// them from the scene's Environment). Bloom: the exposed image above a threshold, blurred over a
+// chain of half-size levels and added back. SSAO: ambient occlusion from the view's depth (normal-
+// oriented hemisphere samples, normals rebuilt from depth), darkening creases and contact spots.
+typedef struct PostFx {
+    bool bloom;
+    float bloomIntensity;   // how much of the blurred light is added (0..)
+    float bloomThreshold;   // exposed brightness where bloom starts (soft knee below it)
+    float bloomSpread;      // 0..1: how much the wider levels count (larger, softer glow)
+    bool ssao;
+    float ssaoRadius;       // world units around a point searched for occluders
+    float ssaoIntensity;    // power on the occlusion: 0 none, 1 as measured, more darker
+    int ssaoSamples;        // samples per pixel (4..64)
+    float ssaoDistance;     // fades out toward this view distance (fog and far terrain)
+} PostFx;
+void Render_SetPostFx(const PostFx *fx);  // NULL: all off
+PostFx Render_PostFx(void);
 // The engine's shaders (lit, depth, post, unlit, brdf, skyspec) are compiled in; a project overrides one
 // with a file of the same name in its shaders/ folder (lit.vs, lit.fs, ...). Reloads overrides that
 // changed (Res_PollChanges calls it); a file that does not compile keeps the shader as it was.
@@ -1122,6 +1139,12 @@ typedef struct EnvironmentData {
     bool physicalUnits;
     float exposureComp;         // EV added to the automatic exposure (+1: twice as bright)
     float minEv;                // the darkest scenes (night) are exposed no further than this EV100
+    // Post effects (Render_SetPostFx)
+    bool bloom;
+    float bloomIntensity, bloomThreshold, bloomSpread;
+    bool ssao;
+    float ssaoRadius, ssaoIntensity, ssaoDistance;
+    int ssaoSamples;
     int clouds;                 // number of cloud clusters
     int cloudSeed;
     float cloudHeight;          // meters above the node

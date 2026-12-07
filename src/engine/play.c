@@ -92,6 +92,13 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter
     float glow = SmoothStep01(0.25f, 0.7f, env->night);
     Scene_AddLights(env, lightCenter, glow, 160);
 
+    const EnvironmentData *ed = Scene_Environment();
+    PostFx fx = { 0 };
+    if (ed)
+        fx = (PostFx){ ed->bloom, ed->bloomIntensity, ed->bloomThreshold, ed->bloomSpread,
+                       ed->ssao, ed->ssaoRadius, ed->ssaoIntensity, ed->ssaoSamples, ed->ssaoDistance };
+    Render_SetPostFx(&fx);
+
     Rectangle tv = Render_ViewBegin(view);
     int cascades = Render_ShadowCascades(cam, view.width/fmaxf(view.height, 1.0f), env->sunDir);
     for (int i = 0; i < cascades; i++)
