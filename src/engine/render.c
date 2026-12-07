@@ -857,6 +857,20 @@ void Render_Shutdown(void)
 
 bool Render_InShadowPass(void) { return inShadow; }
 
+// Depth clamp (GL 3.2) in the shadow passes: a caster nearer the sun than the light camera's near
+// plane is flattened onto it instead of clipped, so it still shadows everything behind it. A low sun
+// throws mountain shadows hundreds of units long, from casters far behind any fixed near plane.
+#define GL_DEPTH_CLAMP 0x864F
+static void DepthClamp(bool on)
+{
+    typedef void (*GlCap)(unsigned int);
+    static GlCap enable, disable;
+    if (!enable) { enable = (GlCap)rlGetProcAddress("glEnable"); disable = (GlCap)rlGetProcAddress("glDisable"); }
+    rlDrawRenderBatchActive();
+    if (on && enable) enable(GL_DEPTH_CLAMP);
+    else if (!on && disable) disable(GL_DEPTH_CLAMP);
+}
+
 // A map of extent world units across around center, the sun shining along d; snapped to its texels
 // (in light space) so it does not shimmer as the center moves
 static ShadowMap MakeShadowMap(Vector3 center, Vector3 sunDir, float extent, Vector4 rect, float reach)
@@ -928,6 +942,7 @@ void Render_ShadowBeginCascade(int i)
     rlMultMatrixf(MatrixToFloat(view));
     rlEnableDepthTest();
     Cull3D(true);
+    DepthClamp(true);
     inShadow = true;
     shadowCur = i;
 }
@@ -943,6 +958,7 @@ void Render_ShadowEnd(void)
 {
     EndMode3D();
     Cull3D(false);
+    DepthClamp(false);
     EndTextureMode();                   // rebinds the screen...
     if (boundSet) BeginTextureMode(bound);      // ...so go back to the target the passes draw into
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
@@ -1044,7 +1060,8 @@ bool Render_BoxVisible(BoundingBox b)
     Vector3 c = Vector3Scale(Vector3Add(b.min, b.max), 0.5f), e = Vector3Scale(Vector3Subtract(b.max, b.min), 0.5f);
     if (inShadow)
     {
-        // In the map's square sideways, and between the sun and the part of the view the map covers
+        // In the map's square sideways, and not past the part of the view the map covers (any distance
+        // toward the sun counts: depth clamp keeps casters in front of the near plane)
         if (shadowCur < 0) return true;
         const ShadowMap *m = &shadowMaps[shadowCur];
         Vector3 rel = Vector3Subtract(c, m->center);
@@ -1054,7 +1071,7 @@ bool Render_BoxVisible(BoundingBox b)
         if (fabsf(Vector3DotProduct(rel, m->ry)) > h + REACH(m->ry)) return false;
         float along = Vector3DotProduct(rel, m->d), rd = REACH(m->d);
         #undef REACH
-        return along - rd <= m->reach && along + rd >= -SHADOW_BACK;
+        return along - rd <= m->reach;
     }
     if (!frustumSet) return true;
     for (int i = 0; i < 6; i++)

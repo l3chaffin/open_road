@@ -32,9 +32,14 @@ static void TerrainDraw(const Object *o, const void *data, Matrix world)
     (void)world;
     const TerrainState *t = World_TerrainOf(o->id);
     if (!t || !t->mesh.vertexCount) return;
-    if (Render_InShadowPass() && !((const TerrainData *)data)->castShadow) return;
+    bool shadow = Render_InShadowPass();
+    if (shadow && !((const TerrainData *)data)->castShadow) return;
     SetMat(0.05f, 12.0f, 0.0f, (Vector3){ 0 });
+    // The terrain is an open surface: where it rises to its edge (the sample's mountain ring), the
+    // sun sees it from behind, with no slope beyond to catch the light. Both sides cast.
+    if (shadow) Render_SetDoubleSided(true);
     DrawPart(t->mesh, MatrixIdentity(), WHITE);
+    if (shadow) Render_SetDoubleSided(false);
 }
 
 static void TerrainDescribe(const Object *o, const void *data, char *buf, int size)

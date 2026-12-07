@@ -310,6 +310,72 @@ int main(void)
     CHECK(os < ou*0.8f, "a caster out of view still casts its shadow (shadow %.0f, sun %.0f)", os, ou);
     UnloadImage(outOfView);
 
+    // A caster far toward the sun, past the light camera's near plane (a low sun's mountain): the cull
+    // keeps it and it still shadows open ground (depth clamp). Sampled at the screen's center, the
+    // camera's target, before and after adding it.
+    Vector3 open = { 60, 0, 60 };
+    Vector3 farPt = Vector3Subtract(open, Vector3Scale(env.sunDir, 700));
+    cam = (Camera3D){ Vector3Add(open, (Vector3){ 0, 20, 20 }), open, { 0, 1, 0 }, 50, CAMERA_PERSPECTIVE };
+    BeginDrawing();
+    ClearBackground(BLACK);
+    Play_RenderView(cam, (Rectangle){ 0, 0, W, H }, &env, cam.position);
+    Image beforeFar = LoadImageFromScreen();
+    EndDrawing();
+    int distant = Scene_Create(CLS_SHAPE, root);
+    Scene_Get(distant)->pos = farPt;
+    SHAPE_DATA(Scene_Get(distant))->size = (Vector3){ 30, 30, 30 };
+    Scene_Sync();
+    BeginDrawing();
+    Render_ShadowCascades(cam, (float)W/H, env.sunDir);
+    bool castFar = true;
+    for (int i = 0; i < SHADOW_CASCADES; i++)
+    {
+        Render_ShadowBeginCascade(i);
+        castFar = castFar && Render_BoxVisible((BoundingBox){ Vector3Subtract(farPt, (Vector3){ 15, 15, 15 }), Vector3Add(farPt, (Vector3){ 15, 15, 15 }) });
+        Render_ShadowEnd();
+    }
+    EndDrawing();
+    BeginDrawing();
+    ClearBackground(BLACK);
+    Play_RenderView(cam, (Rectangle){ 0, 0, W, H }, &env, cam.position);
+    Image afterFar = LoadImageFromScreen();
+    EndDrawing();
+    float litOpen = LumAt(beforeFar, W/2, H/2), shadedOpen = LumAt(afterFar, W/2, H/2);
+    CHECK(castFar, "every map keeps a caster 700 units toward the sun");
+    CHECK(shadedOpen < litOpen*0.8f, "a caster 700 units toward the sun still casts its shadow (%.0f, %.0f in sun)", shadedOpen, litOpen);
+    UnloadImage(beforeFar);
+    UnloadImage(afterFar);
+
+    // A terrain that rises to its edge toward the sun (the sample's mountain ring): the sun sees only
+    // its back faces, and it still shades the flat ground in front of it. Sampled at the screen's
+    // center with the terrain casting and not.
+    Scene_Clear();
+    root = Scene_Create(CLS_NODE3D, -1);
+    Vector3 sunFlat = Vector3Normalize((Vector3){ -env.sunDir.x, 0, -env.sunDir.z });
+    SaveFileText(Data_Path("scripts/_wall.lua"), TextFormat(
+        "function height(node, x, z) local d = x * %.4f + z * %.4f - 20 return d > 0 and d * 4 or 0 end\n", sunFlat.x, sunFlat.z));
+    int wall = Scene_Create(CLS_TERRAIN, root);
+    TerrainData *wd = TERRAIN_DATA(Scene_Get(wall));
+    snprintf(wd->path, OBJ_NAME, "scripts/_wall.lua");
+    wd->size = 100; wd->resolution = 100;
+    Scene_Sync();
+    Vector3 foot = Vector3Scale(sunFlat, -10);                  // flat ground 30 m in front of the wall
+    cam = (Camera3D){ Vector3Add(foot, Vector3Add(Vector3Scale(sunFlat, -12), (Vector3){ 0, 8, 0 })), foot, { 0, 1, 0 }, 50, CAMERA_PERSPECTIVE };
+    float wallLum[2];
+    for (int k = 0; k < 2; k++)
+    {
+        wd->castShadow = k == 1;
+        BeginDrawing();
+        ClearBackground(BLACK);
+        Play_RenderView(cam, (Rectangle){ 0, 0, W, H }, &env, cam.position);
+        Image wi = LoadImageFromScreen();
+        EndDrawing();
+        wallLum[k] = LumAt(wi, W/2, H/2);
+        UnloadImage(wi);
+    }
+    CHECK(wallLum[1] < wallLum[0]*0.8f, "a terrain seen from behind by the sun casts its shadow (%.0f, %.0f without)", wallLum[1], wallLum[0]);
+    remove(Data_Path("scripts/_wall.lua"));
+
     UnloadRenderTexture(rt);
     return Test_Close("render_test");
 }
