@@ -26,6 +26,17 @@ int World_ControlPoints(int id, Vector3 *out, int max)
     return m;
 }
 
+// Resizes the samples to cap (*p keeps its samples if that fails; a failed grow frees them: false)
+static bool GrowPoints(Vector3 **p, int *cap, int newCap)
+{
+    Vector3 *q = (Vector3 *)realloc(*p, sizeof(Vector3)*newCap);
+    if (q) { *p = q; *cap = newCap; return true; }
+    if (newCap < *cap) return true;     // shrinking failed: the larger block still holds them
+    free(*p); *p = NULL;
+    TraceLog(LOG_WARNING, "PATH: out of memory");
+    return false;
+}
+
 void World_Resample(PathState *ps, const PathData *d, const Vector3 *pts, int m)
 {
     free(ps->p); free(ps->s);
@@ -37,6 +48,7 @@ void World_Resample(PathState *ps, const PathData *d, const Vector3 *pts, int m)
     float spacing = fmaxf(d->spacing, 0.25f);
     int segs = closed ? m : m - 1, cap = 64, n = 0;
     Vector3 *p = (Vector3 *)malloc(sizeof(Vector3)*cap);
+    if (!p) { TraceLog(LOG_WARNING, "PATH: out of memory"); return; }
     for (int k = 0; k < segs; k++)
     {
         Vector3 p0 = pts[closed ? (k - 1 + m) % m : (k > 0 ? k - 1 : 0)], p1 = pts[k], p2 = pts[(k + 1) % m];
@@ -46,12 +58,14 @@ void World_Resample(PathState *ps, const PathData *d, const Vector3 *pts, int m)
         if (steps > 100000) steps = 100000;
         for (int j = 0; j < steps; j++)
         {
-            if (n >= cap) { cap *= 2; p = (Vector3 *)realloc(p, sizeof(Vector3)*cap); }
+            if (n >= cap && !GrowPoints(&p, &cap, cap*2)) return;
             p[n++] = CatmullRom(p0, p1, p2, p3, (float)j/steps);
         }
     }
-    if (!closed) { if (n >= cap) { cap++; p = (Vector3 *)realloc(p, sizeof(Vector3)*cap); } p[n++] = pts[m - 1]; }
+    if (!closed) { if (n >= cap && !GrowPoints(&p, &cap, cap + 1)) return; p[n++] = pts[m - 1]; }
+    if (n < cap) GrowPoints(&p, &cap, n);           // kept with the path: no unused room
     float *s = (float *)malloc(sizeof(float)*n);
+    if (!s) { free(p); TraceLog(LOG_WARNING, "PATH: out of memory"); return; }
     s[0] = 0;
     for (int i = 1; i < n; i++) s[i] = s[i - 1] + Dist2D(p[i], p[i - 1]);
     float length = s[n - 1] + (closed ? Dist2D(p[n - 1], p[0]) : 0);
@@ -65,7 +79,7 @@ void World_Resample(PathState *ps, const PathData *d, const Vector3 *pts, int m)
         if (w > 0)
         {
             float *tmp = (float *)malloc(sizeof(float)*n);
-            for (int pass = 0; pass < SMOOTH_PASSES; pass++)
+            for (int pass = 0; tmp && pass < SMOOTH_PASSES; pass++)
             {
                 for (int i = 0; i < n; i++)
                 {
@@ -227,6 +241,7 @@ void World_BuildRoad(PathState *ps)
         }
         if (d->centerLine.a > 0 && fmodf(ps->s[i], 7.0f) < 3.5f) Strip(&b, ps, i, -0.1f, 0.1f, 0.13f, d->centerLine, 1);
     }
-    ps->mesh = MB_Build(&b);
+    MB_DropTangents(&b);                // drawn without a normal map
+    ps->mesh = MB_BuildGpuOnly(&b);     // only drawn
 }
 

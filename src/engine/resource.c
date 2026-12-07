@@ -284,8 +284,8 @@ const ModelRes *Res_Model(const char *path)
 {
     for (int i = 0; i < modelCount; i++) if (strcmp(models[i]->path, path) == 0) return models[i];
     static ModelRes overflow;           // used only when the cache is full
-    ModelRes *r = modelCount < MAX_MODEL_RES ? (ModelRes *)calloc(1, sizeof(ModelRes)) : &overflow;
-    if (r == &overflow) TraceLog(LOG_WARNING, "RES: model cache full (%d files)", MAX_MODEL_RES);
+    ModelRes *r = modelCount < MAX_MODEL_RES ? (ModelRes *)calloc(1, sizeof(ModelRes)) : NULL;
+    if (!r) { r = &overflow; TraceLog(LOG_WARNING, "RES: model cache full (%d files) or out of memory", MAX_MODEL_RES); }
     else models[modelCount++] = r;
     snprintf(r->path, OBJ_NAME, "%s", path);
     Load(r);

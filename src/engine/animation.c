@@ -198,7 +198,13 @@ static void BuildParts(AnimState *st)
     st->skP = (float *)malloc(sizeof(float)*3*r->mesh.count);
     st->skN = (float *)malloc(sizeof(float)*3*r->mesh.count);
     st->skT = (float *)malloc(sizeof(float)*3*r->mesh.count);
-    if (!st->parts || !st->skP || !st->skN || !st->skT) return;
+    if (!st->parts || !st->skP || !st->skN || !st->skT)
+    {
+        // Out of memory: drawn unskinned (UpdateMesh sees no parts); freed now so a retry cannot leak them
+        free(st->parts); free(st->skP); free(st->skN); free(st->skT);
+        st->parts = NULL; st->skP = st->skN = st->skT = NULL;
+        return;
+    }
     for (int k = 0; k < n; k++)
     {
         SkinPart *p = &st->parts[k];

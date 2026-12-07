@@ -31,7 +31,17 @@ static int BadTris(const float *pos, const float *nrm, int count)
     return bad;
 }
 
-static int BadMesh(Mesh m) { return m.indices ? -1 : BadTris(m.vertices, m.normals, m.vertexCount); }
+// A GPU-only mesh (no CPU copy: terrain, roads) is read back from its buffers; -1 if it cannot be checked
+static int BadMesh(Mesh m)
+{
+    if (m.indices) return -1;
+    if (m.vertices) return BadTris(m.vertices, m.normals, m.vertexCount);
+    MeshBuilder b;
+    if (!MB_ReadBack(m, &b)) return -1;
+    int bad = BadTris(b.pos, b.nrm, b.count);
+    MB_Free(&b);
+    return bad;
+}
 static int BadBuilder(const MeshBuilder *b) { return BadTris(b->pos, b->nrm, b->count); }
 
 // Every node's built geometry (local space)

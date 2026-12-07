@@ -31,14 +31,17 @@ int playSnapGeneration = 0;      // Scene_Generation when play started: changes 
 static char playSnapPath[OBJ_NAME];
 bool playLoadWarned = false;
 
-static void TakePlaySnapshot(void)
+// False if out of memory: without a snapshot the scene could not be put back after playing
+static bool TakePlaySnapshot(void)
 {
     playSnapGeneration = Scene_Generation();
     snprintf(playSnapPath, sizeof(playSnapPath), "%s", Scene_Path());
     playLoadWarned = false;
     playSnapCount = Scene_Capacity();
     playSnap = (Object *)calloc(playSnapCount ? playSnapCount : 1, sizeof(Object));
+    if (!playSnap) { playSnapCount = 0; return false; }
     for (int i = 0; i < playSnapCount; i++) Obj_CopyInto(&playSnap[i], Scene_Slot(i));
+    return true;
 }
 
 static void RestorePlaySnapshot(void)
@@ -74,7 +77,7 @@ void PlayInViewport(void)
     if (!PlayCheck()) return;
     TrackCommit();
     UI_ClearFocus();
-    TakePlaySnapshot();
+    if (!TakePlaySnapshot()) { Log(LOG_ERR_C, "Cannot play: out of memory for a copy of the scene."); return; }
     animPreview = false;            // the play session starts its own animations
     gm->playBegin();
     playing = true;

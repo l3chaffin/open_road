@@ -175,7 +175,7 @@ static void UpdateObjectChunk(int i)
     if (!o->alive)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
-        if (c->hasGeom || c->keyValid) { MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geoDropped = false; c->geo.glowCount = 0; }
+        if (c->hasGeom || c->keyValid || c->geo.glow) { Scene_FreeGeometry(c); c->hasGeom = false; c->keyValid = false; c->geoDropped = false; }
         DropDynamic(c);
         Scene_DropBlend(c);
         c->worldSeen = false;
@@ -201,7 +201,7 @@ static void UpdateObjectChunk(int i)
     }
     else if (c->hasGeom || c->keyValid)     // the last building component was removed
     {
-        MB_Free(&c->geo.mesh); c->hasGeom = false; c->keyValid = false; c->geoDropped = false; c->geo.glowCount = 0;
+        Scene_FreeGeometry(c); c->hasGeom = false; c->keyValid = false; c->geoDropped = false;
         geomChanged = true;
     }
     bool want = c->hasGeom && c->effVisible && !Scene_DrawsGeometry(o);
@@ -283,13 +283,16 @@ static void RebuildChunk(int ch)
 
 // Static objects baked into a chunk drop their kept geometry (the GPU batch has it): a chunk rebuild,
 // starting to move or a pick builds it again (Scene_Geometry), and the next sync drops it again.
-// Keeping it all costs about 37 bytes a vertex: 75 MB for the sample scene.
-static void DropBatchedGeometry(void)
+// Keeping it all costs about 37 bytes a vertex: 75 MB for the sample scene. ch: only the objects of
+// that chunk (right after it was rebuilt, so a full rebuild never holds every object's copy and
+// every batch at once), -1: all of them.
+static void DropBatchedGeometry(int ch)
 {
     for (int i = 0; i < sceneObjCount; i++)
     {
         ObjCache *c = &sceneCache[i];
-        if (!sceneObjs[i].alive || !c->inChunk || c->dynamic || !c->hasGeom || c->geoDropped || !c->blendBuilt) continue;
+        if (!sceneObjs[i].alive || !c->inChunk || (ch >= 0 && c->chunk != ch)) continue;
+        if (c->dynamic || !c->hasGeom || c->geoDropped || !c->blendBuilt) continue;
         MB_Free(&c->geo.mesh);
         c->geoDropped = true;
     }
@@ -305,8 +308,8 @@ void Scene_Sync(void)
         for (int i = 0; i < sceneObjCount; i++) if (sceneObjs[i].alive) Scene_ComputeWorld(i, 0);
     }
     for (int i = 0; i < sceneObjCount; i++) UpdateObjectChunk(i);
-    for (int ch = 0; ch < CH_N*CH_N; ch++) if (chunks[ch].dirty) RebuildChunk(ch);
-    DropBatchedGeometry();
+    for (int ch = 0; ch < CH_N*CH_N; ch++) if (chunks[ch].dirty) { RebuildChunk(ch); DropBatchedGeometry(ch); }
+    DropBatchedGeometry(-1);
     Collision_Gather();
     if (syncCallback) syncCallback();
 }

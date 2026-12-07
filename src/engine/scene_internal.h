@@ -46,6 +46,7 @@ extern ObjCache sceneCache[MAX_OBJECTS];
 extern int sceneObjCount;
 extern int sceneFrameStamp;                 // goes up in Scene_Sync
 void Scene_BuildGeometry(int id);
+void Scene_FreeGeometry(ObjCache *c);       // frees the kept geometry and the glowing parts
 // The object's local geometry, rebuilt from its components if Scene_Sync dropped the kept copy.
 // Builds are a pure function of the geometry key (seeded scripts), so the rebuild matches its chunk.
 const MeshBuilder *Scene_Geometry(int id);

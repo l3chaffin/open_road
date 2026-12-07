@@ -31,6 +31,8 @@ static void ResetHistory(UiDocState *u)
 {
     for (int k = 0; k < u->histCount; k++) free(u->hist[k]);
     u->hist[0] = (UiLayout *)malloc(sizeof(UiLayout));
+    // The history always holds the current state (hist[histPos] is read without checks)
+    if (!u->hist[0]) TraceLog(LOG_FATAL, "EDITOR: out of memory opening a UI layout");
     *u->hist[0] = u->lay;
     u->histCount = 1; u->histPos = 0; u->savedPos = 0;
 }

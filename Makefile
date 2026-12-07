@@ -127,7 +127,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model anim particles cull render pbr comp scene prefab script play lamp proc collision drive world project audio physics save ui pack docs
+TESTS       ?= model anim particles cull render pbr comp scene prefab script play lamp proc collision drive world project audio physics save ui pack memory docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))
@@ -141,6 +141,10 @@ test: $(TEST_EXE)
 
 $(TEST_DIR)/%_test.exe: tests/%_test.c tests/test.h $(ENGINE_LIB) | $(TEST_DIR)
 	$(CC) $(TEST_CFLAGS) $< -o $@ $(LDFLAGS) -Lbuild -lengine $(LDLIBS)
+
+# The memory test counts every allocation: malloc and friends go through its own wrappers
+$(TEST_DIR)/memory_test.exe: tests/memory_test.c tests/test.h $(ENGINE_LIB) | $(TEST_DIR)
+	$(CC) $(TEST_CFLAGS) $< -o $@ $(LDFLAGS) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -Lbuild -lengine $(LDLIBS)
 
 # The docs' C examples: compiled against the current headers and linked into lua_doc_test
 # (doc_examples.c has its own GameModule_Get, renamed so it does not clash with the engine's default)

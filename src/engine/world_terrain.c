@@ -81,6 +81,7 @@ void World_BuildBase(TerrainState *t, const Object *o, const TerrainData *td)
     t->step = size/(n - 1);
     t->x0 = c.x - size*0.5f; t->z0 = c.z - size*0.5f; t->y0 = c.y;
     if (!t->base) t->base = (float *)malloc(sizeof(float)*n*n);
+    if (!t->base) { TraceLog(LOG_WARNING, "TERRAIN: out of memory (%d x %d points)", n, n); return; }
     bool ok = td->path[0] && Script_HasFunction(td->path, "height") &&
               Script_EvalHeights(o->id, td->path, n, t->x0, t->z0, t->step, t->base);
     if (!ok) memset(t->base, 0, sizeof(float)*n*n);
@@ -90,8 +91,17 @@ void World_BuildBase(TerrainState *t, const Object *o, const TerrainData *td)
 void World_BuildSurface(TerrainState *t, const Object *o, const TerrainData *td)
 {
     int n = t->n, N = n*n;
+    if (!t->base) return;               // World_BuildBase ran out of memory
     if (!t->h) t->h = (float *)malloc(sizeof(float)*N);
     float *dist = (float *)malloc(sizeof(float)*N), *ph = (float *)malloc(sizeof(float)*N), *w = (float *)calloc(N, sizeof(float));
+    Vector3 *nrm = (Vector3 *)malloc(sizeof(Vector3)*N);
+    Color *col = (Color *)malloc(sizeof(Color)*N);
+    if (!t->h || !dist || !ph || !w || !nrm || !col)
+    {
+        TraceLog(LOG_WARNING, "TERRAIN: out of memory (%d x %d points)", n, n);
+        free(dist); free(ph); free(w); free(nrm); free(col);
+        return;
+    }
     for (int i = 0; i < N; i++) { t->h[i] = t->y0 + t->base[i]; dist[i] = 1e6f; }
     for (int pi = 0; pi < MAX_PATHS; pi++)
     {
@@ -127,7 +137,6 @@ void World_BuildSurface(TerrainState *t, const Object *o, const TerrainData *td)
     }
 
     // Normals and slopes
-    Vector3 *nrm = (Vector3 *)malloc(sizeof(Vector3)*N);
     float *slope = ph, *rel = w;                    // reuse: the path heights and weights are done
     for (int iz = 0; iz < n; iz++)
         for (int ix = 0; ix < n; ix++)
@@ -141,7 +150,6 @@ void World_BuildSurface(TerrainState *t, const Object *o, const TerrainData *td)
             slope[iz*n + ix] = 1.0f - nn.y;
             rel[iz*n + ix] = t->h[iz*n + ix] - t->y0;
         }
-    Color *col = (Color *)malloc(sizeof(Color)*N);
     bool scripted = td->path[0] && Script_HasFunction(td->path, "ground_color") &&
                     Script_EvalColors(o->id, td->path, n, t->x0, t->z0, t->step, rel, slope, dist, col);
     if (!scripted)
@@ -161,7 +169,8 @@ void World_BuildSurface(TerrainState *t, const Object *o, const TerrainData *td)
             MB_Tri(&b, p00, p01, p11, nrm[i00], nrm[i01], nrm[i11], col[i00], col[i01], col[i11]);
         }
     if (t->mesh.vertexCount) UnloadMesh(t->mesh);
-    t->mesh = MB_Build(&b);
+    MB_DropTangents(&b);                // drawn without a normal map
+    t->mesh = MB_BuildGpuOnly(&b);      // only drawn: heights are read from t->h
     free(dist); free(ph); free(w); free(nrm); free(col);
 }
 

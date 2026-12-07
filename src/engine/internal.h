@@ -42,7 +42,10 @@ void Path_Normalize(const char *path, char *out, int size);
 
 // render.c: mesh builder memory
 void MB_Fit(MeshBuilder *b);            // frees the unused room (for builders kept around)
-Mesh MB_BuildGpuOnly(MeshBuilder *b);   // like MB_Build, but keeps no CPU copy (vertices etc. are NULL)
+// Like MB_Build, but keeps no CPU copy (vertices etc. are NULL), and the GPU copy is smaller: normals and
+// tangents packed in 4 bytes each, UVs left out if all 0 and colors if all white
+Mesh MB_BuildGpuOnly(MeshBuilder *b);
+bool MB_ReadBack(Mesh m, MeshBuilder *out);     // a GPU-only mesh's positions and normals, for checks (tests)
 // Appends only src's triangles of material mat (a batch of one material); returns how many triangles
 int MB_AppendBuilderMat(MeshBuilder *b, const MeshBuilder *src, Matrix xf, int mat);
 // The distinct materials of b's triangles, in first-use order (at most max); returns how many

@@ -197,8 +197,10 @@ static void StashDoc(EdDoc *d)
     TrackCommit();
     d->objCount = Scene_Capacity();
     d->objs = (Object *)calloc(d->objCount ? d->objCount : 1, sizeof(Object));
-    for (int i = 0; i < d->objCount; i++) Obj_CopyInto(&d->objs[i], Scene_Slot(i));
     d->undo = (UndoEntry *)malloc(sizeof(UndoEntry)*(undoCount ? undoCount : 1));
+    // Out of memory: end with a message (LOG_FATAL exits) rather than lose the document's nodes
+    if (!d->objs || !d->undo) TraceLog(LOG_FATAL, "EDITOR: out of memory putting a document away");
+    for (int i = 0; i < d->objCount; i++) Obj_CopyInto(&d->objs[i], Scene_Slot(i));
     memcpy(d->undo, undoStack, sizeof(UndoEntry)*undoCount);    // the entries move over with their snapshots
     d->undoCount = undoCount; d->undoPos = undoPos;
     undoCount = undoPos = 0;

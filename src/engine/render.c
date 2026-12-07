@@ -167,12 +167,13 @@ extern void (GLAPI_CC *glad_glDeleteRenderbuffers)(int n, const unsigned int *id
 extern void (GLAPI_CC *glad_glBindRenderbuffer)(unsigned int target, unsigned int id);
 extern void (GLAPI_CC *glad_glRenderbufferStorageMultisample)(unsigned int target, int samples, unsigned int format, int w, int h);
 #define GL_RENDERBUFFER_         0x8D41
-#define GL_RGBA16F_              0x881A
+#define GL_R11F_G11F_B10F_       0x8C3A   // HDR color without alpha: 4 bytes a pixel, half of RGBA16F
 #define GL_DEPTH_COMPONENT24_    0x81A6
 #define GL_FRAMEBUFFER_          0x8D40
 #define GL_COLOR_BUFFER_BIT_     0x4000
 #define GL_DEPTH_BUFFER_BIT_     0x0100
 static unsigned int LoadViewDepth(int w, int h);
+static unsigned int LoadHdrColor(int w, int h);
 
 typedef struct HdrTarget {
     int w, h, samples;
@@ -226,7 +227,7 @@ static bool MakeHdr(int w, int h, int samples)
 {
     FreeHdr();
     hdr.w = w; hdr.h = h; hdr.samples = samples;
-    hdr.color = (Texture2D){ rlLoadTexture(NULL, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1), w, h, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+    hdr.color = (Texture2D){ LoadHdrColor(w, h), w, h, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };     // format: closest raylib has
     hdr.fbo = rlLoadFramebuffer();
     rlFramebufferAttach(hdr.fbo, hdr.color.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
     hdr.depth = (Texture2D){ LoadViewDepth(w, h), w, h, 1, 19 };
@@ -235,7 +236,7 @@ static bool MakeHdr(int w, int h, int samples)
     if (samples > 0)
     {
         hdr.msaaFbo = rlLoadFramebuffer();
-        hdr.msaaColor = MsaaBuffer(samples, GL_RGBA16F_, w, h);
+        hdr.msaaColor = MsaaBuffer(samples, GL_R11F_G11F_B10F_, w, h);    // resolving needs the same format
         rlFramebufferAttach(hdr.msaaFbo, hdr.msaaColor, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_RENDERBUFFER, 0);
         rlFramebufferAttach(hdr.msaaFbo, MsaaBuffer(samples, GL_DEPTH_COMPONENT24_, w, h), RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
         ok = ok && rlFramebufferComplete(hdr.msaaFbo);
@@ -257,10 +258,13 @@ static void FreePost(void)
     post = (PostTargets){ 0 };
 }
 
-// A color target the passes draw into, filtered linearly and clamped at the edges
+// A color target the passes draw into, filtered linearly and clamped at the edges.
+// format POST_HDR: HDR color like the view's (LoadHdrColor)
+#define POST_HDR (-1)
 static Texture2D PostTarget(int w, int h, int format, unsigned int *fbo)
 {
-    Texture2D t = { rlLoadTexture(NULL, w, h, format, 1), w, h, 1, format };
+    Texture2D t = { format == POST_HDR ? LoadHdrColor(w, h) : rlLoadTexture(NULL, w, h, format, 1), w, h, 1,
+                    format == POST_HDR ? PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 : format };
     rlTextureParameters(t.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
     rlTextureParameters(t.id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
     rlTextureParameters(t.id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
@@ -289,8 +293,8 @@ static void EnsurePost(bool ao, bool bloom)
         while (post.levels < BLOOM_LEVELS && w >= 4 && h >= 4)
         {
             int i = post.levels++;
-            post.down[i] = PostTarget(w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, &post.downFbo[i]);
-            post.up[i] = PostTarget(w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, &post.upFbo[i]);
+            post.down[i] = PostTarget(w, h, POST_HDR, &post.downFbo[i]);
+            post.up[i] = PostTarget(w, h, POST_HDR, &post.upFbo[i]);
             w /= 2; h /= 2;
         }
     }
@@ -644,14 +648,117 @@ Mesh MB_Build(MeshBuilder *b)
     return m;
 }
 
+// GPU-only meshes keep normals and tangents as GL_INT_2_10_10_10_REV: 4 bytes a vertex instead of 12
+// (16 for a tangent). x, y, z are 10-bit signed normalized; w, a tangent's handedness, is 2-bit and
+// stored as 1 or -2, which read as +1 and -1 under both of OpenGL's signed-normalized rules.
+#define GL_INT_2_10_10_10_REV_  0x8D9F
+#define GL_ARRAY_BUFFER_        0x8892
+extern void (GLAPI_CC *glad_glGetBufferSubData)(unsigned int target, intptr_t offset, intptr_t size, void *data);
+
+static unsigned int PackSnorm(float x, float y, float z, float w)
+{
+    float v[3] = { x, y, z };
+    unsigned int out = (w < 0 ? 2u : 1u) << 30;
+    for (int i = 0; i < 3; i++)
+    {
+        float f = v[i] < -1 ? -1 : (v[i] > 1 ? 1 : v[i]);
+        out |= ((unsigned int)lroundf(f*511.0f) & 0x3FFu) << (10*i);
+    }
+    return out;
+}
+
+static Vector4 UnpackSnorm(unsigned int p)
+{
+    float v[3];
+    for (int i = 0; i < 3; i++)
+    {
+        int c = (int)((p >> (10*i)) & 0x3FFu);
+        if (c >= 512) c -= 1024;
+        v[i] = fmaxf(c/511.0f, -1.0f);
+    }
+    return (Vector4){ v[0], v[1], v[2], ((p >> 30) & 2u) ? -1.0f : 1.0f };
+}
+
+// n vectors of comps floats (3: normals, 4: tangents with w) packed; NULL if out of memory
+static unsigned int *PackVectors(const float *src, int comps, int n)
+{
+    unsigned int *out = (unsigned int *)malloc(sizeof(unsigned int)*(size_t)n);
+    if (!out) return NULL;
+    for (int i = 0; i < n; i++)
+    {
+        const float *s = &src[i*comps];
+        out[i] = PackSnorm(s[0], s[1], s[2], comps == 4 ? s[3] : 1.0f);
+    }
+    return out;
+}
+
+static void AttachPacked(Mesh *m, int loc, const unsigned int *data)
+{
+    m->vboId[loc] = rlLoadVertexBuffer(data, m->vertexCount*(int)sizeof(unsigned int), false);
+    rlSetVertexAttribute(loc, 4, GL_INT_2_10_10_10_REV_, true, 0, 0);
+    rlEnableVertexAttribute(loc);
+}
+
 Mesh MB_BuildGpuOnly(MeshBuilder *b)
 {
     Mesh m = MeshOf(b);
-    if (m.vertexCount > 0) UploadMesh(&m, false);
-    free(m.vertices); free(m.normals); free(m.texcoords); free(m.tangents); free(m.colors);
+    float *nrm = m.normals, *tan = m.tangents, *uv = m.texcoords;
+    unsigned char *col = m.colors;
+    if (m.vertexCount > 0)
+    {
+        int n = m.vertexCount;
+        // UVs that are all 0 and colors that are all white are left out: the attribute then reads the
+        // same constant (UploadMesh sets those defaults)
+        bool uvZero = true, white = true;
+        for (int i = 0; uvZero && i < n*2; i++) uvZero = uv[i] == 0.0f;
+        for (int i = 0; white && i < n*4; i++) white = col[i] == 255;
+        unsigned int *pn = PackVectors(nrm, 3, n), *pt = tan ? PackVectors(tan, 4, n) : NULL;
+        bool packed = pn && (pt || !tan);           // out of memory: the float arrays are uploaded instead
+        if (packed) { m.normals = NULL; m.tangents = NULL; }
+        if (uvZero) m.texcoords = NULL;
+        if (white) m.colors = NULL;
+        UploadMesh(&m, false);
+        if (packed && m.vaoId)
+        {
+            rlEnableVertexArray(m.vaoId);
+            AttachPacked(&m, RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL, pn);
+            if (pt) AttachPacked(&m, RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT, pt);
+            rlDisableVertexArray();
+        }
+        free(pn); free(pt);
+    }
+    free(m.vertices); free(nrm); free(uv); free(tan); free(col);
     m.vertices = m.normals = m.texcoords = m.tangents = NULL;
     m.colors = NULL;
     return m;
+}
+
+// Reads a GPU-only mesh (MB_BuildGpuOnly) back into out: its positions and normals; false if it has none
+bool MB_ReadBack(Mesh m, MeshBuilder *out)
+{
+    MB_Init(out);
+    int n = m.vertexCount;
+    if (n <= 0 || !m.vboId || !m.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION] || !m.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL]) return false;
+    unsigned int *pn = (unsigned int *)malloc(sizeof(unsigned int)*(size_t)n);
+    if (!pn) return false;
+    MB_Grow(out, n);
+    rlEnableVertexBuffer(m.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION]);
+    glad_glGetBufferSubData(GL_ARRAY_BUFFER_, 0, (intptr_t)n*3*(intptr_t)sizeof(float), out->pos);
+    rlEnableVertexBuffer(m.vboId[RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL]);
+    glad_glGetBufferSubData(GL_ARRAY_BUFFER_, 0, (intptr_t)n*(intptr_t)sizeof(unsigned int), pn);
+    rlDisableVertexBuffer();
+    for (int i = 0; i < n; i++)
+    {
+        Vector4 v = UnpackSnorm(pn[i]);
+        out->nrm[i*3] = v.x; out->nrm[i*3 + 1] = v.y; out->nrm[i*3 + 2] = v.z;
+    }
+    memset(out->uv, 0, sizeof(float)*2*(size_t)n);
+    memset(out->col, 255, 4*(size_t)n);
+    if (out->tan) memset(out->tan, 0, sizeof(float)*4*(size_t)n);
+    if (out->mat) memset(out->mat, 0, sizeof(unsigned short)*(size_t)(n/3 + 1));
+    out->count = n;
+    free(pn);
+    return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -748,6 +855,7 @@ Mesh GenCapsule(float r, float length, int slices, int rings)
     int rows = 2*(rings + 1);
     Vector3 *P = (Vector3 *)malloc(sizeof(Vector3)*rows*(slices + 1));
     Vector3 *N = (Vector3 *)malloc(sizeof(Vector3)*rows*(slices + 1));
+    if (!P || !N) { free(P); free(N); return (Mesh){ 0 }; }     // out of memory: an empty mesh (nothing drawn)
     for (int row = 0; row < rows; row++)
     {
         bool top = row <= rings;
@@ -849,6 +957,27 @@ static unsigned int LoadViewDepth(int w, int h)
     glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_WRAP_S_ID, GL_CLAMP_TO_EDGE_ID);
     glTexParameteri(GL_TEXTURE_2D_ID, GL_TEXTURE_WRAP_T_ID, GL_CLAMP_TO_EDGE_ID);
     rlDisableTexture();
+    rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    return id;
+}
+
+// HDR color: R11F_G11F_B10F, half the memory of RGBA16F. Every pass reads only rgb (alpha blending
+// uses the source's alpha), and colors are never negative. Sampled as rlLoadTexture leaves a texture:
+// nearest, repeating.
+#define GL_RGB_ID                  0x1907
+#define GL_FLOAT_ID                0x1406
+static unsigned int LoadHdrColor(int w, int h)
+{
+    unsigned int id = 0;
+    glGenTextures(1, &id);
+    if (!id) return 0;
+    rlActiveTextureSlot(0);
+    rlEnableTexture(id);
+    glTexImage2D(GL_TEXTURE_2D_ID, 0, GL_R11F_G11F_B10F_, w, h, 0, GL_RGB_ID, GL_FLOAT_ID, NULL);
+    rlDisableTexture();
+    rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
+    rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
     rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
     rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
     return id;

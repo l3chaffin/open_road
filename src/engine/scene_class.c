@@ -233,6 +233,8 @@ void Obj_CopyInto(Object *dst, const Object *src)
     {
         size_t n = Comp_Size(src->comps[i].type);
         tmp.comps[i].data = malloc(n);
+        // Out of memory: end with a message (LOG_FATAL exits) rather than a crash or an object missing data
+        if (!tmp.comps[i].data) TraceLog(LOG_FATAL, "SCENE: out of memory copying node '%s'", src->name);
         memcpy(tmp.comps[i].data, src->comps[i].data, n);
     }
     Obj_Release(dst);

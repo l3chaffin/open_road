@@ -76,6 +76,7 @@ typedef struct PBody {
 } PBody;
 
 static PBody pb[MAX_OBJECTS];
+static int pbHigh;                     // pb is written below this id only (the most nodes since Physics_Begin)
 static int owner[MAX_OBJECTS];         // collider node -> node whose body holds its shape
 static int dyn[MAX_OBJECTS], dynCount; // ids of dynamic bodies
 static bool dynDirty;
@@ -359,9 +360,11 @@ void Physics_Begin(void)
     bodyCount = 0;
     dynCount = 0;
     eventCount = 0;
-    memset(pb, 0, sizeof(pb));
+    // Only what the last session wrote: clearing all of pb would touch (and keep) its every page
+    memset(pb, 0, sizeof(PBody)*(size_t)pbHigh);
     for (int i = 0; i < MAX_OBJECTS; i++) owner[i] = -1;
     int cap = Scene_Capacity();
+    pbHigh = cap < MAX_OBJECTS ? cap : MAX_OBJECTS;
     bool terrain = false;
     for (int id = 0; id < cap && id < MAX_OBJECTS; id++)
     {
@@ -410,6 +413,7 @@ static Matrix WorldFromLocal(const Object *o)
 static void FollowScene(float frameTime)
 {
     int cap = Scene_Capacity();
+    if (cap > pbHigh) pbHigh = cap < MAX_OBJECTS ? cap : MAX_OBJECTS;
     for (int id = 0; id < cap && id < MAX_OBJECTS; id++)
     {
         PBody *b = &pb[id];

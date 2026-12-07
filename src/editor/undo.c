@@ -65,6 +65,14 @@ void UCommit(const char *label)
     UndoEntry e = { 0 };
     snprintf(e.label, sizeof(e.label), "%s", label);
     e.items = (UndoItem *)malloc(sizeof(UndoItem)*pendN);
+    if (!e.items)                       // out of memory: the change stays, but cannot be undone
+    {
+        for (int i = 0; i < pendN; i++) Obj_Release(&pend[i].s0);
+        pendN = 0;
+        dirty = true;
+        Log(LOG_ERR_C, "Out of memory: \"%s\" cannot be undone.", label);
+        return;
+    }
     e.count = pendN;
     for (int i = 0; i < pendN; i++)
     {

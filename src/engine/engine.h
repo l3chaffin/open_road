@@ -492,7 +492,7 @@ typedef struct GlowPart {
 
 typedef struct ObjGeometry {
     MeshBuilder mesh;           // local space, batched with other static objects
-    GlowPart glow[MAX_GLOW];
+    GlowPart *glow;             // room for MAX_GLOW, allocated with the first one (most objects have none)
     int glowCount;
 } ObjGeometry;
 

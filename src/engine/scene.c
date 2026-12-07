@@ -52,7 +52,7 @@ void Obj_Init(Object *o, int cls)
 
 static void ResetCache(int id)
 {
-    MB_Free(&sceneCache[id].geo.mesh);
+    Scene_FreeGeometry(&sceneCache[id]);
     memset(&sceneCache[id], 0, sizeof(ObjCache));
 }
 
@@ -157,12 +157,14 @@ void Scene_Clear(void)
     sceneGeneration++;
     for (int i = 0; i < sceneObjCount; i++)
     {
-        MB_Free(&sceneCache[i].geo.mesh);
+        Scene_FreeGeometry(&sceneCache[i]);
         Scene_DropDynamic(&sceneCache[i]);
         Scene_DropBlend(&sceneCache[i]);
         Obj_Release(&sceneObjs[i]);
     }
-    memset(sceneCache, 0, sizeof(sceneCache));
+    // Only the slots in use: the rest are zeroed as the scene grows into them (EmptySlot), and
+    // clearing all MAX_OBJECTS would touch (and keep) every page of the array
+    memset(sceneCache, 0, sizeof(ObjCache)*(size_t)sceneObjCount);
     World_Clear();
     sceneObjCount = 0;
     nextOrder = 1;
@@ -179,7 +181,18 @@ void Geo_AddGlow(ObjGeometry *g, Matrix local, Color color, Vector3 emissive, fl
 
 void Geo_AddGlowMesh(ObjGeometry *g, Mesh mesh, Matrix local, Color color, Vector3 emissive, float spec, float shine, float refl)
 {
-    if (g->glowCount < MAX_GLOW) g->glow[g->glowCount++] = (GlowPart){ local, color, emissive, spec, shine, refl, mesh };
+    if (g->glowCount >= MAX_GLOW) return;
+    if (!g->glow) g->glow = (GlowPart *)malloc(sizeof(GlowPart)*MAX_GLOW);
+    if (!g->glow) return;               // out of memory: the part is left out
+    g->glow[g->glowCount++] = (GlowPart){ local, color, emissive, spec, shine, refl, mesh };
+}
+
+void Scene_FreeGeometry(ObjCache *c)
+{
+    MB_Free(&c->geo.mesh);
+    free(c->geo.glow);
+    c->geo.glow = NULL;
+    c->geo.glowCount = 0;
 }
 
 void Scene_BuildGeometry(int id)
@@ -218,6 +231,7 @@ void Scene_BuildGeometry(int id)
             bb.min = Vector3Min(bb.min, p); bb.max = Vector3Max(bb.max, p);
         }
     }
+    if (!c->geo.glowCount) { free(c->geo.glow); c->geo.glow = NULL; }     // none this time: no room kept
     if (!c->hasGeom && !c->geo.glowCount) bb = (BoundingBox){ { -0.5f, 0, -0.5f }, { 0.5f, 1, 0.5f } };
     c->bounds = bb;
 }
