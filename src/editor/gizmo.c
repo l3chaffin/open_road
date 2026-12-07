@@ -4,10 +4,13 @@
 // ----------------------------------------------------------------------------
 // Gizmo
 // ----------------------------------------------------------------------------
-GizmoDrag gd;
-int hoverMode = GZ_NONE, hoverAxis = -1;
+GizmoDrag gd;                                   // the drag in progress (gd.mode GZ_NONE: none)
+int hoverMode = GZ_NONE, hoverAxis = -1;        // the handle under the mouse
 const Color axisCol[3] = { COL_AXIS_X, COL_AXIS_Y, COL_AXIS_Z };
 
+// Where the gizmo of the selected node is: its origin, its three axes (the node's own in local
+// space, else the world's) and its size in world units (a constant size on screen).
+// False when there is no gizmo (no selection, no transform, playing, or the camera is inside it).
 static bool GizmoFrame(Vector3 *origin, Vector3 axes[3], float *size)
 {
     Object *o = Scene_Get(sel);
@@ -26,6 +29,7 @@ static bool GizmoFrame(Vector3 *origin, Vector3 axes[3], float *size)
     return dist > 0.3f;
 }
 
+// Distance from point p to the segment a-b (screen space)
 static float SegDist(Vector2 p, Vector2 a, Vector2 b)
 {
     Vector2 ab = Vector2Subtract(b, a);
@@ -37,25 +41,44 @@ static bool ShowMove(void) { return tool == TOOL_MOVE || tool == TOOL_SELECT; }
 static bool ShowRotate(void) { return tool == TOOL_ROTATE || tool == TOOL_SELECT; }
 static bool ShowScale(void) { return tool == TOOL_SCALE; }
 
-static void RingPoint(Vector3 o, Vector3 axes[3], int i, float r, float a, Vector3 *out)
+// Radius of the rotate rings (smaller in the Select tool, where they sit around the move arrows)
+static float RingRadius(float size) { return size*(tool == TOOL_SELECT ? 0.78f : 0.9f); }
+
+// The point at angle a (radians) on the rotate ring of axis i: the ring lies in the plane of the other two axes
+static Vector3 RingPoint(Vector3 origin, const Vector3 axes[3], int i, float radius, float a)
 {
     Vector3 u = axes[(i + 1) % 3], v = axes[(i + 2) % 3];
-    *out = Vector3Add(o, Vector3Add(Vector3Scale(u, cosf(a)*r), Vector3Scale(v, sinf(a)*r)));
+    return Vector3Add(origin, Vector3Add(Vector3Scale(u, cosf(a)*radius), Vector3Scale(v, sinf(a)*radius)));
 }
 
-void GizmoHitTest(Vector2 m, int *mode, int *axis)
+// The move-in-a-plane handle of axis i (the plane of the other two axes) as a screen quad.
+// False when a corner is behind the camera.
+static bool PlaneHandle(Vector3 origin, const Vector3 axes[3], int i, float size, Vector2 quad[4])
+{
+    Vector3 u = axes[(i + 1) % 3], v = axes[(i + 2) % 3];
+    const float nearEdge = 0.22f, farEdge = 0.42f;  // fractions of the gizmo size
+    const float cu[4] = { nearEdge, farEdge, farEdge, nearEdge }, cv[4] = { nearEdge, nearEdge, farEdge, farEdge };
+    bool onScreen = true;
+    for (int k = 0; k < 4; k++)
+        onScreen &= W2S(Vector3Add(origin, Vector3Add(Vector3Scale(u, size*cu[k]), Vector3Scale(v, size*cv[k]))), &quad[k]);
+    return onScreen;
+}
+
+// The gizmo handle under the mouse: the closest arrow, then a plane square, then the closest ring,
+// then the uniform scale box (GZ_NONE, -1: none)
+void GizmoHitTest(Vector2 mouse, int *mode, int *axis)
 {
     *mode = GZ_NONE; *axis = -1;
-    Vector3 o, ax[3]; float s;
-    if (!GizmoFrame(&o, ax, &s)) return;
-    Vector2 so; if (!W2S(o, &so)) return;
-    float best = 9.0f;
+    Vector3 origin, axes[3]; float size;
+    if (!GizmoFrame(&origin, axes, &size)) return;
+    Vector2 originScreen; if (!W2S(origin, &originScreen)) return;
+    float best = 9.0f;                              // pixels: the farthest the mouse can be from a handle
     if (ShowMove() || ShowScale())
     {
         for (int i = 0; i < 3; i++)
         {
-            Vector2 tip; if (!W2S(Vector3Add(o, Vector3Scale(ax[i], s)), &tip)) continue;
-            float d = SegDist(m, Vector2Add(so, Vector2Scale(Vector2Subtract(tip, so), 0.15f)), tip);
+            Vector2 tip; if (!W2S(Vector3Add(origin, Vector3Scale(axes[i], size)), &tip)) continue;
+            float d = SegDist(mouse, Vector2Add(originScreen, Vector2Scale(Vector2Subtract(tip, originScreen), 0.15f)), tip);
             if (d < best) { best = d; *mode = ShowMove() ? GZ_MOVE_AXIS : GZ_SCALE_AXIS; *axis = i; }
         }
         if (*mode != GZ_NONE) return;
@@ -64,35 +87,33 @@ void GizmoHitTest(Vector2 m, int *mode, int *axis)
     {
         for (int i = 0; i < 3; i++)
         {
-            Vector3 u = ax[(i + 1) % 3], v = ax[(i + 2) % 3];
-            Vector3 q[4] = { Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.22f), Vector3Scale(v, s*0.22f))), Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.42f), Vector3Scale(v, s*0.22f))),
-                             Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.42f), Vector3Scale(v, s*0.42f))), Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.22f), Vector3Scale(v, s*0.42f))) };
-            Vector2 p[4]; bool ok = true;
-            for (int k = 0; k < 4; k++) ok &= W2S(q[k], &p[k]);
-            if (ok && (CheckCollisionPointTriangle(m, p[0], p[1], p[2]) || CheckCollisionPointTriangle(m, p[0], p[2], p[3]) ||
-                       CheckCollisionPointTriangle(m, p[0], p[2], p[1]) || CheckCollisionPointTriangle(m, p[0], p[3], p[2]))) { *mode = GZ_MOVE_PLANE; *axis = i; return; }
+            Vector2 q[4];
+            // both windings: the quad may face away from the camera
+            if (PlaneHandle(origin, axes, i, size, q) && (CheckCollisionPointTriangle(mouse, q[0], q[1], q[2]) || CheckCollisionPointTriangle(mouse, q[0], q[2], q[3]) ||
+                                                          CheckCollisionPointTriangle(mouse, q[0], q[2], q[1]) || CheckCollisionPointTriangle(mouse, q[0], q[3], q[2]))) { *mode = GZ_MOVE_PLANE; *axis = i; return; }
         }
     }
     if (ShowRotate())
     {
-        float r = s*(tool == TOOL_SELECT ? 0.78f : 0.9f);
+        float radius = RingRadius(size);
         best = 7.0f;
         for (int i = 0; i < 3; i++)
         {
             Vector2 prev = { 0 }; bool havePrev = false;
-            for (int k = 0; k <= 48; k++)
+            for (int k = 0; k <= 48; k++)           // the ring as 48 screen segments
             {
-                Vector3 p3; RingPoint(o, ax, i, r, k*2*PI/48, &p3);
-                Vector2 p; bool vis = W2S(p3, &p);
-                if (vis && havePrev) { float d = SegDist(m, prev, p); if (d < best) { best = d; *mode = GZ_ROTATE; *axis = i; } }
-                prev = p; havePrev = vis;
+                Vector2 p; bool visible = W2S(RingPoint(origin, axes, i, radius, k*2*PI/48), &p);
+                if (visible && havePrev) { float d = SegDist(mouse, prev, p); if (d < best) { best = d; *mode = GZ_ROTATE; *axis = i; } }
+                prev = p; havePrev = visible;
             }
         }
         if (*mode != GZ_NONE) return;
     }
-    if (ShowScale() && Vector2Distance(m, so) < 10) { *mode = GZ_SCALE_UNIFORM; *axis = -1; }
+    if (ShowScale() && Vector2Distance(mouse, originScreen) < 10) { *mode = GZ_SCALE_UNIFORM; *axis = -1; }
 }
 
+// Where along the line through o in direction a (unit) it passes closest to the ray, as a distance from o.
+// ok is false when the ray is parallel to the line.
 static float AxisParam(Ray r, Vector3 o, Vector3 a, bool *ok)
 {
     Vector3 w0 = Vector3Subtract(r.position, o);
@@ -103,6 +124,7 @@ static float AxisParam(Ray r, Vector3 o, Vector3 a, bool *ok)
     return (e - b*d)/denom;
 }
 
+// Where the ray hits the plane through o with normal n (false: parallel, or behind the ray)
 static bool RayPlane(Ray r, Vector3 o, Vector3 n, Vector3 *hit)
 {
     float dn = Vector3DotProduct(r.direction, n);
@@ -115,6 +137,7 @@ static bool RayPlane(Ray r, Vector3 o, Vector3 n, Vector3 *hit)
 
 static float SnapF(float v, float step) { return roundf(v/step)*step; }
 
+// Start dragging a handle (GizmoHitTest's mode and axis): record the node's state and the grab point
 void GizmoBegin(int mode, int axis)
 {
     Object *o = Scene_Get(sel);
@@ -129,23 +152,24 @@ void GizmoBegin(int mode, int axis)
     bool ok;
     switch (mode)
     {
-        case GZ_MOVE_AXIS: case GZ_SCALE_AXIS: gd.t0 = AxisParam(r, gd.origin, gd.axes[axis], &ok); break;
-        case GZ_MOVE_PLANE: RayPlane(r, gd.origin, gd.axes[axis], &gd.h0); break;
+        case GZ_MOVE_AXIS: case GZ_SCALE_AXIS: gd.startAxisParam = AxisParam(r, gd.origin, gd.axes[axis], &ok); break;
+        case GZ_MOVE_PLANE: RayPlane(r, gd.origin, gd.axes[axis], &gd.startPlaneHit); break;
         case GZ_ROTATE:
         {
             Vector3 h;
-            if (RayPlane(r, gd.origin, gd.axes[axis], &h)) gd.v0 = Vector3Normalize(Vector3Subtract(h, gd.origin));
+            if (RayPlane(r, gd.origin, gd.axes[axis], &h)) gd.startRingDir = Vector3Normalize(Vector3Subtract(h, gd.origin));
             Vector2 so; W2S(gd.origin, &so);
             Vector2 m = GetMousePosition();
-            gd.a0 = atan2f(m.y - so.y, m.x - so.x);
+            gd.startMouseAngle = atan2f(m.y - so.y, m.x - so.x);
         } break;
-        case GZ_SCALE_UNIFORM: { Vector2 so; W2S(gd.origin, &so); gd.d0 = fmaxf(Vector2Distance(GetMousePosition(), so), 4); } break;
+        case GZ_SCALE_UNIFORM: { Vector2 so; W2S(gd.origin, &so); gd.startMouseDist = fmaxf(Vector2Distance(GetMousePosition(), so), 4); } break;
     }
     if (mode == GZ_MOVE_AXIS || mode == GZ_MOVE_PLANE) snprintf(trackLabel, sizeof(trackLabel), "Move");
     if (mode == GZ_ROTATE) snprintf(trackLabel, sizeof(trackLabel), "Rotate");
     if (mode == GZ_SCALE_AXIS || mode == GZ_SCALE_UNIFORM) snprintf(trackLabel, sizeof(trackLabel), "Scale");
 }
 
+// Move, rotate or scale the node from where the mouse is now (snapping: snapOn, Ctrl inverts it)
 void GizmoUpdate(void)
 {
     Object *o = Scene_Get(sel);
@@ -161,14 +185,14 @@ void GizmoUpdate(void)
         {
             float t = AxisParam(r, gd.origin, gd.axes[gd.axis], &ok);
             if (!ok) return;
-            float d = t - gd.t0;
+            float d = t - gd.startAxisParam;
             if (snap) d = SnapF(d, 1.0f);
             delta = Vector3Scale(gd.axes[gd.axis], d);
         }
         else
         {
             Vector3 h; if (!RayPlane(r, gd.origin, gd.axes[gd.axis], &h)) return;
-            delta = Vector3Subtract(h, gd.h0);
+            delta = Vector3Subtract(h, gd.startPlaneHit);
             if (snap) { for (int k = 0; k < 3; k++) if (k != gd.axis) { float d = Vector3DotProduct(delta, gd.axes[k]); delta = Vector3Add(delta, Vector3Scale(gd.axes[k], SnapF(d, 1.0f) - d)); } }
             if (Vector3Length(delta) > 3000) return;
         }
@@ -179,16 +203,16 @@ void GizmoUpdate(void)
         float ang;
         Vector3 h;
         Vector3 n = gd.axes[gd.axis];
-        if (fabsf(Vector3DotProduct(r.direction, n)) > 0.08f && Vector3Length(gd.v0) > 0.5f && RayPlane(r, gd.origin, n, &h))
+        if (fabsf(Vector3DotProduct(r.direction, n)) > 0.08f && Vector3Length(gd.startRingDir) > 0.5f && RayPlane(r, gd.origin, n, &h))
         {
             Vector3 v = Vector3Normalize(Vector3Subtract(h, gd.origin));
-            ang = atan2f(Vector3DotProduct(Vector3CrossProduct(gd.v0, v), n), Vector3DotProduct(gd.v0, v));
+            ang = atan2f(Vector3DotProduct(Vector3CrossProduct(gd.startRingDir, v), n), Vector3DotProduct(gd.startRingDir, v));
         }
         else
         {
             Vector2 so; W2S(gd.origin, &so);
             Vector2 m = GetMousePosition();
-            ang = -(atan2f(m.y - so.y, m.x - so.x) - gd.a0);
+            ang = -(atan2f(m.y - so.y, m.x - so.x) - gd.startMouseAngle);
             if (Vector3DotProduct(n, Vector3Subtract(cam.position, gd.origin)) < 0) ang = -ang;
         }
         if (snap) ang = SnapF(ang*RAD2DEG, 15.0f)*DEG2RAD;
@@ -207,8 +231,8 @@ void GizmoUpdate(void)
     else if (gd.mode == GZ_SCALE_AXIS)
     {
         float t = AxisParam(r, gd.origin, gd.axes[gd.axis], &ok);
-        if (!ok || fabsf(gd.t0) < 1e-4f) return;
-        float f = t/gd.t0;
+        if (!ok || fabsf(gd.startAxisParam) < 1e-4f) return;
+        float f = t/gd.startAxisParam;
         if (snap) f = SnapF(f, 0.1f);
         float *sc = &o->scale.x;
         const float *ss = &gd.startScale.x;
@@ -218,13 +242,14 @@ void GizmoUpdate(void)
     else if (gd.mode == GZ_SCALE_UNIFORM)
     {
         Vector2 so; W2S(gd.origin, &so);
-        float f = Vector2Distance(GetMousePosition(), so)/gd.d0;
+        float f = Vector2Distance(GetMousePosition(), so)/gd.startMouseDist;
         if (snap) f = SnapF(f, 0.1f);
         f = fmaxf(f, 0.01f);
         o->scale = Vector3Scale(gd.startScale, f);
     }
 }
 
+// Put the node back as it was when the drag started
 void GizmoCancel(void)
 {
     Object *o = Scene_Get(sel);
@@ -232,28 +257,29 @@ void GizmoCancel(void)
     gd.mode = GZ_NONE;
 }
 
+// The gizmo of the selected node, the handle being dragged (else the one under the mouse) highlighted
 void DrawGizmo(void)
 {
-    Vector3 o, ax[3]; float s;
-    if (!GizmoFrame(&o, ax, &s)) return;
-    Vector2 so; if (!W2S(o, &so)) return;
-    Color hi = { 255, 225, 110, 255 };
-    int am = gd.mode != GZ_NONE ? gd.mode : hoverMode, aa = gd.mode != GZ_NONE ? gd.axis : hoverAxis;
+    Vector3 origin, axes[3]; float size;
+    if (!GizmoFrame(&origin, axes, &size)) return;
+    Vector2 originScreen; if (!W2S(origin, &originScreen)) return;
+    Color highlight = { 255, 225, 110, 255 };
+    int activeMode = gd.mode != GZ_NONE ? gd.mode : hoverMode, activeAxis = gd.mode != GZ_NONE ? gd.axis : hoverAxis;
     if (ShowRotate())
     {
-        float r = s*(tool == TOOL_SELECT ? 0.78f : 0.9f);
+        float radius = RingRadius(size);
         for (int i = 0; i < 3; i++)
         {
-            Color c = (am == GZ_ROTATE && aa == i) ? hi : axisCol[i];
+            Color c = (activeMode == GZ_ROTATE && activeAxis == i) ? highlight : axisCol[i];
             Vector2 prev = { 0 }; bool havePrev = false;
             for (int k = 0; k <= 64; k++)
             {
-                Vector3 p3; RingPoint(o, ax, i, r, k*2*PI/64, &p3);
+                Vector3 p3 = RingPoint(origin, axes, i, radius, k*2*PI/64);
                 // dim the back half of the ring
-                bool front = Vector3DotProduct(Vector3Subtract(p3, o), Vector3Subtract(cam.position, o)) > -0.05f*r;
-                Vector2 p; bool vis = W2S(p3, &p);
-                if (vis && havePrev) DrawLineEx(prev, p, front ? 2.6f : 1.2f, front ? c : Fade(c, 0.35f));
-                prev = p; havePrev = vis;
+                bool front = Vector3DotProduct(Vector3Subtract(p3, origin), Vector3Subtract(cam.position, origin)) > -0.05f*radius;
+                Vector2 p; bool visible = W2S(p3, &p);
+                if (visible && havePrev) DrawLineEx(prev, p, front ? 2.6f : 1.2f, front ? c : Fade(c, 0.35f));
+                prev = p; havePrev = visible;
             }
         }
     }
@@ -261,16 +287,14 @@ void DrawGizmo(void)
     {
         for (int i = 0; i < 3; i++)
         {
-            Vector3 u = ax[(i + 1) % 3], v = ax[(i + 2) % 3];
-            Vector3 q[4] = { Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.22f), Vector3Scale(v, s*0.22f))), Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.42f), Vector3Scale(v, s*0.22f))),
-                             Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.42f), Vector3Scale(v, s*0.42f))), Vector3Add(o, Vector3Add(Vector3Scale(u, s*0.22f), Vector3Scale(v, s*0.42f))) };
-            Vector2 p[4]; bool ok = true;
-            for (int k = 0; k < 4; k++) ok &= W2S(q[k], &p[k]);
-            if (!ok) continue;
-            Color c = (am == GZ_MOVE_PLANE && aa == i) ? hi : axisCol[i];
-            Color f = Fade(c, (am == GZ_MOVE_PLANE && aa == i) ? 0.6f : 0.3f);
-            DrawTriangle(p[0], p[1], p[2], f); DrawTriangle(p[0], p[2], p[1], f);
-            DrawTriangle(p[0], p[2], p[3], f); DrawTriangle(p[0], p[3], p[2], f);
+            Vector2 p[4];
+            if (!PlaneHandle(origin, axes, i, size, p)) continue;
+            bool active = activeMode == GZ_MOVE_PLANE && activeAxis == i;
+            Color c = active ? highlight : axisCol[i];
+            Color fill = Fade(c, active ? 0.6f : 0.3f);
+            // both windings: the quad may face away from the camera
+            DrawTriangle(p[0], p[1], p[2], fill); DrawTriangle(p[0], p[2], p[1], fill);
+            DrawTriangle(p[0], p[2], p[3], fill); DrawTriangle(p[0], p[3], p[2], fill);
             for (int k = 0; k < 4; k++) DrawLineEx(p[k], p[(k + 1) % 4], 1.5f, c);
         }
     }
@@ -278,17 +302,18 @@ void DrawGizmo(void)
     {
         for (int i = 0; i < 3; i++)
         {
-            Vector2 tip; if (!W2S(Vector3Add(o, Vector3Scale(ax[i], s)), &tip)) continue;
-            bool h = (am == GZ_MOVE_AXIS || am == GZ_SCALE_AXIS) && aa == i;
-            Color c = h ? hi : axisCol[i];
-            Vector2 st = Vector2Add(so, Vector2Scale(Vector2Subtract(tip, so), 0.12f));
-            if (ShowMove()) Arrow(st, Vector2Subtract(tip, Vector2Scale(Vector2Normalize(Vector2Subtract(tip, so)), 8)), 3.0f, c);
-            else { DrawLineEx(st, tip, 3.0f, c); DrawRectangle((int)tip.x - 5, (int)tip.y - 5, 10, 10, c); }
+            Vector2 tip; if (!W2S(Vector3Add(origin, Vector3Scale(axes[i], size)), &tip)) continue;
+            bool active = (activeMode == GZ_MOVE_AXIS || activeMode == GZ_SCALE_AXIS) && activeAxis == i;
+            Color c = active ? highlight : axisCol[i];
+            Vector2 start = Vector2Add(originScreen, Vector2Scale(Vector2Subtract(tip, originScreen), 0.12f));
+            if (ShowMove()) Arrow(start, Vector2Subtract(tip, Vector2Scale(Vector2Normalize(Vector2Subtract(tip, originScreen)), 8)), 3.0f, c);
+            else { DrawLineEx(start, tip, 3.0f, c); DrawRectangle((int)tip.x - 5, (int)tip.y - 5, 10, 10, c); }
         }
     }
-    if (ShowScale()) DrawRectangle((int)so.x - 6, (int)so.y - 6, 12, 12, am == GZ_SCALE_UNIFORM ? hi : (Color){ 220, 220, 220, 255 });
+    if (ShowScale()) DrawRectangle((int)originScreen.x - 6, (int)originScreen.y - 6, 12, 12, activeMode == GZ_SCALE_UNIFORM ? highlight : (Color){ 220, 220, 220, 255 });
 }
 
+// The bounds of a node and its subtree as an outlined box, in the node's own frame
 void DrawSelectionBox(int id, Color c)
 {
     BoundingBox b = Scene_SubtreeBounds(id);

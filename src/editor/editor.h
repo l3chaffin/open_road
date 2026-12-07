@@ -93,15 +93,18 @@ enum { IC_SAVE, IC_RELOAD, IC_NEW, IC_UNDO, IC_REDO, IC_DUP, IC_DELETE, IC_SELEC
 
 // gizmo.c
 enum { GZ_NONE, GZ_MOVE_AXIS, GZ_MOVE_PLANE, GZ_ROTATE, GZ_SCALE_AXIS, GZ_SCALE_UNIFORM };
+// A gizmo drag in progress: the node's state when it started and where the mouse grabbed the handle
 typedef struct GizmoDrag {
-    int mode, axis;
-    Vector3 origin, axes[3];
-    Vector3 startPos, startRot, startScale;
-    Vector3 startUnsnapped;
+    int mode, axis;                         // GZ_*, and the axis (0..2) of the handle (-1: none)
+    Vector3 origin, axes[3];                // the gizmo's frame when the drag started (world)
+    Vector3 startPos, startRot, startScale; // the node's local transform (Esc puts it back)
+    Vector3 startUnsnapped;                 // startPos in world space, before ground snapping
     Matrix parentWorld;
-    float t0;
-    Vector3 h0, v0;
-    float d0, a0;
+    float startAxisParam;                   // move / scale along an axis: where the mouse ray met the axis
+    Vector3 startPlaneHit;                  // move in a plane: where the mouse ray hit the plane
+    Vector3 startRingDir;                   // rotate: direction from the origin to the grabbed ring point
+    float startMouseDist;                   // uniform scale: mouse distance from the origin on screen (pixels)
+    float startMouseAngle;                  // rotate, fallback when the ring is seen edge on: mouse angle around the origin
 } GizmoDrag;
 
 // ribbon.c
@@ -115,12 +118,12 @@ enum { REQ_NONE, REQ_OPEN, REQ_NEW, REQ_ACTIVATE, REQ_CLOSE, REQ_SAVE_CLOSE, REQ
 // documents.c
 extern EdDoc docs[MAX_DOCS];
 extern int docCount, curDoc;
-extern int docReq, docReqIndex, docReqKind;
+extern int docReq;
 
 // editor.c
 extern const GameModule *gm;                       // the hosted game
 extern char playPath[DATA_PATH_MAX];               // set in main
-extern Rectangle vpRect, leftRect, rightRect, bottomRect;
+extern Rectangle vpRect;
 extern int splitDrag;
 extern int sel;
 extern bool dirty;
@@ -171,15 +174,12 @@ extern float treeScroll;
 extern int treeDragId, treePressId;
 extern int renameId;
 extern int contextId;
-extern double lastClickTime;
 extern int lastClickId;
 extern bool scrollToSel;
 
 // undo.c
 extern UndoEntry undoStack[UNDO_MAX];
 extern int undoCount, undoPos;
-extern UndoItem *pend;
-extern int pendN, pendCap;
 extern char trackLabel[64];
 
 // ---- Functions (defined in the file named)
@@ -208,7 +208,7 @@ void DrawDocTabs(void);
 const char *GameName(void);
 
 // gizmo.c
-void GizmoHitTest(Vector2 m, int *mode, int *axis);
+void GizmoHitTest(Vector2 mouse, int *mode, int *axis);
 void GizmoBegin(int mode, int axis);
 void GizmoUpdate(void);
 void GizmoCancel(void);
@@ -293,6 +293,7 @@ void DrawClasses(Rectangle r);
 void FreeUndoItems(UndoItem *items, int n);
 void UBegin(void);
 void USnap(int id);
+void USnapNew(int id);
 void UCommit(const char *label);
 void URefreshLast(int id);
 void UCancel(void);

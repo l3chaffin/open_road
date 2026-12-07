@@ -1,11 +1,12 @@
-// SSAO (Render_ViewEnd): normal-oriented hemisphere ambient occlusion from the view's depth.
+// SSAO (Render_ViewEnd): normal-oriented hemisphere ambient occlusion from the view's depth, drawn at
+// half the view's size (ao_blur.fs brings it back to full size).
 // Normals are rebuilt from neighboring depths (the side with the smaller step, so edges do not smear);
 // the samples spread over a hemisphere around the normal, rotated per pixel in a 4x4 pattern that
 // ao_blur.fs averages away. Writes the ambient light left: 1 open, 0 fully occluded.
 #version 330
 in vec2 fragTexCoord;
 uniform sampler2D texture0;     // the view's depth
-uniform vec2 texel;             // 1/size of the view
+uniform vec2 texel;             // one texel of the view's depth (full size)
 uniform vec2 tanHalf;           // tan(fovy/2)*aspect, tan(fovy/2)
 uniform vec2 nearFar;
 uniform float radius;           // world units
@@ -28,7 +29,9 @@ vec3 ViewPos(vec2 uv)
 
 void main()
 {
-    vec2 uv = fragTexCoord;
+    // This pass runs at half size: a pixel's center falls between four depth texels. Use the center of
+    // one of them, so the neighbors read below for the normal really are the next texels.
+    vec2 uv = (floor(fragTexCoord/texel) + 0.5)*texel;
     float d = texture(texture0, uv).r;
     if (d >= 1.0) { finalColor = vec4(1.0); return; }      // sky
     vec3 p = ViewPos(uv);

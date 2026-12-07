@@ -23,7 +23,8 @@ static float leftW = 300, rightW = 360, bottomH = 180;
 static bool docksUserSized = false;
 #define SPLIT 6
 #define GUTTER 6           // space around the dock cards
-Rectangle vpRect, leftRect, rightRect, bottomRect;
+Rectangle vpRect;
+static Rectangle leftRect, rightRect, bottomRect;
 int splitDrag = 0;
 static int leftTab = 0, rightTab = 0, bottomTab = 0;
 

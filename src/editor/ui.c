@@ -107,8 +107,6 @@ void UI_TextIn(const char *t, Rectangle r, float size, Color c, int align)
     UI_Text(buf, x, r.y + (r.height - size)*0.5f - 1, size, c);
 }
 
-void UI_DrawPanel(Rectangle r, Color c) { DrawRectangleRec(r, c); }
-
 void UI_RoundRect(Rectangle r, float radius, Color c)
 {
     float m = fminf(r.width, r.height);

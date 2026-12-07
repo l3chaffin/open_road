@@ -230,22 +230,15 @@ const MeshBuilder *Scene_Geometry(int id)
 
 // Geometry is rebuilt when the class, the component list or any component data changes
 // (not on transform changes). The key is a 64-bit FNV-1a hash of all of them.
-static unsigned long long HashBytes(unsigned long long h, const void *p, size_t n)
-{
-    const unsigned char *b = (const unsigned char *)p;
-    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
-    return h;
-}
-
 unsigned long long Scene_GeometryKey(const Object *o)
 {
-    unsigned long long h = HashBytes(14695981039346656037ull, &o->cls, sizeof(o->cls));
+    unsigned long long h = Hash_Bytes(HASH_SEED, &o->cls, sizeof(o->cls));
     for (int i = 0; i < o->compCount; i++)
     {
-        h = HashBytes(h, &o->comps[i].type, sizeof(int));
-        h = HashBytes(h, o->comps[i].data, Comp_Size(o->comps[i].type));
+        h = Hash_Bytes(h, &o->comps[i].type, sizeof(int));
+        h = Hash_Bytes(h, o->comps[i].data, Comp_Size(o->comps[i].type));
         const ComponentInfo *ci = Comp_Info(o->comps[i].type);
-        if (ci && ci->buildVersion) { int v = ci->buildVersion(o->comps[i].data); h = HashBytes(h, &v, sizeof(v)); }
+        if (ci && ci->buildVersion) { int v = ci->buildVersion(o->comps[i].data); h = Hash_Bytes(h, &v, sizeof(v)); }
     }
     return h;
 }
@@ -298,36 +291,47 @@ static bool AttachOffset(const Object *o, Matrix *out)
     return false;
 }
 
+// The node's world matrix, visibility and ground snap for this sync (sceneFrameStamp). Parents are
+// computed first; a node already done this sync returns at once, so each node is computed once.
+// depth stops a parent loop in a broken scene.
 void Scene_ComputeWorld(int id, int depth)
 {
     ObjCache *c = &sceneCache[id];
     if (c->stamp == sceneFrameStamp) return;
     Object *o = &sceneObjs[id];
-    Matrix pw = MatrixIdentity();
-    float pAccum = 0;
-    bool pVis = true;
-    if (o->parent >= 0 && o->parent < sceneObjCount && sceneObjs[o->parent].alive && depth < 128)
+    Matrix parentWorld = MatrixIdentity();
+    float parentSnap = 0;           // the ground height the parent was lifted to (children are not lifted twice)
+    bool parentVisible = true;
+    bool hasParent = o->parent >= 0 && o->parent < sceneObjCount && sceneObjs[o->parent].alive && depth < 128;
+    if (hasParent)
     {
         Scene_ComputeWorld(o->parent, depth + 1);
-        pw = sceneCache[o->parent].world;
-        pAccum = sceneCache[o->parent].snapAccum;
-        pVis = sceneCache[o->parent].effVisible;
-        Matrix off;
-        if (AttachOffset(o, &off)) pw = MatrixMultiply(off, pw);
+        const ObjCache *pc = &sceneCache[o->parent];
+        parentWorld = pc->world;
+        parentSnap = pc->snapAccum;
+        parentVisible = pc->effVisible;
+        Matrix attach;
+        if (AttachOffset(o, &attach)) parentWorld = MatrixMultiply(attach, parentWorld);
     }
-    bool hasT = Scene_Class(o->cls)->hasTransform;
-    Matrix local = MatrixIdentity();
-    if (hasT) local = MatrixMultiply(MatrixMultiply(MatrixScale(o->scale.x, o->scale.y, o->scale.z), RotYXZ(o->rot)), MatrixTranslate(o->pos.x, o->pos.y, o->pos.z));
-    Matrix w = MatrixMultiply(local, pw);
-    c->snapAccum = pAccum;
+    bool hasTransform = Scene_Class(o->cls)->hasTransform;
+    if (!hasTransform) c->local = MatrixIdentity();
+    else if (!c->localValid || memcmp(&c->localPos, &o->pos, sizeof(Vector3)) != 0 ||
+             memcmp(&c->localRot, &o->rot, sizeof(Vector3)) != 0 || memcmp(&c->localScale, &o->scale, sizeof(Vector3)) != 0)
+    {
+        c->local = MatrixMultiply(MatrixMultiply(MatrixScale(o->scale.x, o->scale.y, o->scale.z), RotYXZ(o->rot)), MatrixTranslate(o->pos.x, o->pos.y, o->pos.z));
+        c->localPos = o->pos; c->localRot = o->rot; c->localScale = o->scale;
+    }
+    c->localValid = hasTransform;
+    Matrix world = hasParent ? MatrixMultiply(c->local, parentWorld) : c->local;
+    c->snapAccum = parentSnap;
     if (Snaps(o))
     {
-        float h = Scene_GroundHeight(w.m12, w.m14);
-        w.m13 += h - pAccum;
-        c->snapAccum = h;
+        float ground = Scene_GroundHeight(world.m12, world.m14);
+        world.m13 += ground - parentSnap;
+        c->snapAccum = ground;
     }
-    c->world = w;
-    c->effVisible = pVis && (!hasT || o->visible);
+    c->world = world;
+    c->effVisible = parentVisible && (!hasTransform || o->visible);
     c->stamp = sceneFrameStamp;
 }
 

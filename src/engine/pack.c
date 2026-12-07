@@ -7,7 +7,7 @@
 //   footer: "ORPACK01", table offset, pack size (footer included)
 // The footer is last, so a pack can be read from the end of any file: a .pak of its own, or the
 // player executable with the pack appended (Windows ignores bytes after an executable's image).
-#include "engine.h"
+#include "internal.h"
 #include <ctype.h>
 
 #define PACK_MAGIC      "ORPACK01"
@@ -39,56 +39,19 @@ static int CmpNoCase(const char *a, const char *b)
     }
 }
 
-static bool IsAbs(const char *p) { return p[0] == '/' || p[0] == '\\' || (isalpha((unsigned char)p[0]) && p[1] == ':'); }
-
-// p made absolute (against the current folder), '/' separators, no "." or ".." parts, no trailing '/'
-static void NormPath(const char *p, char *out, int size)
-{
-    char tmp[1024];
-    if (IsAbs(p)) snprintf(tmp, sizeof(tmp), "%s", p);
-    else snprintf(tmp, sizeof(tmp), "%s/%s", GetWorkingDirectory(), p);
-    for (char *s = tmp; *s; s++) if (*s == '\\') *s = '/';
-    int n = 0, root = 0;
-    char *s = tmp;
-    if (isalpha((unsigned char)s[0]) && s[1] == ':') { n = snprintf(out, size, "%c:", s[0]); s += 2; }
-    if (*s == '/') { if (n < size - 1) out[n++] = '/'; s++; }
-    out[n] = 0;
-    root = n;
-    while (*s)
-    {
-        char *e = strchr(s, '/');
-        int len = e ? (int)(e - s) : (int)strlen(s);
-        if (len == 0 || (len == 1 && s[0] == '.')) { }
-        else if (len == 2 && s[0] == '.' && s[1] == '.')
-        {
-            while (n > root && out[n - 1] != '/') n--;          // drop the last part
-            if (n > root) n--;
-            out[n] = 0;
-        }
-        else if (n + len + 2 < size)
-        {
-            if (n > root) out[n++] = '/';
-            memcpy(out + n, s, len);
-            n += len;
-            out[n] = 0;
-        }
-        s += len + (e ? 1 : 0);
-    }
-}
-
-// The pack name of file (a path inside the data folder); false if it is outside it
+// The pack name of file (a path inside the data folder, relative to it); false if it is outside it
 static bool PackName(const char *file, char *out, int size)
 {
-    char dir[1024], f[1024];
-    NormPath(Data_Dir(), dir, sizeof(dir));
-    NormPath(file, f, sizeof(f));
-    int n = (int)strlen(dir);
-    if (n > 0 && dir[n - 1] == '/') n--;                    // the root of a drive: "C:/"
-    if ((int)strlen(f) <= n + 1 || f[n] != '/') return false;
-    f[n] = 0;
-    dir[n] = 0;
-    if (CmpNoCase(f, dir) != 0) return false;
-    snprintf(out, size, "%s", f + n + 1);
+    char dataDir[1024], path[1024];
+    Path_Normalize(Data_Dir(), dataDir, sizeof(dataDir));
+    Path_Normalize(file, path, sizeof(path));
+    int dirLen = (int)strlen(dataDir);
+    if (dirLen > 0 && dataDir[dirLen - 1] == '/') dirLen--;     // the root of a drive: "C:/"
+    if ((int)strlen(path) <= dirLen + 1 || path[dirLen] != '/') return false;
+    path[dirLen] = 0;
+    dataDir[dirLen] = 0;
+    if (CmpNoCase(path, dataDir) != 0) return false;            // Windows paths ignore case
+    snprintf(out, size, "%s", path + dirLen + 1);
     return true;
 }
 
@@ -414,16 +377,16 @@ bool Pack_ExportGame(const PackExport *x, PackStats *stats, char *err, int errSi
     if (!x->outDir || !x->outDir[0]) { snprintf(err, errSize, "Choose an output folder."); return false; }
     if (!x->exeName || !x->exeName[0] || strpbrk(x->exeName, "/\\:*?\"<>|")) { snprintf(err, errSize, "The executable's name cannot contain / \\ : * ? \" < > |"); return false; }
     char outAbs[1024], dataAbs[1024];
-    NormPath(x->outDir, outAbs, sizeof(outAbs));
-    NormPath(Data_Dir(), dataAbs, sizeof(dataAbs));
+    Path_Normalize(x->outDir, outAbs, sizeof(outAbs));
+    Path_Normalize(Data_Dir(), dataAbs, sizeof(dataAbs));
     if (CmpNoCase(outAbs, dataAbs) == 0) { snprintf(err, errSize, "The output folder cannot be the project folder itself."); return false; }
     if (!DirectoryExists(x->outDir) && MakeDirectory(x->outDir) != 0) { snprintf(err, errSize, "Cannot make the folder %s.", x->outDir); return false; }
 
     char exeOut[1200];
     snprintf(exeOut, sizeof(exeOut), "%s/%s%s", x->outDir, x->exeName, IsFileExtension(x->exeName, ".exe") ? "" : ".exe");
     char exeOutAbs[1200], playerAbs[1024];
-    NormPath(exeOut, exeOutAbs, sizeof(exeOutAbs));
-    NormPath(x->playerExe, playerAbs, sizeof(playerAbs));
+    Path_Normalize(exeOut, exeOutAbs, sizeof(exeOutAbs));
+    Path_Normalize(x->playerExe, playerAbs, sizeof(playerAbs));
     if (CmpNoCase(exeOutAbs, playerAbs) == 0) { snprintf(err, errSize, "The export would overwrite the player itself: choose another folder."); return false; }
 
     long size = 0;

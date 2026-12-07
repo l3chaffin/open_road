@@ -15,11 +15,11 @@ static const PropDesc propsNode3D[] = {
 };
 
 static const ClassInfo nodeClass = {
-    .name = "Node", .icon = "node", .parent = -1, .props = propsNode, .propCount = 1, .creatable = true,
+    .name = "Node", .icon = "node", .parent = -1, .props = propsNode, .propCount = sizeof(propsNode)/sizeof(propsNode[0]), .creatable = true,
     .desc = "Base of every object. Has a name and can hold children."
 };
 static const ClassInfo node3dClass = {
-    .name = "Node3D", .label = "Group", .icon = "node3d", .parent = CLS_NODE, .props = propsNode3D, .propCount = 4,
+    .name = "Node3D", .label = "Group", .icon = "node3d", .parent = CLS_NODE, .props = propsNode3D, .propCount = sizeof(propsNode3D)/sizeof(propsNode3D[0]),
     .creatable = true, .hasTransform = true,
     .desc = "Object with a 3D transform. Children inherit its transform. Use it to group objects."
 };
@@ -250,28 +250,22 @@ bool Obj_Equal(const Object *a, const Object *b)
     return true;
 }
 
-static const PropDesc *FindIn(const PropDesc *props, int n, const char *key)
-{
-    for (int i = 0; i < n; i++) if (strcmp(props[i].key, key) == 0) return &props[i];
-    return NULL;
-}
-
 void *Obj_FindProp(const Object *o, const char *key, const PropDesc **out)
 {
     const PropDesc *p = NULL;
     for (int c = o->cls; c >= 0 && c < classCount; c = classes[c]->parent)
-        if ((p = FindIn(classes[c]->props, classes[c]->propCount, key))) { if (out) *out = p; return (char *)o + p->offset; }
+        if ((p = Props_Find(classes[c]->props, classes[c]->propCount, key))) { if (out) *out = p; return (char *)o + p->offset; }
     for (int i = 0; i < o->compCount; i++)
     {
         const ComponentInfo *ci = Comp_Info(o->comps[i].type);
         if (!ci) continue;
-        if ((p = FindIn(ci->props, ci->propCount, key))) { if (out) *out = p; return (char *)o->comps[i].data + p->offset; }
+        if ((p = Props_Find(ci->props, ci->propCount, key))) { if (out) *out = p; return (char *)o->comps[i].data + p->offset; }
         if (ci->dataProps)
         {
             static PropDesc found;          // per-data descriptors are made on demand: keep a copy
             PropDesc dp[MAX_PROPS];
             int n = ci->dataProps(o->comps[i].data, dp, MAX_PROPS);
-            if ((p = FindIn(dp, n, key))) { found = *p; if (out) *out = &found; return (char *)o->comps[i].data + p->offset; }
+            if ((p = Props_Find(dp, n, key))) { found = *p; if (out) *out = &found; return (char *)o->comps[i].data + p->offset; }
         }
     }
     return NULL;

@@ -495,6 +495,6 @@ static void ScriptDescribe(const Object *o, const void *data, char *buf, int siz
 
 const ComponentInfo Engine_ScriptComponent = {
     .name = "Script", .desc = "Runs a Lua script on this node while the game plays. The script's params table adds properties.",
-    .size = sizeof(ScriptData), .props = propsScript, .propCount = 1, .addable = true,
+    .size = sizeof(ScriptData), .props = propsScript, .propCount = sizeof(propsScript)/sizeof(propsScript[0]), .addable = true,
     .describe = ScriptDescribe, .dataProps = Script_NodeDataProps,
 };

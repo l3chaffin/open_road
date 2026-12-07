@@ -11,7 +11,6 @@
 #define MAX_TERRAINS    8
 #define MAX_PATHS       64
 #define SMOOTH_PASSES   6
-#define HASH0 1469598103934665603ull
 typedef struct TerrainState {
     bool used;
     int id;
@@ -38,7 +37,6 @@ typedef struct PathState {
 // world.c
 extern TerrainState worldTerrains[MAX_TERRAINS];
 extern PathState worldPaths[MAX_PATHS];
-unsigned long long World_Hash(unsigned long long h, const void *p, size_t n);   // FNV-1a, start with HASH0
 void World_FreePathMesh(PathState *p);
 TerrainState *World_TerrainOf(int id);      // the cache of terrain node id, NULL if none
 PathState *World_PathOf(int id);            // the cache of path node id, NULL if none

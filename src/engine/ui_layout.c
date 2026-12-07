@@ -281,15 +281,13 @@ float UiLayout_Scale(const UiLayout *l, float vw, float vh)
     }
 }
 
-static float TextSizeOf(const UiLayout *l, const UiWidget *w) { return (float)(w->textSize > 0 ? w->textSize : (l->textSize > 0 ? l->textSize : 20)); }
-
 // The area children are placed in: the widget minus its padding (and a Panel's title bar)
 static Rectangle ContentRect(const UiLayout *l, int i, Rectangle r, float s)
 {
     const UiWidget *w = &l->widgets[i];
     float pad = w->padding*s, top = 0;
-    if (w->type == UI_PANEL && w->text[0]) top = (TextSizeOf(l, w) + 12)*s;
-    if (w->type == UI_GROUP) top = TextSizeOf(l, w)*0.5f*s;
+    if (w->type == UI_PANEL && w->text[0]) top = (UiWidget_TextSize(l, w) + 12)*s;
+    if (w->type == UI_GROUP) top = UiWidget_TextSize(l, w)*0.5f*s;
     Rectangle c = { r.x + pad, r.y + pad + top, r.width - 2*pad, r.height - 2*pad - top };
     if (c.width < 0) c.width = 0;
     if (c.height < 0) c.height = 0;

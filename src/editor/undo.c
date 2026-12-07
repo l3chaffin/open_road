@@ -13,21 +13,51 @@ void FreeUndoItems(UndoItem *items, int n)
 UndoEntry undoStack[UNDO_MAX];
 int undoCount = 0, undoPos = 0;
 
-UndoItem *pend = NULL;
-int pendN = 0, pendCap = 0;
+// The operation being recorded (UBegin .. UCommit): one item per node it changes
+static UndoItem *pend = NULL;
+static int pendN = 0, pendCap = 0;
 static int pendSelBefore = -1;
 
-void UBegin(void) { pendN = 0; pendSelBefore = sel; }
-void USnap(int id)          // record the state of id before the operation
+// The item recording id in the current operation, NULL if it is not recorded yet
+static UndoItem *PendFind(int id)
 {
-    for (int i = 0; i < pendN; i++) if (pend[i].id == id) return;
-    if (pendN == pendCap) { pendCap = pendCap ? pendCap*2 : 64; pend = (UndoItem *)realloc(pend, sizeof(UndoItem)*pendCap); }
+    for (int i = 0; i < pendN; i++) if (pend[i].id == id) return &pend[i];
+    return NULL;
+}
+
+// A new, empty item for id at the end of the current operation (NULL if out of memory)
+static UndoItem *PendAdd(int id)
+{
+    if (pendN == pendCap)
+    {
+        int cap = pendCap ? pendCap*2 : 64;
+        UndoItem *grown = (UndoItem *)realloc(pend, sizeof(UndoItem)*cap);
+        if (!grown) return NULL;
+        pend = grown;
+        pendCap = cap;
+    }
     UndoItem *it = &pend[pendN++];
     memset(it, 0, sizeof(*it));
     it->id = id;
+    return it;
+}
+
+void UBegin(void) { pendN = 0; pendSelBefore = sel; }
+
+void USnap(int id)          // record the state of id before the operation
+{
+    if (PendFind(id)) return;
+    UndoItem *it = PendAdd(id);
+    if (!it) return;
     Object *o = Scene_Get(id);
     it->had0 = o != NULL;
     if (o) Obj_CopyInto(&it->s0, o);
+}
+
+void USnapNew(int id)       // record id as made by the operation: undo removes it again
+{
+    if (PendFind(id)) return;           // recorded before it was made: had0 is already false
+    PendAdd(id);                        // had0 stays false
 }
 void UCommit(const char *label)
 {
@@ -95,10 +125,10 @@ void TrackCommit(void)
     if (!o || Obj_Equal(o, &trackSnap)) return;
     if (strcmp(o->name, trackSnap.name) != 0) { Scene_UniqueName(trackId); snprintf(trackLabel, sizeof(trackLabel), "Rename"); }
     UBegin();
-    if (pendN == pendCap) { pendCap = pendCap ? pendCap*2 : 64; pend = (UndoItem *)realloc(pend, sizeof(UndoItem)*pendCap); }
-    UndoItem *it = &pend[pendN++];
-    memset(it, 0, sizeof(*it));
-    it->id = trackId; it->had0 = true; Obj_CopyInto(&it->s0, &trackSnap);
+    UndoItem *it = PendAdd(trackId);
+    if (!it) return;
+    it->had0 = true;
+    Obj_CopyInto(&it->s0, &trackSnap);
     char label[160]; snprintf(label, sizeof(label), "%s: %s", trackLabel, o->name);
     UCommit(label);
     Obj_CopyInto(&trackSnap, o);

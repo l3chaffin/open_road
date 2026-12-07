@@ -186,7 +186,7 @@ typedef struct HdrTarget {
 #define BLOOM_LEVELS 6
 typedef struct PostTargets {
     int w, h;                           // the HDR view's size they were made for
-    Texture2D aoRaw, ao;                // SSAO, then blurred (one channel, full size)
+    Texture2D aoRaw, ao;                // SSAO at half size, then blurred and upsampled to full size (one channel)
     unsigned int aoRawFbo, aoFbo;
     int levels;                         // bloom: down[0] is half size, each next half again
     Texture2D down[BLOOM_LEVELS], up[BLOOM_LEVELS];
@@ -278,7 +278,9 @@ static void EnsurePost(bool ao, bool bloom)
     if (post.w != hdr.w || post.h != hdr.h) { FreePost(); post.w = hdr.w; post.h = hdr.h; }
     if (ao && !post.aoFbo)
     {
-        post.aoRaw = PostTarget(hdr.w, hdr.h, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, &post.aoRawFbo);
+        // SSAO is the costliest pass (many scattered depth reads per pixel): it runs on a quarter of the
+        // pixels, and the depth-aware blur brings it back to full size without bleeding across edges
+        post.aoRaw = PostTarget((hdr.w + 1)/2, (hdr.h + 1)/2, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, &post.aoRawFbo);
         post.ao = PostTarget(hdr.w, hdr.h, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, &post.aoFbo);
     }
     if (bloom && !post.levels)
@@ -317,8 +319,9 @@ static bool RunSsao(void)
     EnsurePost(true, false);
     if (!post.aoFbo) return false;
     Shader sh = progs[PR_SSAO].sh, bl = progs[PR_AOBLUR].sh;
-    Vector2 texel = { 1.0f/hdr.w, 1.0f/hdr.h }, nf = { (float)MAIN_NEAR, (float)MAIN_FAR };
-    SetShaderValue(sh, locSsaoTexel, &texel, SHADER_UNIFORM_VEC2);
+    Vector2 depthTexel = { 1.0f/hdr.w, 1.0f/hdr.h }, aoTexel = { 1.0f/post.aoRaw.width, 1.0f/post.aoRaw.height };
+    Vector2 nf = { (float)MAIN_NEAR, (float)MAIN_FAR };
+    SetShaderValue(sh, locSsaoTexel, &depthTexel, SHADER_UNIFORM_VEC2);     // normals from neighboring depth texels
     SetShaderValue(sh, locSsaoTanHalf, &viewTanHalf, SHADER_UNIFORM_VEC2);
     SetShaderValue(sh, locSsaoNearFar, &nf, SHADER_UNIFORM_VEC2);
     SetShaderValue(sh, locSsaoRadius, &postFx.ssaoRadius, SHADER_UNIFORM_FLOAT);
@@ -326,7 +329,7 @@ static bool RunSsao(void)
     SetShaderValue(sh, locSsaoSamples, &postFx.ssaoSamples, SHADER_UNIFORM_INT);
     SetShaderValue(sh, locSsaoFade, &postFx.ssaoDistance, SHADER_UNIFORM_FLOAT);
     PostPass(post.aoRawFbo, post.aoRaw, sh, hdr.depth, -1, (Texture2D){ 0 });
-    SetShaderValue(bl, locBlurTexel, &texel, SHADER_UNIFORM_VEC2);
+    SetShaderValue(bl, locBlurTexel, &aoTexel, SHADER_UNIFORM_VEC2);        // steps of one half-size AO texel
     SetShaderValue(bl, locBlurNearFar, &nf, SHADER_UNIFORM_VEC2);
     PostPass(post.aoFbo, post.ao, bl, post.aoRaw, locBlurDepth, hdr.depth);
     return true;
@@ -1160,8 +1163,6 @@ void Render_ShadowEnd(void)
     shadowCur = -1;
 }
 
-static Vector3 V3(Vector3 v) { return v; }
-
 void Render_MainBegin(Camera3D cam, const Env *env)
 {
     UpdateSkyTable(env);
@@ -1179,7 +1180,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
         SetShaderValue(litShader, locShadowBias[i], &bias, SHADER_UNIFORM_VEC2);
     }
     SetShaderValue(litShader, locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
-    Vector3 sd = V3(env->sunDir);
+    Vector3 sd = env->sunDir;
     SetShaderValue(litShader, locSunDir, &sd, SHADER_UNIFORM_VEC3);
     SetShaderValue(litShader, locSunColor, &env->sunColor, SHADER_UNIFORM_VEC3);
     SetShaderValue(litShader, locAmbSky, &env->ambSky, SHADER_UNIFORM_VEC3);

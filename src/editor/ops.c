@@ -152,8 +152,7 @@ int CreateObjectAt(int cls, int parent, Vector2 at, const char *model)
     }
     PlaceAt(id, parent, at);
     Scene_UniqueName(id);
-    USnap(id);
-    pend[pendN - 1].had0 = false;
+    USnapNew(id);
     sel = id;
     UCommit(TextFormat("Create %s", o->name));
     TrackReset();
@@ -237,7 +236,7 @@ void DuplicateSelected(void)
         Scene_SetSlot(id, &copy);
         map[i] = id;
         if (i == 0) { first = id; Scene_UniqueName(id); }
-        USnap(id); pend[pendN - 1].had0 = false;
+        USnapNew(id);
     }
     sel = first;
     UCommit(TextFormat("Duplicate %s", src->name));

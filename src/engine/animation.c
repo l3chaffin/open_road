@@ -161,12 +161,6 @@ static Transform SampleBone(const AnimClip *c, int nb, int b, float t)
     return (Transform){ Vector3Lerp(p0->translation, p1->translation, a), QuaternionSlerp(p0->rotation, p1->rotation, a), Vector3Lerp(p0->scale, p1->scale, a) };
 }
 
-static Matrix TransformToMatrix(Transform t)
-{
-    return MatrixMultiply(MatrixMultiply(MatrixScale(t.scale.x, t.scale.y, t.scale.z), QuaternionToMatrix(t.rotation)),
-                          MatrixTranslate(t.translation.x, t.translation.y, t.translation.z));
-}
-
 static void UpdatePose(AnimState *st)
 {
     if (!st->poseDirty) return;
@@ -185,7 +179,7 @@ static void UpdatePose(AnimState *st)
                 Transform p = SampleBone(&s->clips[st->prevClip], nb, b, st->prevTime);
                 t = (Transform){ Vector3Lerp(p.translation, t.translation, w), QuaternionSlerp(p.rotation, t.rotation, w), Vector3Lerp(p.scale, t.scale, w) };
             }
-            st->pose[b] = TransformToMatrix(t);
+            st->pose[b] = Transform_ToMatrix(t);
         }
         st->skinMat[b] = MatrixMultiply(MatrixMultiply(s->invBind[b], st->pose[b]), s->xf);
     }
@@ -525,7 +519,7 @@ static void BoneAttachDescribe(const Object *o, const void *data, char *buf, int
 
 const ComponentInfo Engine_BoneAttachComponent = {
     .name = "BoneAttach", .desc = "The node follows a bone of its parent's animated model (a sword in a hand, a hat on a head).",
-    .size = sizeof(BoneAttachData), .props = propsBoneAttach, .propCount = 1, .addable = true,
+    .size = sizeof(BoneAttachData), .props = propsBoneAttach, .propCount = sizeof(propsBoneAttach)/sizeof(propsBoneAttach[0]), .addable = true,
     .describe = BoneAttachDescribe, .attach = BoneAttachOffset, .choices = BoneAttachChoices,
 };
 

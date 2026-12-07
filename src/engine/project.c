@@ -1,5 +1,5 @@
 // Projects: the data folder every data path is relative to, and its project.ini
-#include "engine.h"
+#include "internal.h"
 #include <ctype.h>
 
 static Project project = { .dir = DEFAULT_PROJECT_DIR, .name = "game_files", .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900, .gravity = { 0, -9.81f, 0 } };
@@ -18,16 +18,45 @@ const char *Data_Path(const char *rel)
 }
 
 static void Slashes(char *s) { for (; *s; s++) if (*s == '\\') *s = '/'; }
-static bool IsAbsolute(const char *p) { return p[0] == '/' || p[0] == '\\' || (isalpha((unsigned char)p[0]) && p[1] == ':'); }
 
-// p made absolute against the current folder, with '/' separators and no trailing '/'
-static void Absolute(const char *p, char *out, int size)
+bool Path_IsAbsolute(const char *path)
 {
-    if (IsAbsolute(p)) snprintf(out, size, "%s", p);
-    else snprintf(out, size, "%s/%s", GetWorkingDirectory(), p);
-    Slashes(out);
-    int n = (int)strlen(out);
-    while (n > 1 && out[n - 1] == '/' && !(n == 3 && out[1] == ':')) out[--n] = 0;
+    return path[0] == '/' || path[0] == '\\' || (isalpha((unsigned char)path[0]) && path[1] == ':');
+}
+
+void Path_Normalize(const char *path, char *out, int size)
+{
+    char full[1024];
+    if (Path_IsAbsolute(path)) snprintf(full, sizeof(full), "%s", path);
+    else snprintf(full, sizeof(full), "%s/%s", GetWorkingDirectory(), path);
+    Slashes(full);
+    // the root ("C:/" or "/") is kept as it is; the parts after it are copied one by one
+    int len = 0;
+    const char *part = full;
+    if (isalpha((unsigned char)part[0]) && part[1] == ':') { len = snprintf(out, size, "%c:", part[0]); part += 2; }
+    if (*part == '/') { if (len < size - 1) out[len++] = '/'; part++; }
+    out[len] = 0;
+    int rootLen = len;
+    while (*part)
+    {
+        const char *slash = strchr(part, '/');
+        int partLen = slash ? (int)(slash - part) : (int)strlen(part);
+        bool dot = partLen == 1 && part[0] == '.', dotDot = partLen == 2 && part[0] == '.' && part[1] == '.';
+        if (dotDot)                     // ".." drops the last part copied
+        {
+            while (len > rootLen && out[len - 1] != '/') len--;
+            if (len > rootLen) len--;
+            out[len] = 0;
+        }
+        else if (partLen > 0 && !dot && len + partLen + 2 < size)   // "" (from "//") and "." are skipped
+        {
+            if (len > rootLen) out[len++] = '/';
+            memcpy(out + len, part, partLen);
+            len += partLen;
+            out[len] = 0;
+        }
+        part += partLen + (slash ? 1 : 0);
+    }
 }
 
 static bool SameNoCase(const char *a, const char *b, int n)
@@ -39,9 +68,9 @@ static bool SameNoCase(const char *a, const char *b, int n)
 bool Data_RelativePath(const char *file, char *out, int size)
 {
     char data[DATA_PATH_MAX + 8], f[1024];
-    Absolute(project.dir, data, sizeof(data) - 1);
+    Path_Normalize(project.dir, data, sizeof(data) - 1);
     strcat(data, "/");
-    Absolute(file, f, sizeof(f));
+    Path_Normalize(file, f, sizeof(f));
     int n = (int)strlen(data);
     if ((int)strlen(f) <= n || !SameNoCase(f, data, n)) return false;   // Windows paths ignore case
     snprintf(out, size, "%s", f + n);
@@ -86,7 +115,7 @@ bool Project_Load(const char *dir)
     project = (Project){ .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900, .gravity = { 0, -9.81f, 0 } };
     snprintf(project.dir, sizeof(project.dir), "%s", d);
     char abs[DATA_PATH_MAX];
-    Absolute(d, abs, sizeof(abs));
+    Path_Normalize(d, abs, sizeof(abs));
     snprintf(project.name, sizeof(project.name), "%s", GetFileName(abs));
     Input_ClearActions();
     if (!DirectoryExists(d)) { TraceLog(LOG_WARNING, "PROJECT: folder '%s' not found", d); return false; }
@@ -136,7 +165,7 @@ bool Project_LoadFromArgs(int argc, char **argv)
 {
     char dir[PROJECT_DIR_MAX] = "";
     for (int i = 1; i + 1 < argc; i++)
-        if (strcmp(argv[i], "--project") == 0) { Absolute(argv[i + 1], dir, sizeof(dir)); break; }   // before the folder changes
+        if (strcmp(argv[i], "--project") == 0) { Path_Normalize(argv[i + 1], dir, sizeof(dir)); break; }   // before the folder changes
     ChangeDirectory(GetApplicationDirectory());       // the default data folder is next to the executable
     // an exported game (Pack_MountGame): its files are in the pack, its saves next to the executable
     return Project_Load(dir[0] ? dir : Pack_Mounted() ? "." : DEFAULT_PROJECT_DIR);

@@ -58,7 +58,7 @@ static void TerrainDescribe(const Object *o, const void *data, char *buf, int si
 
 const ComponentInfo Engine_TerrainComponent = {
     .name = "Terrain", .desc = "A height field from a Lua file's height(node, x, z) function. Nodes that snap stand on it; paths can flatten it.",
-    .size = sizeof(TerrainData), .props = propsTerrain, .propCount = 5, .addable = false,
+    .size = sizeof(TerrainData), .props = propsTerrain, .propCount = sizeof(propsTerrain)/sizeof(propsTerrain[0]), .addable = false,
     .defaults = TerrainDefaults, .draw = TerrainDraw, .describe = TerrainDescribe, .dataProps = TerrainDataProps, .icon = "terrain",
 };
 
@@ -109,7 +109,7 @@ static void PathDescribe(const Object *o, const void *data, char *buf, int size)
 
 const ComponentInfo Engine_PathComponent = {
     .name = "Path", .desc = "A smooth curve through the node's children. It can follow and flatten the terrain and draw a road.",
-    .size = sizeof(PathData), .props = propsPath, .propCount = 14, .addable = false,
+    .size = sizeof(PathData), .props = propsPath, .propCount = sizeof(propsPath)/sizeof(propsPath[0]), .addable = false,
     .defaults = PathDefaults, .draw = PathDraw, .describe = PathDescribe, .icon = "road",
 };
 
@@ -121,7 +121,7 @@ static void WaterDefaults(void *data) { WaterData *d = (WaterData *)data; d->siz
 
 const ComponentInfo Engine_WaterComponent = {
     .name = "Water", .desc = "A flat, transparent water surface at the node's height.",
-    .size = sizeof(WaterData), .props = propsWater, .propCount = 2, .addable = false, .defaults = WaterDefaults,
+    .size = sizeof(WaterData), .props = propsWater, .propCount = sizeof(propsWater)/sizeof(propsWater[0]), .addable = false, .defaults = WaterDefaults,
     .usePickBox = true, .pickBox = { { -1, -0.2f, -1 }, { 1, 0.2f, 1 } },
 };
 

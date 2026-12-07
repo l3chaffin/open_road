@@ -50,8 +50,8 @@ void Scene_DrawTransparent(const Env *env)
         const Object *o = Scene_Get(id);
         if (!o || !Obj_Comp(o, COMP_ENVIRONMENT) || !Scene_EffectiveVisible(id)) continue;
         const EnvironmentData *e = ENVIRONMENT_DATA(o);
-        unsigned long long k = World_Hash(HASH0, &e->clouds, sizeof(int));
-        k = World_Hash(k, &e->cloudSeed, sizeof(int)); k = World_Hash(k, &e->cloudHeight, sizeof(float)); k = World_Hash(k, &e->cloudSpread, sizeof(float));
+        unsigned long long k = Hash_Bytes(HASH_SEED, &e->clouds, sizeof(int));
+        k = Hash_Bytes(k, &e->cloudSeed, sizeof(int)); k = Hash_Bytes(k, &e->cloudHeight, sizeof(float)); k = Hash_Bytes(k, &e->cloudSpread, sizeof(float));
         if (k != cloudKey || (!cloudMesh.vertexCount && e->clouds > 0)) { BuildClouds(e); cloudKey = k; }
         if (e->clouds > 0 && cloudMesh.vertexCount)
         {

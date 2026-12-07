@@ -13,6 +13,10 @@ typedef struct ObjCache {
     bool geoDropped;            // geo.mesh was freed once batched into its chunk (hasGeom and bounds stay): Scene_Geometry rebuilds it
     unsigned long long key;     // hash of the class and all component data
     Matrix world;
+    // pos, rot and scale as a matrix: rebuilt only when one of them changes (most nodes never move)
+    Matrix local;
+    Vector3 localPos, localRot, localScale;
+    bool localValid;
     float snapAccum;
     int stamp;
     bool effVisible;

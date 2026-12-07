@@ -358,7 +358,7 @@ static const PropDesc propsProc[] = {
 
 const ComponentInfo Engine_ProcMeshComponent = {
     .name = "ProceduralMesh", .desc = "Geometry made by the build(node, mesh) function of a Lua file, with parameters declared by the file.",
-    .size = sizeof(ProcMeshData), .props = propsProc, .propCount = 2, .addable = true,
+    .size = sizeof(ProcMeshData), .props = propsProc, .propCount = sizeof(propsProc)/sizeof(propsProc[0]), .addable = true,
     .defaults = ProcDefaults, .build = ProcBuild, .buildVersion = ProcVersion, .castsShadow = ProcCastsShadow,
     .describe = ProcDescribe, .dataProps = ProcDataProps, .icon = "procedural",
 };

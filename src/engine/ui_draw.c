@@ -322,7 +322,6 @@ static int ItemCount(const char *text)
 }
 // The highest index of a list widget's items
 static int ListMax(const char *text) { int n = ItemCount(text) - 1; return n < 0 ? 0 : n; }
-static float TextSizeOfWidget(const UiLayout *l, const UiWidget *w) { return (float)(w->textSize > 0 ? w->textSize : (l->textSize > 0 ? l->textSize : 20)); }
 
 static void SetValue(const UiWidget *w, float v, bool flag)
 {
@@ -527,7 +526,7 @@ int UiLayout_Draw(const UiLayout *l, Rectangle view, UiDrawState *st, int flags,
             case UI_PANEL:
                 if (w->text[0])
                 {
-                    float bar = roundf((TextSizeOfWidget(l, w) + 12)*s);
+                    float bar = roundf((UiWidget_TextSize(l, w) + 12)*s);
                     GuiPanel((Rectangle){ r.x, r.y + bar - 1, r.width, r.height - bar + 1 }, NULL);
                     GuiStatusBar((Rectangle){ r.x, r.y, r.width, bar }, text);
                 }

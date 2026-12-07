@@ -33,7 +33,8 @@ int treeDragId = -1, treePressId = -1;
 static Vector2 treePressPos;
 int renameId = -1;
 int contextId = -1;
-double lastClickTime = 0; int lastClickId = -1;
+static double lastClickTime = 0;
+int lastClickId = -1;
 bool scrollToSel = false;
 
 static bool NameMatch(const char *name, const char *f)

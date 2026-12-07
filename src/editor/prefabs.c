@@ -23,7 +23,7 @@ static void USnapSubtree(int id)
 }
 static void USnapCreated(void)
 {
-    for (int i = prefabCap0; i < Scene_Capacity(); i++) if (Scene_Get(i)) { USnap(i); pend[pendN - 1].had0 = false; }
+    for (int i = prefabCap0; i < Scene_Capacity(); i++) if (Scene_Get(i)) USnapNew(i);
 }
 
 // Places an instance of the prefab file `path` on the ground under viewport point `at`

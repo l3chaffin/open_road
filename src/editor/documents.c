@@ -164,7 +164,8 @@ void SaveScene(void)
 // ----------------------------------------------------------------------------
 // Requests from the UI run at the end of the frame (DocRequests), once nothing still draws the
 // scene that is being swapped out
-int docReq = REQ_NONE, docReqIndex = -1, docReqKind = DOC_SCENE;
+int docReq = REQ_NONE;
+static int docReqIndex = -1, docReqKind = DOC_SCENE;
 static char docReqRel[OBJ_NAME];
 static int closeAsk = -1;                   // the tab whose "unsaved changes" menu is open
 

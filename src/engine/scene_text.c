@@ -41,12 +41,6 @@ void Text_FullPath(const char *rel, char *out, int size) { snprintf(out, size, "
 // ----------------------------------------------------------------------------
 // Properties
 // ----------------------------------------------------------------------------
-static const PropDesc *FindIn(const PropDesc *props, int n, const char *key)
-{
-    for (int i = 0; i < n; i++) if (strcmp(props[i].key, key) == 0) return &props[i];
-    return NULL;
-}
-
 static int PropSize(const PropDesc *p)
 {
     switch (p->type)
@@ -323,7 +317,7 @@ static void ReadPropLine(Object *cur, int comp, char *line)
     {
         char *data = (char *)Obj_Comp(cur, comp);
         int n = data ? Comp_Props(comp, data, props, MAX_PROPS) : 0;     // a script's parameters exist once its path was read
-        p = FindIn(props, n, key);
+        p = Props_Find(props, n, key);
         if (p && data) field = data + p->offset;
     }
     else field = Obj_FindProp(cur, key, &p);

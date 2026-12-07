@@ -39,13 +39,6 @@ float Noise_Fbm(float x, float z, int octaves)
     return sum/norm;
 }
 
-unsigned long long World_Hash(unsigned long long h, const void *p, size_t n)
-{
-    const unsigned char *b = (const unsigned char *)p;
-    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
-    return h;
-}
-
 // ----------------------------------------------------------------------------
 // Caches
 // ----------------------------------------------------------------------------
@@ -107,7 +100,7 @@ bool World_Update(void)
     }
 
     // 1. Base heights
-    unsigned long long baseAll = HASH0;
+    unsigned long long baseAll = HASH_SEED;
     for (int i = 0; i < MAX_TERRAINS; i++)
     {
         TerrainState *t = &worldTerrains[i];
@@ -118,44 +111,44 @@ bool World_Update(void)
         Script_SyncParams(td->path, td->params, &td->paramCount);
         Vector3 c = Scene_WorldPos(t->id);
         int version = td->path[0] ? Script_FileVersion(td->path) : 0;
-        unsigned long long k = World_Hash(HASH0, td->path, sizeof(td->path));
-        k = World_Hash(k, &td->size, sizeof(float)); k = World_Hash(k, &td->resolution, sizeof(int));
-        k = World_Hash(k, td->params, sizeof(ProcParam)*td->paramCount); k = World_Hash(k, &c, sizeof(c)); k = World_Hash(k, &version, sizeof(int));
+        unsigned long long k = Hash_Bytes(HASH_SEED, td->path, sizeof(td->path));
+        k = Hash_Bytes(k, &td->size, sizeof(float)); k = Hash_Bytes(k, &td->resolution, sizeof(int));
+        k = Hash_Bytes(k, td->params, sizeof(ProcParam)*td->paramCount); k = Hash_Bytes(k, &c, sizeof(c)); k = Hash_Bytes(k, &version, sizeof(int));
         if (k == 0) k = 1;
         if (k != t->baseKey) { World_BuildBase(t, o, td); t->baseKey = k; }
-        baseAll = World_Hash(baseAll, &k, sizeof(k));
+        baseAll = Hash_Bytes(baseAll, &k, sizeof(k));
     }
 
     // 2. Path samples
     static Vector3 pts[4096];
-    unsigned long long flatAll = HASH0;
+    unsigned long long flatAll = HASH_SEED;
     for (int i = 0; i < MAX_PATHS; i++)
     {
         PathState *ps = &worldPaths[i];
         if (!ps->used) continue;
         const PathData *d = PATH_DATA(Scene_Get(ps->id));
         int m = World_ControlPoints(ps->id, pts, 4096);
-        unsigned long long k = World_Hash(HASH0, d, sizeof(PathData));
-        k = World_Hash(k, pts, sizeof(Vector3)*m);
-        if (d->followTerrain) k = World_Hash(k, &baseAll, sizeof(baseAll));
+        unsigned long long k = Hash_Bytes(HASH_SEED, d, sizeof(PathData));
+        k = Hash_Bytes(k, pts, sizeof(Vector3)*m);
+        if (d->followTerrain) k = Hash_Bytes(k, &baseAll, sizeof(baseAll));
         if (k == 0) k = 1;
         if (k != ps->key) { World_Resample(ps, d, pts, m); ps->key = k; }
-        if (ps->d.flatten) flatAll = World_Hash(flatAll, &k, sizeof(k));
+        if (ps->d.flatten) flatAll = Hash_Bytes(flatAll, &k, sizeof(k));
     }
 
     // 3. Terrain surface
-    unsigned long long surfAll = HASH0;
+    unsigned long long surfAll = HASH_SEED;
     for (int i = 0; i < MAX_TERRAINS; i++)
     {
         TerrainState *t = &worldTerrains[i];
         if (!t->used) continue;
         Object *o = Scene_Get(t->id);
         const TerrainData *td = TERRAIN_DATA(o);
-        unsigned long long k = World_Hash(t->baseKey, &flatAll, sizeof(flatAll));
-        k = World_Hash(k, &td->color, sizeof(Color));
+        unsigned long long k = Hash_Bytes(t->baseKey, &flatAll, sizeof(flatAll));
+        k = Hash_Bytes(k, &td->color, sizeof(Color));
         if (k == 0) k = 1;
         if (k != t->finalKey) { World_BuildSurface(t, o, td); t->finalKey = k; groundChanged = true; }
-        surfAll = World_Hash(surfAll, &k, sizeof(k));
+        surfAll = Hash_Bytes(surfAll, &k, sizeof(k));
     }
 
     // 4. Road meshes
@@ -164,7 +157,7 @@ bool World_Update(void)
         PathState *ps = &worldPaths[i];
         if (!ps->used) continue;
         unsigned long long k = ps->key;
-        if (ps->d.followTerrain) k = World_Hash(k, &surfAll, sizeof(surfAll));
+        if (ps->d.followTerrain) k = Hash_Bytes(k, &surfAll, sizeof(surfAll));
         if (k == 0) k = 1;
         if (k != ps->meshKey) { World_BuildRoad(ps); ps->meshKey = k; }
     }

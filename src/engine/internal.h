@@ -10,6 +10,36 @@ static inline bool Mat_Mirrors(Matrix m)
     return m.m0*(m.m5*m.m10 - m.m6*m.m9) - m.m4*(m.m1*m.m10 - m.m2*m.m9) + m.m8*(m.m1*m.m6 - m.m2*m.m5) < 0;
 }
 
+// A raylib Transform (a bone's local pose) as a matrix: scale, then rotation, then translation
+static inline Matrix Transform_ToMatrix(Transform t)
+{
+    return MatrixMultiply(MatrixMultiply(MatrixScale(t.scale.x, t.scale.y, t.scale.z), QuaternionToMatrix(t.rotation)),
+                          MatrixTranslate(t.translation.x, t.translation.y, t.translation.z));
+}
+
+// 64-bit FNV-1a hash of n bytes, continuing from hash (start with HASH_SEED). Used for cache keys:
+// a cached mesh or texture is rebuilt when the key of what it was made from changes.
+#define HASH_SEED 14695981039346656037ull
+static inline unsigned long long Hash_Bytes(unsigned long long hash, const void *data, size_t n)
+{
+    const unsigned char *bytes = (const unsigned char *)data;
+    for (size_t i = 0; i < n; i++) { hash ^= bytes[i]; hash *= 1099511628211ull; }
+    return hash;
+}
+
+// The property named key among n property descriptions, NULL if none
+static inline const PropDesc *Props_Find(const PropDesc *props, int n, const char *key)
+{
+    for (int i = 0; i < n; i++) if (strcmp(props[i].key, key) == 0) return &props[i];
+    return NULL;
+}
+
+// project.c: file paths
+bool Path_IsAbsolute(const char *path);         // "/x", "\x" or a drive letter ("C:...")
+// path made absolute (against the current folder), with '/' separators, no "." or ".." parts and
+// no trailing '/' (except a drive's root, "C:/")
+void Path_Normalize(const char *path, char *out, int size);
+
 // render.c: mesh builder memory
 void MB_Fit(MeshBuilder *b);            // frees the unused room (for builders kept around)
 Mesh MB_BuildGpuOnly(MeshBuilder *b);   // like MB_Build, but keeps no CPU copy (vertices etc. are NULL)
@@ -62,6 +92,12 @@ void Particles_FreeTextures(void);
 
 // save.c: adds the "save" table to a play session's Lua state
 void Save_OpenLua(struct lua_State *S);
+
+// ui_draw.c, ui_layout.c: a widget's text size in pixels (before UI scaling): its own, else the layout's, else 20
+static inline float UiWidget_TextSize(const UiLayout *l, const UiWidget *w)
+{
+    return (float)(w->textSize > 0 ? w->textSize : (l->textSize > 0 ? l->textSize : 20));
+}
 
 // ui_draw.c
 enum { UIVAR_NONE, UIVAR_NUM, UIVAR_BOOL, UIVAR_TEXT };

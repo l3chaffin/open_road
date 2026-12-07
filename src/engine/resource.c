@@ -88,12 +88,6 @@ static void AppendMesh(MeshBuilder *b, Mesh m, Matrix xf, SkinBuild *skin)
     }
 }
 
-static Matrix TransformMatrix(Transform t)
-{
-    return MatrixMultiply(MatrixMultiply(MatrixScale(t.scale.x, t.scale.y, t.scale.z), QuaternionToMatrix(t.rotation)),
-                          MatrixTranslate(t.translation.x, t.translation.y, t.translation.z));
-}
-
 static void FreeSkin(ModelSkin *s)
 {
     if (!s) return;
@@ -119,7 +113,7 @@ static ModelSkin *MakeSkin(const char *file, Model m, SkinBuild *sb)
         snprintf(s->bones[i].name, ANIM_NAME, "%s", m.skeleton.bones[i].name[0] ? m.skeleton.bones[i].name : TextFormat("bone_%d", i));
         int p = m.skeleton.bones[i].parent;
         s->bones[i].parent = (p >= 0 && p < nb && p != i) ? p : -1;
-        s->bind[i] = m.skeleton.bindPose ? TransformMatrix(m.skeleton.bindPose[i]) : MatrixIdentity();
+        s->bind[i] = m.skeleton.bindPose ? Transform_ToMatrix(m.skeleton.bindPose[i]) : MatrixIdentity();
         s->invBind[i] = MatrixInvert(s->bind[i]);
     }
     s->srcPos = sb->pos; s->srcNrm = sb->nrm; s->srcTan = sb->tan; s->joints = sb->j; s->weights = sb->w;
@@ -410,7 +404,7 @@ static void ModelDescribe(const Object *o, const void *data, char *buf, int size
 
 const ComponentInfo Engine_ModelComponent = {
     .name = "Model", .desc = "Shows a model file (glTF or OBJ) from the data folder.",
-    .size = sizeof(ModelData), .props = propsModel, .propCount = 4, .addable = true,
+    .size = sizeof(ModelData), .props = propsModel, .propCount = sizeof(propsModel)/sizeof(propsModel[0]), .addable = true,
     .defaults = ModelDefaults, .build = ModelBuild, .snapsToGround = ModelSnaps, .castsShadow = ModelCastsShadow,
     .describe = ModelDescribe, .buildVersion = ModelVersion,
 };

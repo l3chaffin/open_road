@@ -67,7 +67,6 @@ bool UI_EnumField(int id, Rectangle r, int *v, const char *const *names, int n);
 void UI_OpenMenu(int ownerId, Vector2 pos, const char *const *items, int count);
 int UI_MenuResult(int ownerId);
 
-void UI_DrawPanel(Rectangle r, Color c);
 void UI_RoundRect(Rectangle r, float radius, Color c);   // rounded by a radius in pixels, not a fraction
 void UI_Chip(Rectangle r, const char *label, Color bg, Color fg);   // a small rounded label
 
