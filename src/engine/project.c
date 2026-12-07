@@ -138,5 +138,6 @@ bool Project_LoadFromArgs(int argc, char **argv)
     for (int i = 1; i + 1 < argc; i++)
         if (strcmp(argv[i], "--project") == 0) { Absolute(argv[i + 1], dir, sizeof(dir)); break; }   // before the folder changes
     ChangeDirectory(GetApplicationDirectory());       // the default data folder is next to the executable
-    return Project_Load(dir[0] ? dir : DEFAULT_PROJECT_DIR);
+    // an exported game (Pack_MountGame): its files are in the pack, its saves next to the executable
+    return Project_Load(dir[0] ? dir : Pack_Mounted() ? "." : DEFAULT_PROJECT_DIR);
 }

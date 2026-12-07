@@ -391,7 +391,7 @@ static void CanvasDescribe(const Object *o, const void *data, char *buf, int siz
     (void)o;
     const UiCanvasData *c = (const UiCanvasData *)data;
     if (!c->path[0]) snprintf(buf, size, "No layout chosen.\nMake one with New UI in the ribbon, then pick it\nhere with ... .");
-    else if (!FileExists(Data_Path(c->path))) snprintf(buf, size, "File not found:\n%s", c->path);
+    else if (!Data_FileExists(Data_Path(c->path))) snprintf(buf, size, "File not found:\n%s", c->path);
     else snprintf(buf, size, "%s", c->openOnStart ? "Opens when play starts (ui.close closes it)." : "Opens when a script calls ui.open.");
 }
 

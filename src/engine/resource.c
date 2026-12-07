@@ -214,7 +214,7 @@ static bool IsGltf(const char *file) { return IsFileExtension(file, ".gltf;.glb"
 // rel: the file relative to the data folder (names its materials)
 static bool Import(const char *file, const char *rel, MeshBuilder *b, int *meshCount, ModelSkin **skinOut)
 {
-    if (!FileExists(file)) return false;
+    if (!Data_FileExists(file)) return false;
     Model m = LoadModel(file);
     int verts = 0;
     for (int i = 0; i < m.meshCount; i++) verts += m.meshes[i].vertexCount;
@@ -261,7 +261,7 @@ static void Load(ModelRes *r)
     FreeSkin(r->skin);
     r->skin = NULL;
     r->meshCount = 0;
-    r->modTime = FileExists(file) ? GetFileModTime(file) : 0;
+    r->modTime = Data_FileExists(file) ? GetFileModTime(file) : 0;
     r->ok = r->path[0] && Import(file, r->path, &r->mesh, &r->meshCount, &r->skin);
     if (!r->ok)
     {
@@ -309,7 +309,7 @@ int Res_PollChanges(void)
     {
         char file[DATA_PATH_MAX];
         snprintf(file, sizeof(file), "%s/%s", Data_Dir(), models[i]->path);
-        long t = FileExists(file) ? GetFileModTime(file) : 0;
+        long t = Data_FileExists(file) ? GetFileModTime(file) : 0;
         if (t != models[i]->modTime) { Load(models[i]); n++; TraceLog(LOG_INFO, "RES: reloaded '%s'", models[i]->path); }
     }
     return n;
@@ -330,9 +330,21 @@ const char *const Res_ModelExtensions[3] = { ".glb", ".gltf", ".obj" };
 
 int Res_ListFiles(const char *const *exts, int extCount, char out[][OBJ_NAME], int max)
 {
-    if (!DirectoryExists(Data_Dir()) || extCount <= 0) return 0;
+    if (extCount <= 0) return 0;
     char filter[256] = "";
     for (int i = 0; i < extCount; i++) { if (i) strcat(filter, ";"); strncat(filter, exts[i], 200 - strlen(filter)); }
+    if (Pack_Mounted())         // an exported game: the packed files
+    {
+        int n = 0;
+        for (int i = 0; i < Pack_FileCount() && n < max; i++)
+        {
+            const char *p = Pack_FileName(i);
+            if (strlen(p) < OBJ_NAME && IsFileExtension(p, filter)) snprintf(out[n++], OBJ_NAME, "%s", p);
+        }
+        qsort(out, n, OBJ_NAME, CmpPath);
+        return n;
+    }
+    if (!DirectoryExists(Data_Dir())) return 0;
     FilePathList list = LoadDirectoryFilesEx(Data_Dir(), filter, true);
     int n = 0;
     size_t skip = strlen(Data_Dir()) + 1;

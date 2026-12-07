@@ -676,7 +676,7 @@ bool UiLayout_FromText(UiLayout *l, const char *text, char *err, int errSize)
 bool UiLayout_Load(UiLayout *l, const char *path, char *err, int errSize)
 {
     if (err && errSize > 0) err[0] = 0;
-    char *t = FileExists(Data_Path(path)) ? LoadFileText(Data_Path(path)) : NULL;
+    char *t = Data_FileExists(Data_Path(path)) ? LoadFileText(Data_Path(path)) : NULL;
     if (!t)
     {
         UiLayout_Init(l);

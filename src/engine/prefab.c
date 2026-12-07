@@ -59,7 +59,7 @@ Template *Prefab_GetTemplate(const char *path, int depth)
     snprintf(t->path, OBJ_NAME, "%s", path);
     char full[DATA_PATH_MAX];
     Text_FullPath(path, full, sizeof(full));
-    if (!FileExists(full)) { TraceLog(LOG_WARNING, "PREFAB: %s not found", full); return t; }
+    if (!Data_FileExists(full)) { TraceLog(LOG_WARNING, "PREFAB: %s not found", full); return t; }
     t->modTime = GetFileModTime(full);
     char *text = LoadFileText(full);
     if (!text) return t;

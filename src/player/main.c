@@ -1,7 +1,8 @@
 // Player: runs a scene made with the editor, using the engine's Play session (play.c).
 // Loads the project's main scene, or builds it with the project's generator script if there is none.
 //   player.exe [--project dir] [--scene path] [--shot] [--bench] [--generate]
-// --project: the project's data folder (default: game_files next to the executable).
+// --project: the project's data folder (default: game_files next to the executable; an exported game,
+// whose data is packed in the executable or in game.pak next to it, uses the executable's folder).
 // --scene: a scene file to play instead of the main scene, relative to the data folder.
 // --generate builds the scene with the generator and saves it as the main scene (replacing it).
 // --shot takes a screenshot (screenshots/shot_player.png in the data folder) after a second and exits.
@@ -12,6 +13,7 @@
 
 int main(int argc, char **argv)
 {
+    Pack_MountGame();           // an exported game: its data is packed in the executable or in game.pak
     if (!Project_LoadFromArgs(argc, argv)) TraceLog(LOG_WARNING, "PLAYER: project folder '%s' not found", Data_Dir());
     const Project *pj = Project_Get();
     char scenePath[DATA_PATH_MAX];
@@ -44,7 +46,7 @@ int main(int argc, char **argv)
             TraceLog(LOG_INFO, "SCENE: generated and saved %s", scenePath);
         }
     }
-    else if (!FileExists(scenePath) || !Scene_Load(scenePath))
+    else if (!Data_FileExists(scenePath) || !Scene_Load(scenePath))
     {
         TraceLog(LOG_INFO, "SCENE: '%s' not found, generating the scene", scenePath);
         Play_GenerateScene(pj->generator);
@@ -99,5 +101,6 @@ int main(int argc, char **argv)
     Audio_Shutdown();
     Render_Shutdown();
     CloseWindow();
+    Pack_Unmount();
     return 0;
 }

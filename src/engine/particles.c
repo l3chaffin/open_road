@@ -39,7 +39,7 @@ static Texture2D ParticleTexture(const char *path)
     *r = (TexRes){ 0 };
     snprintf(r->path, OBJ_NAME, "%s", path);
     const char *full = Data_Path(path);
-    if (FileExists(full))
+    if (Data_FileExists(full))
     {
         r->tex = LoadTexture(full);
         r->ok = IsTextureValid(r->tex);
@@ -432,7 +432,7 @@ static void ParticlesDescribe(const Object *o, const void *data, char *buf, int 
 {
     const ParticleData *d = (const ParticleData *)data;
     int n = o ? Particles_Count(o->id) : 0;
-    if (d->texture[0] && !FileExists(Data_Path(d->texture))) { snprintf(buf, size, "Texture not found:\n%s\nUsing a soft dot instead.", d->texture); return; }
+    if (d->texture[0] && !Data_FileExists(Data_Path(d->texture))) { snprintf(buf, size, "Texture not found:\n%s\nUsing a soft dot instead.", d->texture); return; }
     snprintf(buf, size, "%s%s.\n%d particle%s alive now.", d->autoplay ? "Starts when play starts" : "Starts when a script calls particles.play(node)",
              d->loop ? ", loops" : ", runs once", n, n == 1 ? "" : "s");
 }

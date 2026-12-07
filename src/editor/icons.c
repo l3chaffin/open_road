@@ -118,6 +118,12 @@ void Icon(int k, Vector2 c, float s, Color col)
             DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.45f, s*2, s*1.35f }, 0.15f, 3, col);
             DrawRectangle((int)(c.x - s*0.8f), (int)(c.y - s*0.15f), (int)(s*1.6f), 2, COL_PANEL);
             break;
+        case IC_EXPORT:    // a tray with an arrow leaving it
+            DrawRectangle((int)(c.x - s), (int)(c.y + s*0.1f), 2, (int)(s*0.9f), col);
+            DrawRectangle((int)(c.x + s) - 2, (int)(c.y + s*0.1f), 2, (int)(s*0.9f), col);
+            DrawRectangle((int)(c.x - s), (int)(c.y + s) - 2, (int)(s*2), 2, col);
+            Arrow((Vector2){ c.x, c.y + s*0.55f }, (Vector2){ c.x, c.y - s*0.45f }, 2, col);
+            break;
         case IC_ANIM:      // a walking figure
         {
             Vector2 neck = { c.x + s*0.15f, c.y - s*0.45f }, hip = { c.x - s*0.1f, c.y + s*0.25f };

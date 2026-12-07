@@ -196,7 +196,7 @@ static Font UiFont(const char *path)
     if (fontCount >= UI_MAX_CACHE) return GetFontDefault();
     int i = fontCount++;
     snprintf(fonts[i].path, OBJ_NAME, "%s", path);
-    fonts[i].ok = FileExists(Data_Path(path));
+    fonts[i].ok = Data_FileExists(Data_Path(path));
     if (fonts[i].ok)
     {
         fonts[i].font = LoadFontEx(Data_Path(path), 64, NULL, 0);
@@ -215,7 +215,7 @@ static const Texture2D *UiImage(const char *path)
     if (imageCount >= UI_MAX_CACHE) return NULL;
     int i = imageCount++;
     snprintf(images[i].path, OBJ_NAME, "%s", path);
-    images[i].ok = FileExists(Data_Path(path));
+    images[i].ok = Data_FileExists(Data_Path(path));
     if (images[i].ok)
     {
         images[i].tex = LoadTexture(Data_Path(path));

@@ -61,7 +61,7 @@ static void Shortcuts(void)
         if (IsKeyPressed(KEY_F5)) PlayInWindow();
         return;
     }
-    if (UI_IsTyping() || freelook || gd.mode != GZ_NONE || quitRequested) return;
+    if (UI_IsTyping() || freelook || gd.mode != GZ_NONE || quitRequested || ExportDialogOpen()) return;
     if (ctrl && IsKeyPressed(KEY_S)) { if (shift) SaveAllDocs(); else SaveScene(); }
     if (ctrl && IsKeyPressed(KEY_TAB) && docCount > 1) ActivateDoc((curDoc + (shift ? docCount - 1 : 1)) % docCount);
     if (ctrl && IsKeyPressed(KEY_W)) RequestCloseDoc(curDoc);
@@ -281,6 +281,7 @@ int main(int argc, char **argv)
             else if (r == 2 || !UI_PopupOpen()) quitRequested = false;
         }
         DrawNameDialog();
+        DrawExportDialog();
         UI_EndFrame();
         EndDrawing();
         DocRequests();

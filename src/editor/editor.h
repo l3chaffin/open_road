@@ -89,7 +89,7 @@ enum { NAME_NONE, NAME_SCENE, NAME_PREFAB, NAME_UI };
 
 // icons.c
 enum { IC_SAVE, IC_RELOAD, IC_NEW, IC_UNDO, IC_REDO, IC_DUP, IC_DELETE, IC_SELECT, IC_MOVE, IC_ROTATE, IC_SCALE,
-       IC_LOCAL, IC_SNAP, IC_FOCUS, IC_TOP, IC_PLAY, IC_PLAYVP, IC_STOP, IC_ADD, IC_PREFAB, IC_FILE_NEW, IC_OPEN, IC_ANIM, IC_BONES };
+       IC_LOCAL, IC_SNAP, IC_FOCUS, IC_TOP, IC_PLAY, IC_PLAYVP, IC_STOP, IC_ADD, IC_PREFAB, IC_FILE_NEW, IC_OPEN, IC_ANIM, IC_BONES, IC_EXPORT };
 
 // gizmo.c
 enum { GZ_NONE, GZ_MOVE_AXIS, GZ_MOVE_PLANE, GZ_ROTATE, GZ_SCALE_AXIS, GZ_SCALE_UNIFORM };
@@ -189,6 +189,10 @@ bool IsPrefabDoc(void);
 bool DocDirty(int i);
 void AskName(int what, int id, const char *suggested);
 void DrawNameDialog(void);
+// export.c: the Export Game dialog
+void OpenExportDialog(void);
+void DrawExportDialog(void);
+bool ExportDialogOpen(void);
 void SaveScene(void);
 bool OpenDoc(const char *rel, int kind);
 void ActivateDoc(int i);

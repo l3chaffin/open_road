@@ -273,6 +273,7 @@ void DrawRibbon(void)
         static const char *items[] = { "Regenerate default world", "Cancel" };
         UI_OpenMenu(0x9002, (Vector2){ 120, TOP_H }, items, 2);
     }
+    if (RibbonButton(39, IC_EXPORT, "Export", "Export the game: the player with this project's files packed, ready to publish", false, !playing)) OpenExportDialog();
     RibbonGroupEnd();
 
     if (IsUiDoc()) UiRibbonGroups(); else SceneRibbonGroups();

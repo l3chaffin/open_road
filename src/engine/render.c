@@ -47,7 +47,7 @@ static const char *OverridePath(const char *name) { return name ? Data_Path(Text
 static long OverrideTime(const char *name)
 {
     const char *f = OverridePath(name);
-    return (f && FileExists(f)) ? GetFileModTime(f) : 0;
+    return (f && Data_FileExists(f)) ? GetFileModTime(f) : 0;
 }
 
 // A shader file's text: the project's override, else the built-in one (free with FreeSource)
@@ -55,7 +55,7 @@ static char *Source(const char *name, bool builtinOnly)
 {
     if (!name) return NULL;
     const char *f = OverridePath(name);
-    if (!builtinOnly && FileExists(f)) return LoadFileText(f);
+    if (!builtinOnly && Data_FileExists(f)) return LoadFileText(f);
     const char *b = BuiltinSource(name);
     if (!b) return NULL;
     char *copy = (char *)MemAlloc((unsigned int)strlen(b) + 1);

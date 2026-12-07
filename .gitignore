@@ -6,6 +6,7 @@ build/
 game_files/
 docs/
 thirdparty/
+export/
 *.scene
 
 # Editor backups

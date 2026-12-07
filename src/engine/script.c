@@ -77,7 +77,7 @@ long Script_FileTime(const char *path)
 {
     char full[DATA_PATH_MAX];
     Script_FullPath(path, full, sizeof(full));
-    return FileExists(full) ? GetFileModTime(full) : 0;
+    return Data_FileExists(full) ? GetFileModTime(full) : 0;
 }
 
 int Script_FileIndex(const char *path)
@@ -99,7 +99,7 @@ static bool LoadChunk(lua_State *S, const char *path, char *err, int errSize)
 {
     char full[DATA_PATH_MAX], name[OBJ_NAME + 2];
     Script_FullPath(path, full, sizeof(full));
-    if (!FileExists(full)) { snprintf(err, errSize, "%s: file not found", path); return false; }
+    if (!Data_FileExists(full)) { snprintf(err, errSize, "%s: file not found", path); return false; }
     int size = 0;
     unsigned char *text = LoadFileData(full, &size);
     if (!text) { snprintf(err, errSize, "%s: cannot read the file", path); return false; }
@@ -158,7 +158,7 @@ static bool NewFileFrom(const char *path, const char *tmpl)
 {
     char full[DATA_PATH_MAX];
     Script_FullPath(path, full, sizeof(full));
-    if (FileExists(full)) return false;
+    if (Data_FileExists(full)) return false;
     const char *dir = GetDirectoryPath(full);
     if (dir[0] && !DirectoryExists(dir)) MakeDirectory(dir);
     char text[1024];

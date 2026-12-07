@@ -20,7 +20,7 @@ static const SoundRes *GetSound(const char *path)
     *r = (SoundRes){ 0 };
     snprintf(r->path, OBJ_NAME, "%s", path);
     const char *full = Data_Path(path);
-    if (FileExists(full))
+    if (Data_FileExists(full))
     {
         r->sound = LoadSound(full);
         r->ok = IsSoundValid(r->sound);
@@ -42,6 +42,7 @@ typedef struct Voice {
     bool isMusic;
     Sound sound;                // an alias of the shared sound
     Music music;
+    unsigned char *musicData;   // a packed file streams from memory: its bytes stay until the voice is freed
     bool wantPlay;              // playing, or should loop again
     bool paused;
     // one-shots
@@ -59,7 +60,7 @@ static bool hasListener = false;
 static void FreeVoice(Voice *v)
 {
     if (!v->used) return;
-    if (v->isMusic) { StopMusicStream(v->music); UnloadMusicStream(v->music); }
+    if (v->isMusic) { StopMusicStream(v->music); UnloadMusicStream(v->music); if (v->musicData) UnloadFileData(v->musicData); }
     else { StopSound(v->sound); UnloadSoundAlias(v->sound); }
     *v = (Voice){ 0 };
 }
@@ -89,9 +90,21 @@ static Voice *MakeVoice(int node, const char *path, bool stream)
     if (stream)
     {
         const char *full = Data_Path(path);
-        if (!FileExists(full)) { TraceLog(LOG_WARNING, "AUDIO: %s not found", full); return NULL; }
-        v->music = LoadMusicStream(full);
-        if (!IsMusicValid(v->music)) { TraceLog(LOG_WARNING, "AUDIO: could not stream %s", full); return NULL; }
+        if (!Data_FileExists(full)) { TraceLog(LOG_WARNING, "AUDIO: %s not found", full); return NULL; }
+        if (Pack_Has(full))         // raylib streams files from disk itself: a packed one streams from memory
+        {
+            int n = 0;
+            v->musicData = LoadFileData(full, &n);
+            if (v->musicData) v->music = LoadMusicStreamFromMemory(GetFileExtension(full), v->musicData, n);
+        }
+        else v->music = LoadMusicStream(full);
+        if (!IsMusicValid(v->music))
+        {
+            TraceLog(LOG_WARNING, "AUDIO: could not stream %s", full);
+            if (v->musicData) UnloadFileData(v->musicData);
+            *v = (Voice){ 0 };
+            return NULL;
+        }
         v->isMusic = true;
     }
     else
@@ -325,7 +338,7 @@ static void AudioDescribe(const Object *o, const void *data, char *buf, int size
     (void)o;
     const AudioData *ad = (const AudioData *)data;
     if (!ad->path[0]) snprintf(buf, size, "No sound chosen.\nDrop a .wav, .ogg, .mp3 or .flac file on the\nviewport, or click ... to pick one.");
-    else if (!FileExists(Data_Path(ad->path))) snprintf(buf, size, "File not found:\n%s", ad->path);
+    else if (!Data_FileExists(Data_Path(ad->path))) snprintf(buf, size, "File not found:\n%s", ad->path);
     else if (!IsAudioDeviceReady()) snprintf(buf, size, "No audio device: sounds are off.");
     else snprintf(buf, size, "%s%s.", ad->autoplay ? "Plays when play starts" : "Plays when a script calls audio.play(node)",
                   ad->spatial ? ", louder near the camera" : "");

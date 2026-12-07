@@ -65,6 +65,57 @@ const char *Data_Path(const char *rel);
 bool Data_RelativePath(const char *file, char *out, int size);
 
 // ----------------------------------------------------------------------------
+// Data packs (pack.c): a project's data files in one file, for publishing a game
+//   An exported game is the player executable with the project's files packed, either appended to the
+//   executable or in PACK_FILE next to it. While a pack is mounted, everything raylib loads through
+//   LoadFileData/LoadFileText (textures, models, sounds, fonts, shaders, scenes, scripts, project.ini)
+//   comes from the pack when it holds the file, else from disk (saves, screenshots). Files are
+//   DEFLATE-compressed when that makes them at least 5% smaller. A pack is at most 2 GB.
+// ----------------------------------------------------------------------------
+#define PACK_FILE "game.pak"
+
+typedef struct PackStats {
+    int files;
+    unsigned long long bytes;       // the files' total size
+    unsigned long long packed;      // the pack's size
+    unsigned long long exeBytes;    // Pack_ExportGame: the player executable's size
+} PackStats;
+
+// Writes the files (paths relative to dataDir, '/' separators) as a pack: at the end of outFile when
+// append (e.g. after an executable), else as the whole of outFile. On failure err says why.
+bool Pack_Write(const char *outFile, bool append, const char *dataDir, const char *const *files, int count, PackStats *stats, char *err, int errSize);
+// Mounts the pack at the end of file (a .pak, or an executable with a pack appended); false if it has none.
+// Mounting replaces raylib's file loading callbacks; Pack_Unmount restores raylib's own.
+bool Pack_Mount(const char *file);
+// For a player's main(), before Project_LoadFromArgs: mounts the pack appended to the running executable,
+// else PACK_FILE next to it. True if one is mounted: Project_LoadFromArgs then uses the executable's folder
+// as the data folder (saves go there) unless --project names one.
+bool Pack_MountGame(void);
+void Pack_Unmount(void);
+bool Pack_Mounted(void);
+int Pack_FileCount(void);
+const char *Pack_FileName(int i);           // relative to the data folder, sorted ignoring case; NULL past the end
+bool Pack_Has(const char *file);            // file: a path in the data folder (as Data_Path gives); ignores case
+bool Data_FileExists(const char *file);     // in the mounted pack or on disk: use it instead of FileExists for data files
+
+// The data folder's files a game may read, relative to it and sorted: everything except screenshots/,
+// saves/, export/, names starting with '.', editor_play.scene, *.old *.bak *.tmp *.sav *.pak, and the
+// folder outDir when it is inside the data folder (may be NULL). Free the list with Pack_FreeList.
+int Pack_ListDataFiles(const char *outDir, char ***out);
+void Pack_FreeList(char **list, int count);
+
+typedef struct PackExport {
+    const char *playerExe;      // the player to copy (e.g. GameModule's exeName)
+    const char *outDir;         // made if missing; must not be the data folder
+    const char *exeName;        // the exported executable's name (".exe" is added if missing)
+    bool embed;                 // the pack goes inside the executable; else PACK_FILE next to it
+    bool hideConsole;           // the executable opens no console window (Windows)
+} PackExport;
+// Exports the current project as a game: copies the player as outDir/exeName and packs the files of
+// Pack_ListDataFiles. On failure err says why.
+bool Pack_ExportGame(const PackExport *x, PackStats *stats, char *err, int errSize);
+
+// ----------------------------------------------------------------------------
 // Input (input.c): keys, mouse buttons and gamepads by name, and named actions
 //
 // Key names: "a".."z", "0".."9", "f1".."f12", "space", "enter", "tab", "backspace", "escape",

@@ -395,7 +395,7 @@ static int RequestScene(lua_State *L, const char *path)
     if (!active) why = "no play session is running";
     else if (!path[0]) why = "the scene has no file (it was generated or never saved)";
     else if (strlen(path) >= OBJ_NAME) why = "the path is too long";
-    else if (!FileExists(Data_Path(path))) why = "no such file in the project folder";
+    else if (!Data_FileExists(Data_Path(path))) why = "no such file in the project folder";
     if (why)
     {
         lua_pushboolean(L, 0);
@@ -500,7 +500,7 @@ void Play_DefaultScene(void)
 // A generated world (scripts/world.lua by default), else the sample world
 bool Play_GenerateScene(const char *script)
 {
-    if (script && script[0] && FileExists(Data_Path(script)))
+    if (script && script[0] && Data_FileExists(Data_Path(script)))
     {
         Scene_Clear();
         double t0 = GetTime();

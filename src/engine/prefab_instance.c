@@ -200,7 +200,7 @@ int Prefab_PollChanges(void)
     {
         char full[DATA_PATH_MAX];
         Text_FullPath(prefabTpl[t].path, full, sizeof(full));
-        long mod = FileExists(full) ? GetFileModTime(full) : 0;
+        long mod = Data_FileExists(full) ? GetFileModTime(full) : 0;
         if (mod != prefabTpl[t].modTime) changed = true;
     }
     if (!changed) return 0;
