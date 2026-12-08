@@ -90,7 +90,7 @@ static void Shortcuts(void)
         return;
     }
     if (UI_IsTyping() || freelook || gd.mode != GZ_NONE || quitRequested || ExportDialogOpen()) return;
-    if (ctrl && IsKeyPressed(KEY_S)) { if (shift) SaveAllDocs(); else SaveScene(); }
+    if (ctrl && IsKeyPressed(KEY_S)) { if (shift) SaveAllDocs(); else if (Timeline_HasMouse()) Timeline_Save(); else SaveScene(); }
     if (ctrl && IsKeyPressed(KEY_TAB) && docCount > 1) ActivateDoc((curDoc + (shift ? docCount - 1 : 1)) % docCount);
     if (ctrl && IsKeyPressed(KEY_W)) RequestCloseDoc(curDoc);
     if (ctrl && IsKeyPressed(KEY_O)) OpenFileMenu(0x9200, (Vector2){ vpRect.x, vpRect.y });
@@ -101,10 +101,11 @@ static void Shortcuts(void)
         if (!UI_PopupOpen()) UiDoc_Shortcuts(ctrl, shift);
         return;
     }
+    if (Timeline_HasMouse() && ctrl && (IsKeyPressed(KEY_Z) || IsKeyPressed(KEY_Y))) return;     // the Timeline's undo
     if (ctrl && IsKeyPressed(KEY_Z)) { if (shift) DoRedo(); else DoUndo(); }
     if (ctrl && IsKeyPressed(KEY_Y)) DoRedo();
     if (ctrl && IsKeyPressed(KEY_D)) DuplicateSelected();
-    if (IsKeyPressed(KEY_DELETE)) DeleteSelected();
+    if (IsKeyPressed(KEY_DELETE) && !Timeline_HasMouse()) DeleteSelected();    // over the Timeline, Delete removes its key
     if (IsKeyPressed(KEY_F5)) PlayInWindow();
     if (IsKeyPressed(KEY_F6)) PlayInViewport();
     if (ctrl) return;
@@ -254,14 +255,17 @@ int main(int argc, char **argv)
         BuildChildren();
         Shortcuts();
         UpdateCamera3D();
+        if (!playing) Timeline_ViewCamera(&cam);       // looking through a sequence's camera
         if (!playing && !IsUiDoc()) ViewportInput(dt);
         UpdateCamera3D();
+        if (!playing) Timeline_ViewCamera(&cam);
         ImportDroppedFiles();
         { int n = Res_PollChanges(); if (n) Log(LOG_OK_C, "Reloaded %d changed model file%s.", n, n == 1 ? "" : "s"); }
         PollPrefabs();
         // While playing, the play session syncs after its scripts run. A second sync here would see
         // nothing move, and the engine treats a node as moving only when it moves in two syncs in a
         // row: moving nodes would then stay in their static chunks, rebuilt every frame.
+        if (!playing) Timeline_Update(bottomTab == 4 && !IsUiDoc(), dt);    // the sequence's pose at the playhead
         if (!playing) { Anim_Update(dt); Particles_Update(dt); Scene_Sync(); }    // previews (the play session updates its own animations and particles)
         if (bakeProbesRequested) { bakeProbesRequested = false; if (!playing) BakeProbes(); }   // renders offscreen: outside BeginDrawing
 
@@ -288,10 +292,16 @@ int main(int argc, char **argv)
         UI_PopClip();
         UiDoc_MenuResults();
 
-        static const char *bottomTabs[] = { "Output", "Assets", "Scene Info", "Shortcuts" };
-        Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 4, &bottomTab);
+        static const char *bottomTabs[] = { "Output", "Assets", "Scene Info", "Shortcuts", "Timeline" };
+        if (timelineShowReq)        // a sequence was opened: the Timeline needs room
+        {
+            timelineShowReq = false;
+            bottomTab = 4;
+            if (bottomH < 280) { bottomH = fminf(280, (GetScreenHeight() - TOP_H)*0.5f); docksUserSized = true; Layout(); }
+        }
+        Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 5, &bottomTab);
         UI_PushClip(bc);
-        if (bottomTab == 0) DrawOutput(bc); else if (bottomTab == 1) DrawAssets(bc); else if (bottomTab == 2) DrawInfo(bc); else DrawShortcuts(bc);
+        if (bottomTab == 0) DrawOutput(bc); else if (bottomTab == 1) DrawAssets(bc); else if (bottomTab == 2) DrawInfo(bc); else if (bottomTab == 3) DrawShortcuts(bc); else DrawTimeline(bc);
         UI_PopClip();
         AssetDrag();
 
@@ -519,13 +529,46 @@ int main(int argc, char **argv)
                 DoUndo();
             }
             if (frame == 1360) TakeScreenshot(Data_Path("screenshots/editor_shot20.png"));
-            if (frame == 1361) break;
+            if (frame == 1361)      // the Timeline: a sequence that drives the car, shows the playhead halfway with a key selected
+            {
+                int c = ShotFind("Car");
+                const Object *car = Scene_Get(c);
+                Vector3 p = car ? car->pos : (Vector3){ 0 }, r = car ? car->rot : (Vector3){ 0 };
+                if (!DirectoryExists(Data_Path("sequences"))) MakeDirectory(Data_Path("sequences"));
+                SaveFileText(Data_Path("sequences/_shot.seq"), (char *)TextFormat(
+                    "open-road sequence 1\nlength 6\n"
+                    "track transform role=\"Car\" smooth=1\n"
+                    "key 0 pos=%g,%g,%g rot=%g,%g,%g scale=1,1,1 ease=in_out\n"
+                    "key 2.5 pos=%g,%g,%g rot=%g,%g,%g scale=1,1,1 ease=linear\n"
+                    "key 5 pos=%g,%g,%g rot=%g,%g,%g scale=1,1,1 ease=linear\n"
+                    "track visible role=\"House1\"\nkey 0 shown=1\nkey 3.5 shown=0\n"
+                    "track event\nkey 1 name=\"horn\"\nkey 4.5 name=\"arrive\" arg=\"garage\"\n",
+                    p.x, p.y, p.z, r.x, r.y, r.z, p.x + 6, p.y, p.z + 4, r.x, r.y + 40, r.z, p.x + 14, p.y, p.z + 2, r.x, r.y + 90, r.z));
+                if (c >= 0) { Select(c); FocusSelection(); ec.dist = 30; }
+                Timeline_Open("sequences/_shot.seq");
+            }
+            if (frame == 1363) { Timeline_ShotSelect(0, 1, 3.0f); }
+            if (frame == 1420)
+            {
+                const Object *car = Scene_Get(ShotFind("Car"));
+                TraceLog(LOG_WARNING, "SHOT: timeline: car at %.2f %.2f, house shown %d", car ? car->pos.x : 0, car ? car->pos.z : 0, Scene_Get(ShotFind("House1")) ? Scene_Get(ShotFind("House1"))->visible : -1);
+                TakeScreenshot(Data_Path("screenshots/editor_shot21.png"));
+            }
+            if (frame == 1421)
+            {
+                Timeline_StopPreview();
+                const Object *car = Scene_Get(ShotFind("Car"));
+                TraceLog(LOG_WARNING, "SHOT: timeline put back: car at %.2f %.2f, house shown %d, scene unsaved %d", car ? car->pos.x : 0, car ? car->pos.z : 0, Scene_Get(ShotFind("House1")) ? Scene_Get(ShotFind("House1"))->visible : -1, dirty);
+                remove(Data_Path("sequences/_shot.seq"));
+            }
+            if (frame == 1422) break;
         }
     }
 
     if (playing) StopPlaying();
     for (int i = 0; i < docCount; i++) { UiDoc_Free(docs[i].ui); docs[i].ui = NULL; }
     UiDoc_Shutdown();
+    Timeline_Shutdown();
     Ui_ClearCache();
     gm->shutdown();
     Audio_Shutdown();

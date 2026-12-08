@@ -43,6 +43,7 @@ void CollectSubtree(int id, int *out, int *n, int max)
 // instances in the open scenes update from it). SaveScene first asks a new scene for its name.
 void WriteDoc(void)
 {
+    Timeline_StopPreview();     // save the scene as it is, not as the preview shows it
     TrackCommit();
     EdDoc *d = &docs[curDoc];
     if (d->kind == DOC_UI) { UiDoc_Save(d); return; }

@@ -95,6 +95,12 @@ static void ConfirmName(void)
         MakeDirectory(GetDirectoryPath(Data_Path(rel)));
         MakePrefab(id, rel);
     }
+    else if (nameAsk == NAME_SEQ)
+    {
+        if (!NameToRel(nameBuf, "sequences/", ".seq", rel, sizeof(rel))) return;
+        CloseNameDialog();
+        Timeline_Create(rel);
+    }
     else if (nameAsk == NAME_UI)
     {
         if (!NameToRel(nameBuf, "ui/", ".ui", rel, sizeof(rel))) return;
@@ -109,7 +115,7 @@ void DrawNameDialog(void)
 {
     if (nameAsk == NAME_NONE) return;
     if (nameAsk == NAME_PREFAB && (playing || !Scene_Get(nameAskId))) { CloseNameDialog(); return; }
-    bool scene = nameAsk == NAME_SCENE, ui = nameAsk == NAME_UI;
+    bool scene = nameAsk == NAME_SCENE, ui = nameAsk == NAME_UI, sq = nameAsk == NAME_SEQ;
     static const char *const uiKinds[] = { "HUD", "menu", "empty layout" };
     float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight();
     DrawRectangle(0, 0, (int)sw, (int)sh, Fade(BLACK, 0.45f));
@@ -118,11 +124,11 @@ void DrawNameDialog(void)
     DrawRectangleRoundedLinesEx(box, UI_RADIUS*2/box.height, 6, 1, COL_BORDER);
     UI_ModalBegin();
     float x = box.x + 18, w = box.width - 36;
-    UI_Text(scene ? "Save New Scene" : (ui ? "New UI Layout" : "Save as Prefab"), x, box.y + 14, 18, COL_TEXT);
-    UI_TextIn(scene ? "Name of the scene file:" : ui ? TextFormat("Name of the new %s's file:", uiKinds[nameAskId >= 0 && nameAskId < 3 ? nameAskId : 2])
+    UI_Text(scene ? "Save New Scene" : sq ? "New Sequence" : (ui ? "New UI Layout" : "Save as Prefab"), x, box.y + 14, 18, COL_TEXT);
+    UI_TextIn(scene ? "Name of the scene file:" : sq ? "Name of the sequence file:" : ui ? TextFormat("Name of the new %s's file:", uiKinds[nameAskId >= 0 && nameAskId < 3 ? nameAskId : 2])
                                                      : TextFormat("Name of the prefab file for '%s':", Scene_Get(nameAskId)->name),
               (Rectangle){ x, box.y + 44, w, 20 }, 15, COL_DIM, 0);
-    const char *pre = scene ? "" : (ui ? "ui/" : "prefabs/"), *ext = scene ? ".scene" : (ui ? ".ui" : ".prefab");
+    const char *pre = scene ? "" : sq ? "sequences/" : (ui ? "ui/" : "prefabs/"), *ext = scene ? ".scene" : sq ? ".seq" : (ui ? ".ui" : ".prefab");
     float pw = pre[0] ? UI_TextWidth(pre, 15) + 4 : 0, ew = UI_TextWidth(ext, 15) + 6;
     Rectangle field = { x + pw, box.y + 70, w - pw - ew, 28 };
     if (pre[0]) UI_Text(pre, x, field.y + 5, 15, COL_DIM);
@@ -136,10 +142,10 @@ void DrawNameDialog(void)
     else UI_TextIn(TextFormat("Saved in %s/%s  (Enter saves, Esc cancels)", Data_Dir(), pre), (Rectangle){ x, field.y + 34, w, 18 }, 13, COL_DIM, 0);
     Rectangle cancel = { box.x + box.width - 18 - 96, box.y + box.height - 46, 96, 30 };
     Rectangle ok = { cancel.x - 106, cancel.y, 96, 30 };
-    bool doOk = UI_Button(0x9301, ok, ui ? "Create" : "Save", true) || enter;
+    bool doOk = UI_Button(0x9301, ok, ui || sq ? "Create" : "Save", true) || enter;
     bool doCancel = UI_Button(0x9302, cancel, "Cancel", false) || esc;
     UI_ModalEnd();
-    if (doCancel) { Log(LOG_INFO_C, scene ? "Save cancelled: the scene is not saved." : (ui ? "New UI layout cancelled." : "Save as Prefab cancelled.")); CloseNameDialog(); }
+    if (doCancel) { Log(LOG_INFO_C, scene ? "Save cancelled: the scene is not saved." : sq ? "New sequence cancelled." : (ui ? "New UI layout cancelled." : "Save as Prefab cancelled.")); CloseNameDialog(); }
     else if (doOk) ConfirmName();
 }
 
@@ -194,6 +200,7 @@ void RequestCloseDoc(int i)
 // Puts the active document away: a copy of its nodes and its editor state
 static void StashDoc(EdDoc *d)
 {
+    Timeline_StopPreview();     // its actors belong to this document's scene
     TrackCommit();
     d->objCount = Scene_Capacity();
     d->objs = (Object *)calloc(d->objCount ? d->objCount : 1, sizeof(Object));
@@ -388,7 +395,7 @@ static void DoClose(int i)
 static bool DoSaveAll(void)
 {
     int keep = curDoc;
-    bool ok = true;
+    bool ok = !Timeline_Dirty() || Timeline_Save();
     for (int i = 0; i < docCount; i++)
     {
         if (!DocDirty(i)) continue;
@@ -433,6 +440,7 @@ void DocRequests(void)
 
 bool AnyDocDirty(void)
 {
+    if (Timeline_Dirty()) return true;
     for (int i = 0; i < docCount; i++) if (DocDirty(i)) return true;
     return false;
 }

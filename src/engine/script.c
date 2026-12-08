@@ -350,6 +350,7 @@ void Script_OpenApi(lua_State *S, bool build)
     Nav_OpenLua(S);
     UiRun_OpenLua(S);
     Script_OpenTaskApi(S);
+    Seq_OpenLua(S);                 // after the tasks: Lua sequences are task groups
     DebugDraw_OpenLua(S);
     for (int i = 0; i < extraCount; i++)
     {
@@ -474,6 +475,10 @@ void Script_Update(float dt, bool input)
     Script_TasksUpdate(L, dt, realDt);
     lua_settop(L, 0);
     Profile_End();
+    Profile_Begin("sequences");
+    Seq_Update(dt, realDt);         // after the tasks: sequences they started this frame act at once
+    lua_settop(L, 0);
+    Profile_End();
     Profile_Begin("physics");
     Physics_Update(dt);             // after the scripts: they may push bodies or move nodes; calls contact hooks
     Profile_End();
@@ -511,6 +516,7 @@ void Script_End(void)
     UiRun_End();                    // on_close of layout scripts, while the state is still open
     Audio_End();
     Physics_End();
+    Seq_StopAll();                  // before the camera ends: nothing to restore
     Camera_End();
     Nav_ClearBlocked();
     Scene_SetLodBias(1);            // scene.set_lod_bias lasts for the session

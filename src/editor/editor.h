@@ -16,6 +16,7 @@
 //   tree.c        dock tabs, the scene tree, the class list
 //   inspector.c   the inspector
 //   output.c      the output log and the bottom dock's panels
+//   timeline.c    the Timeline dock: sequences (.seq) edited against the open scene and previewed in the viewport
 #ifndef EDITOR_H
 #define EDITOR_H
 #include "engine.h"
@@ -85,7 +86,7 @@ typedef struct UiDocState {
 #define CHILD(p, k) sortedIds[childStart[p] + (k)]
 
 // documents.c
-enum { NAME_NONE, NAME_SCENE, NAME_PREFAB, NAME_UI };
+enum { NAME_NONE, NAME_SCENE, NAME_PREFAB, NAME_UI, NAME_SEQ };
 
 // icons.c
 enum { IC_SAVE, IC_RELOAD, IC_NEW, IC_UNDO, IC_REDO, IC_DUP, IC_DELETE, IC_SELECT, IC_MOVE, IC_ROTATE, IC_SCALE,
@@ -352,6 +353,20 @@ void UiDoc_OpenNewMenu(int menuId, Vector2 pos);
 void DrawUiCanvas(float dt);
 void UiDoc_Shutdown(void);
 extern bool uiSnap;
+
+// timeline.c
+extern bool timelineShowReq;            // the Timeline tab should come to the front (editor.c shows it)
+void DrawTimeline(Rectangle r);
+void Timeline_Open(const char *rel);    // a .seq file (and shows the Timeline)
+void Timeline_Create(const char *rel);  // a new, empty .seq file (the name dialog's result)
+void Timeline_Update(bool visible, float dt);   // before Scene_Sync: the preview's pose at the playhead
+void Timeline_StopPreview(void);        // puts back what the preview changed (save, play, switching tabs)
+bool Timeline_ViewCamera(Camera3D *c);  // looking through the sequence's camera: its view at the playhead
+bool Timeline_HasMouse(void);           // the mouse is over the Timeline: its keys win over the viewport's
+bool Timeline_Dirty(void);
+bool Timeline_Save(void);
+void Timeline_Shutdown(void);
+void Timeline_ShotSelect(int track, int key, float time);     // the screenshot script
 
 // ui_panels.c
 void DrawUiTree(Rectangle r);

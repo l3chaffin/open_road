@@ -17,6 +17,7 @@ static bool PlayCheck(void)
 void PlayInWindow(void)
 {
     if (!PlayCheck()) return;
+    Timeline_StopPreview();     // play the scene as it is saved
     TrackCommit();
     if (!FileExists(gm->exeName)) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
     if (!Scene_Save(PLAY_PATH)) { Log(LOG_ERR_C, "Could not write %s", PLAY_PATH); return; }
@@ -75,6 +76,7 @@ void PlayInViewport(void)
 {
     if (playing) return;
     if (!PlayCheck()) return;
+    Timeline_StopPreview();
     TrackCommit();
     UI_ClearFocus();
     if (!TakePlaySnapshot()) { Log(LOG_ERR_C, "Cannot play: out of memory for a copy of the scene."); return; }

@@ -126,6 +126,7 @@ void Probes_OpenLua(struct lua_State *S);
 void Character_OpenLua(struct lua_State *S);    // character.c
 void Camera_OpenLua(struct lua_State *S);       // camera.c
 void Nav_OpenLua(struct lua_State *S);          // nav.c
+void Seq_OpenLua(struct lua_State *S);          // sequence.c
 
 // ui_draw.c, ui_layout.c: a widget's text size in pixels (before UI scaling): its own, else the layout's, else 20
 static inline float UiWidget_TextSize(const UiLayout *l, const UiWidget *w)

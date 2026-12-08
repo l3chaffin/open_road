@@ -4,7 +4,7 @@
 //   Typing in the filter searches the whole project.
 #include "editor.h"
 
-enum { AK_DIR, AK_SCENE, AK_PREFAB, AK_UI, AK_MODEL, AK_SOUND, AK_SCRIPT, AK_IMAGE, AK_OTHER };
+enum { AK_DIR, AK_SCENE, AK_PREFAB, AK_UI, AK_MODEL, AK_SOUND, AK_SCRIPT, AK_IMAGE, AK_SEQ, AK_OTHER };
 typedef struct Asset { char name[96]; char rel[DATA_PATH_MAX]; int kind; } Asset;
 #define MAX_ASSETS 1024
 #define THUMB_MAX 64
@@ -47,6 +47,7 @@ static Color KindColor(int k)
         case AK_SOUND:  return (Color){ 92, 206, 196, 255 };
         case AK_SCRIPT: return (Color){ 232, 120, 150, 255 };
         case AK_IMAGE:  return (Color){ 200, 140, 230, 255 };
+        case AK_SEQ:    return (Color){ 240, 120, 90, 255 };
         default:        return COL_DIM;
     }
 }
@@ -67,6 +68,7 @@ static int KindOf(const char *path)
     if (ExtIn(ext, Res_ModelExtensions, 3)) return AK_MODEL;
     if (ExtIn(ext, Audio_Extensions, 4)) return AK_SOUND;
     if (ExtIn(ext, Script_Extensions, 1)) return AK_SCRIPT;
+    if (ExtIn(ext, Seq_Extensions, 1)) return AK_SEQ;
     static const char *const img[] = { ".png", ".jpg", ".jpeg", ".bmp", ".tga" };
     if (ExtIn(ext, img, 5)) return AK_IMAGE;
     return AK_OTHER;
@@ -221,7 +223,7 @@ static void AddToScene(const char *rel) { ImportFile(Data_Path(rel), ImportParen
 // placed in the middle of the viewport, other files open with the program Windows associates with them
 static void OpenAsset(const char *rel, int kind)
 {
-    bool doc = kind == AK_SCENE || kind == AK_PREFAB || kind == AK_UI;
+    bool doc = kind == AK_SCENE || kind == AK_PREFAB || kind == AK_UI || kind == AK_SEQ;
     if (doc && strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the path is too long to open (at most %d characters).", rel, OBJ_NAME - 1); return; }
     switch (kind)
     {
@@ -229,6 +231,7 @@ static void OpenAsset(const char *rel, int kind)
         case AK_SCENE: OpenDoc(rel, DOC_SCENE); break;
         case AK_PREFAB: OpenDoc(rel, DOC_PREFAB); break;
         case AK_UI: OpenDoc(rel, DOC_UI); break;
+        case AK_SEQ: Timeline_Open(rel); break;
         case AK_MODEL: case AK_SOUND: AddToScene(rel); break;
         default: OpenDataFile(rel); break;
     }

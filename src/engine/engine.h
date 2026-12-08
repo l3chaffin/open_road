@@ -1497,6 +1497,117 @@ bool Nav_Covers(Vector3 p);                      // p is inside a visible, baked
 int Nav_DebugLines(int id, Vector3 *out, int max);
 void Nav_FreeAll(void);                          // drops every loaded .nav file
 
+// ----------------------------------------------------------------------------
+// Sequences (sequence.c): timelines for cutscenes and scripted moments, saved as .seq text files and
+// edited in the editor's Timeline. A sequence has tracks; each track drives one actor, named by a
+// role. A play binds roles to nodes (seq.play(path, { hero = node })); a role left unbound means
+// the scene's node with that name. Transform and Property tracks blend between keys; the other
+// tracks act when the playhead crosses a key. Skipping jumps to the end: actors take their final
+// pose, events still fire (marked skipped), sounds do not play.
+// ----------------------------------------------------------------------------
+#define SEQ_MAX_TRACKS  64
+#define SEQ_MAX_PLAYING 32
+extern const char *const Seq_Extensions[1];      // ".seq"
+typedef enum {
+    SEQ_TRANSFORM,      // keys: position, rotation (degrees), scale of the actor (local, or relative to where it starts)
+    SEQ_ANIMATION,      // keys: play clip text on the actor's Animator, fading over duration, looping if flag
+    SEQ_CAMERA,         // keys: show Camera node (role) text, blending over duration with ease
+    SEQ_SOUND,          // keys: play sound file text at volume; at the actor's position within range (duration) if the track has an actor
+    SEQ_EVENT,          // keys: event text with argument arg: on_event in Lua, on_sequence_event(name, arg) on the actor's script
+    SEQ_VISIBLE,        // keys: show (flag) or hide the actor
+    SEQ_PROPERTY,       // keys: a number, vec3 or color property of the actor (track prop), blended
+    SEQ_TRACK_TYPES
+} SeqTrackType;
+typedef enum { SEQ_EASE_LINEAR, SEQ_EASE_IN, SEQ_EASE_OUT, SEQ_EASE_IN_OUT, SEQ_EASE_STEP, SEQ_EASES } SeqEase;
+extern const char *const Seq_TrackNames[SEQ_TRACK_TYPES];   // "transform", "animation", ... (the file's names)
+extern const char *const Seq_TrackLabels[SEQ_TRACK_TYPES];  // "Transform", "Animation", ...
+extern const char *const Seq_EaseNames[SEQ_EASES];          // "linear", "in", "out", "in_out", "step"
+
+typedef struct SeqKey {
+    float time;                 // seconds from the start
+    int ease;                   // SeqEase: how the value goes on to the next key; camera: the blend's curve
+    Vector3 pos, rot, scale;    // transform
+    float value[4];             // property: a number (value[0]), a vec3, or a color (0..255)
+    float duration;             // animation: fade; camera: blend; sound: range (0: not spatial)
+    float volume;               // sound
+    bool flag;                  // animation: loop; visible: shown
+    char text[OBJ_NAME];        // animation: clip; camera: camera role; sound: file; event: name
+    char arg[OBJ_NAME];         // event: argument
+} SeqKey;
+
+typedef struct SeqTrack {
+    int type;                   // SeqTrackType
+    char role[OBJ_NAME];        // the actor ("" for camera tracks and tracks with no actor)
+    char prop[OBJ_NAME];        // property tracks: the property's key (as node[key] in Lua)
+    bool relative;              // transform: keys are relative to the actor's transform when the play starts
+    bool smooth;                // transform: positions follow a smooth curve through the keys
+    bool muted;                 // skipped when playing
+    int keyCount, keyCap;
+    SeqKey *keys;               // sorted by time
+} SeqTrack;
+
+typedef struct Sequence {
+    float length;               // seconds
+    int trackCount;
+    SeqTrack tracks[SEQ_MAX_TRACKS];
+} Sequence;
+
+typedef struct SeqBase { Vector3 pos, rot, scale; } SeqBase;   // an actor's local transform (relative tracks)
+
+Sequence *Seq_New(void);                         // empty, 5 seconds long
+void Seq_Free(Sequence *s);
+Sequence *Seq_Clone(const Sequence *s);
+Sequence *Seq_Parse(const char *text, char *err, int errSize);  // NULL on error (err says where)
+char *Seq_ToText(const Sequence *s);             // the file's text; MemFree it
+Sequence *Seq_Load(const char *rel, char *err, int errSize);    // a .seq file relative to the data folder
+bool Seq_Save(const Sequence *s, const char *rel);
+int Seq_AddTrack(Sequence *s, int type, const char *role);      // its index, -1 if full
+void Seq_RemoveTrack(Sequence *s, int t);
+void Seq_MoveTrack(Sequence *s, int t, int to);
+SeqKey Seq_DefaultKey(int type, float time);
+int Seq_AddKey(SeqTrack *t, const SeqKey *k);    // kept in time order; a key at the same time is replaced; its index
+void Seq_RemoveKey(SeqTrack *t, int k);
+int Seq_ResortKey(SeqTrack *t, int k);           // after changing key k's time: its new index
+int Seq_KeyBefore(const SeqTrack *t, float time);   // the last key at or before time, -1 if none
+float Seq_LastKeyTime(const Sequence *s);
+float Seq_Ease(int ease, float x);               // x 0..1
+// The blended value of a transform / property track at time; false before its first key (nothing to apply)
+bool Seq_SampleTransform(const SeqTrack *t, float time, Vector3 *pos, Vector3 *rot, Vector3 *scale);
+bool Seq_SampleValue(const SeqTrack *t, float time, float v[4]);
+int Seq_FindNode(const char *name);              // the scene's first node with that name, -1 if none
+SeqBase Seq_BaseOf(int id);
+// Sets what a transform, property or visible track says at time on actor (the editor's preview and
+// skipping); base: the actor's start transform for relative tracks. Other track types do nothing.
+void Seq_ApplyTrack(const SeqTrack *t, int actor, const SeqBase *base, float time);
+
+// Playing, in a play session. A handle stays valid (and false for Seq_Playing) after the play ends.
+typedef struct SeqPlayOptions {
+    float speed;                // 1: as authored
+    bool realTime;              // ignore the time scale and hit-stop
+    bool restoreCamera;         // at the end, show the camera that showed before (if the sequence switched cameras)
+    float blendOut;             // seconds for that
+    int skipAction;             // an input action (Input_ActionIndex) that skips it; -1: none
+} SeqPlayOptions;
+SeqPlayOptions Seq_DefaultOptions(void);
+// Plays a .seq file with roles bound to nodes (roles[i] -> nodes[i]); -1 (err says why) if it cannot.
+int Seq_Play(const char *rel, const char *const *roles, const int *nodes, int bindCount, const SeqPlayOptions *opt, char *err, int errSize);
+int Seq_PlayData(const Sequence *s, const char *const *roles, const int *nodes, int bindCount, const SeqPlayOptions *opt);   // copies s
+bool Seq_Playing(int h);
+float Seq_Time(int h);
+float Seq_Length(int h);
+int Seq_Actor(int h, const char *role);          // the node the role is bound to in that play, -1 if none
+void Seq_Skip(int h);                            // to the end at once
+void Seq_Stop(int h);                            // ends it where it is (no final pose, no finish event)
+void Seq_Seek(int h, float time);                // forward: as skipping that far; back: the pose there, nothing fires
+void Seq_SetPaused(int h, bool paused);
+void Seq_SetSpeed(int h, float speed);
+int Seq_PlayingCount(void);
+void Seq_SkipAll(void);
+// Called for each event key crossed, and when a play finishes (name NULL); skipped: by Seq_Skip / Seq_Seek
+void Seq_SetListener(void (*fn)(int h, const char *name, const char *arg, bool skipped));
+void Seq_Update(float dt, float realDt);         // Script_Update calls it after the tasks
+void Seq_StopAll(void);                          // the session ends
+
 float Noise_Value(float x, float z);             // smooth value noise, -1..1, features about 1 unit apart
 float Noise_Fbm(float x, float z, int octaves);  // Noise_Value summed over octaves (frequency x2.03, amplitude x0.5), about -1..1
 Vector3 Scene_GroundNormal(float x, float z);    // from Scene_GroundHeight around (x, z)
