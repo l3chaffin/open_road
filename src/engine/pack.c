@@ -6,7 +6,7 @@
 //           offset, stored size, size, flags (1: compressed)
 //   footer: "ORPACK01", table offset, pack size (footer included)
 // The footer is last, so a pack can be read from the end of any file: a .pak of its own, or the
-// player executable with the pack appended (Windows ignores bytes after an executable's image).
+// player executable with the pack appended (Windows, Linux and macOS ignore bytes after an executable's image).
 #include "internal.h"
 #include <ctype.h>
 
@@ -18,6 +18,12 @@
 
 #ifdef _WIN32
 __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, char *name, unsigned long size);
+#else
+#include <unistd.h>
+#include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 typedef struct PackEntry { char *name; unsigned int offset, stored, size, flags; } PackEntry;
@@ -205,9 +211,15 @@ bool Pack_Mount(const char *file)
 bool Pack_MountGame(void)
 {
     char exe[1024] = "";
-#ifdef _WIN32
+#if defined(_WIN32)
     unsigned long n = GetModuleFileNameA(NULL, exe, sizeof(exe));
     if (n == 0 || n >= sizeof(exe)) exe[0] = 0;
+#elif defined(__APPLE__)
+    uint32_t n = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &n) != 0) exe[0] = 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    exe[n > 0 ? n : 0] = 0;
 #endif
     if (exe[0] && Pack_Mount(exe)) return true;
     return Pack_Mount(TextFormat("%s%s", GetApplicationDirectory(), PACK_FILE));
@@ -383,7 +395,7 @@ bool Pack_ExportGame(const PackExport *x, PackStats *stats, char *err, int errSi
     if (!DirectoryExists(x->outDir) && MakeDirectory(x->outDir) != 0) { snprintf(err, errSize, "Cannot make the folder %s.", x->outDir); return false; }
 
     char exeOut[1200];
-    snprintf(exeOut, sizeof(exeOut), "%s/%s%s", x->outDir, x->exeName, IsFileExtension(x->exeName, ".exe") ? "" : ".exe");
+    snprintf(exeOut, sizeof(exeOut), "%s/%s%s", x->outDir, x->exeName, (!EXE_EXT[0] || IsFileExtension(x->exeName, EXE_EXT)) ? "" : EXE_EXT);
     char exeOutAbs[1200], playerAbs[1024];
     Path_Normalize(exeOut, exeOutAbs, sizeof(exeOutAbs));
     Path_Normalize(x->playerExe, playerAbs, sizeof(playerAbs));
@@ -392,12 +404,19 @@ bool Pack_ExportGame(const PackExport *x, PackStats *stats, char *err, int errSi
     long size = 0;
     unsigned char *exe = ReadDisk(x->playerExe, &size);
     if (!exe) { snprintf(err, errSize, "Cannot read %s.", x->playerExe); return false; }
+#ifdef _WIN32
     if (x->hideConsole && !SetGuiSubsystem(exe, size)) TraceLog(LOG_WARNING, "PACK: %s is not a Windows executable: the console setting is unchanged", x->playerExe);
+#else
+    (void)SetGuiSubsystem;      // other systems open no console for a program started from the desktop
+#endif
     FILE *f = fopen(exeOut, "wb");
     bool ok = f && fwrite(exe, 1, (size_t)size, f) == (size_t)size;
     if (f && fclose(f) != 0) ok = false;
     free(exe);
     if (!ok) { snprintf(err, errSize, "Cannot write %s (is the game still running?).", exeOut); return false; }
+#ifndef _WIN32
+    chmod(exeOut, 0755);        // runnable
+#endif
 
     char **files = NULL;
     int count = Pack_ListDataFiles(x->outDir, &files);

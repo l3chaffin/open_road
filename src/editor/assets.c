@@ -222,7 +222,7 @@ static Vector2 ViewportMiddle(void) { return (Vector2){ vpRect.width*0.5f, vpRec
 static void AddToScene(const char *rel) { ImportFile(Data_Path(rel), ImportParent(), ViewportMiddle()); }
 
 // Double-click: folders open, scenes, prefabs and UI layouts open in a tab, materials in the Inspector, models and sounds are
-// placed in the middle of the viewport, other files open with the program Windows associates with them
+// placed in the middle of the viewport, other files open with the program the system associates with them
 static void OpenAsset(const char *rel, int kind)
 {
     bool doc = kind == AK_SCENE || kind == AK_PREFAB || kind == AK_UI || kind == AK_SEQ || kind == AK_MAT;
@@ -240,17 +240,14 @@ static void OpenAsset(const char *rel, int kind)
     }
 }
 
-static void ShowInExplorer(const char *rel)
+static void ShowInFolder(const char *rel)
 {
-    char full[DATA_PATH_MAX];
-    snprintf(full, sizeof(full), "%s", Data_Path(rel));
-    if (strpbrk(full, "\"%^")) { Log(LOG_ERR_C, "Cannot show %s: unusual characters in the name.", full); return; }
-    for (char *s = full; *s; s++) if (*s == '/') *s = '\\';
-    system(TextFormat("start \"\" explorer /select,\"%s\"", full));
+    const char *full = Data_Path(rel);
+    if (!Os_ShowInFolder(full)) Log(LOG_ERR_C, "Could not show %s.", full);
 }
 
 // Right-click menu. Models, sounds and prefabs: Add to Scene first; Open edits a prefab in a tab and
-// opens a model or sound with its Windows program.
+// opens a model or sound with the system's program for it.
 static void ContextMenu(const Asset *a, Vector2 at)
 {
     snprintf(menuRel, sizeof(menuRel), "%s", a->rel);
@@ -268,7 +265,7 @@ static void MenuResults(void)
     if (Placeable(menuKind)) { if (r == 0) { AddToScene(menuRel); return; } r--; }
     if (r == 0) { if (menuKind == AK_MODEL || menuKind == AK_SOUND) OpenDataFile(menuRel); else OpenAsset(menuRel, menuKind); }
     else if (r == 1) { SetClipboardText(menuRel); Log(LOG_INFO_C, "Copied %s", menuRel); }
-    else if (r == 2) ShowInExplorer(menuRel);
+    else if (r == 2) ShowInFolder(menuRel);
 }
 
 // The path bar: the project folder, then each folder down to the one on show; clicking one goes there

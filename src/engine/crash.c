@@ -1,11 +1,15 @@
 // Crash reports: on a crash (any thread), an abort or a LOG_FATAL message, a text report in the
 // logs folder with the reason, the stack (module+offset, and a symbol name when dbghelp finds one)
-// and the newest log lines, plus a minidump of the process for a debugger (Visual Studio, WinDbg).
+// and the newest log lines, plus on Windows a minidump of the process for a debugger (Visual Studio, WinDbg).
 // It does not include raylib: the OS headers clash with raylib's names (crash.h is the link to log.c).
 //
-// A stack line reads "player.exe+0x1a2b3 (linked 0x14001a2b3)"; with a build made with -g,
+// A stack line reads "player.exe+0x1a2b3 (linked 0x14001a2b3)" on Windows; with a build made with -g,
 //   addr2line -f -e player.exe 0x14001a2b3
-// prints the function and source line.
+// prints the function and source line. On Linux a line reads "player+0x1a2b3" (addr2line -f -e player
+// 0x1a2b3); on macOS "player+0x1a2b3 (linked 0x10001a2b3)" (atos -o player 0x10001a2b3).
+#if !defined(_WIN32) && !defined(__APPLE__)
+#define _GNU_SOURCE             // dladdr, sigaction, sigaltstack (glibc)
+#endif
 #include "crash.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -250,40 +254,150 @@ void Crash_Install(bool showDialog)
     signal(SIGABRT, OnAbort);
 }
 
-#else   // other systems: a text report from a signal handler (no stack or minidump yet)
+#else   // Linux and macOS: a report from a signal handler (on a stack of its own), no minidump
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#if defined(__GLIBC__) || defined(__APPLE__)
+#include <execinfo.h>
+#define HAVE_BACKTRACE 1
+#endif
 
 static volatile sig_atomic_t crashing;
+static char altStack[64*1024];          // the handler's stack: a stack overflow leaves none on the thread's own
 
-static void WriteReport(const char *reason)
+// "player+0x1a2b3 Name+0x10" for an address (Linux: the offset is what addr2line takes; macOS adds the linked address for atos)
+static void AddAddress(void *addr)
 {
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/crash-%s.txt", Log_Dir(), Log_Name());
-    FILE *f = fopen(path, "w");
-    if (!f) return;
-    textLen = 0;
-    Add("open-road crash report\nProgram: %s\nReason: %s\n\nLast log lines:\n", Log_Name(), reason);
-    textLen += Log_Recent(text + textLen, (int)sizeof(text) - textLen);
-    fwrite(text, 1, textLen, f);
-    fclose(f);
-    snprintf(lastReport, sizeof(lastReport), "%s", path);
-    fprintf(stderr, "%s: %s\nA crash report was saved to %s\n", Log_Name(), reason, path);
+    Dl_info info;
+    if (!dladdr(addr, &info) || !info.dli_fbase) { Add("%p", addr); return; }
+    const char *file = info.dli_fname ? strrchr(info.dli_fname, '/') : NULL;
+    file = file ? file + 1 : info.dli_fname ? info.dli_fname : "?";
+    unsigned long long off = (unsigned long long)((const char *)addr - (const char *)info.dli_fbase);
+    Add("%s+0x%llx", file, off);
+#ifdef __APPLE__
+    Add(" (linked 0x%llx)", 0x100000000ull + off);
+#endif
+    if (info.dli_sname && info.dli_saddr)
+        Add(" %s+0x%llx", info.dli_sname, (unsigned long long)((const char *)addr - (const char *)info.dli_saddr));
 }
 
-static void OnSignal(int sig)
+static void AddStack(void)
 {
-    if (crashing) _exit(3);
+#ifdef HAVE_BACKTRACE
+    void *frames[64];
+    int n = backtrace(frames, 64);
+    Add("Stack:\n");
+    for (int i = 0; i < n; i++)
+    {
+        Add("  #%02d  ", i);
+        AddAddress(frames[i]);
+        Add("\n");
+    }
+#else
+    Add("Stack: (not available on this system)\n");
+#endif
+}
+
+// logs/crash-<name>-<date>-<time>[-n].txt: the first name not taken
+static int OpenReport(char *path, int size)
+{
+    time_t now = time(NULL);
+    struct tm t;
+    localtime_r(&now, &t);
+    for (int n = 1; n < 100; n++)
+    {
+        snprintf(path, size, "%s/crash-%s-%04d%02d%02d-%02d%02d%02d", Log_Dir(), Log_Name(), t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                 t.tm_hour, t.tm_min, t.tm_sec);
+        if (n > 1) snprintf(path + strlen(path), size - strlen(path), "-%d", n);
+        snprintf(path + strlen(path), size - strlen(path), ".txt");
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+
+static void WriteReport(const char *reason, bool stack)
+{
+    char path[1200];
+    int fd = OpenReport(path, sizeof(path));
+    if (fd < 0) return;
+    time_t now = time(NULL);
+    struct tm t;
+    localtime_r(&now, &t);
+    textLen = 0;
+    Add("open-road crash report\nProgram: %s\nTime: %04d-%02d-%02d %02d:%02d:%02d\nReason: %s\n", Log_Name(),
+        t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, reason);
+    if (stack) AddStack();
+    Add("\nLast log lines:\n");
+    if (textLen < (int)sizeof(text) - 1) textLen += Log_Recent(text + textLen, (int)sizeof(text) - textLen);
+    for (int done = 0; done < textLen; )
+    {
+        ssize_t w = write(fd, text + done, textLen - done);
+        if (w <= 0) break;
+        done += (int)w;
+    }
+    close(fd);
+    snprintf(lastReport, sizeof(lastReport), "%s", path);
+    Log_FlushFile();
+    if (dialog) fprintf(stderr, "%s stopped because of an error:\n%s\n\nA crash report was saved to:\n%s\n", Log_Name(), reason, lastReport);
+}
+
+static const char *SignalName(int sig)
+{
+    switch (sig)
+    {
+        case SIGSEGV: return "Segmentation fault (SIGSEGV)";
+        case SIGBUS: return "Bus error (SIGBUS)";
+        case SIGFPE: return "Arithmetic error (SIGFPE)";
+        case SIGILL: return "Illegal instruction (SIGILL)";
+        default: return "Signal";
+    }
+}
+
+static void OnSignal(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    if (crashing) _exit(3);             // crashed again while reporting
     crashing = 1;
-    WriteReport(sig == SIGSEGV ? "segmentation fault" : sig == SIGABRT ? "abort() was called" : sig == SIGFPE ? "arithmetic error" : "illegal instruction");
+    char reason[200];
+    if (sig == SIGABRT) snprintf(reason, sizeof(reason), "abort() was called (a failed assert, or a Lua panic)");
+    else if (sig == SIGSEGV || sig == SIGBUS) snprintf(reason, sizeof(reason), "%s at address %p", SignalName(sig), si ? si->si_addr : NULL);
+    else snprintf(reason, sizeof(reason), "%s", SignalName(sig));
+    WriteReport(reason, true);
     _exit(3);
 }
 
-void Crash_ReportFatal(const char *reason) { if (installed) { char why[600]; snprintf(why, sizeof(why), "fatal error: %s", reason); WriteReport(why); } }
+void Crash_ReportFatal(const char *reason)
+{
+    if (!installed || crashing) return;
+    crashing = 1;
+    char why[600];
+    snprintf(why, sizeof(why), "fatal error: %s", reason);
+    WriteReport(why, true);
+    crashing = 0;
+}
 
 void Crash_Install(bool showDialog)
 {
     dialog = showDialog;
     if (installed) return;
     installed = true;
-    signal(SIGSEGV, OnSignal); signal(SIGABRT, OnSignal); signal(SIGFPE, OnSignal); signal(SIGILL, OnSignal);
+#ifdef HAVE_BACKTRACE
+    void *warm[2];
+    backtrace(warm, 2);                 // the first call loads the unwinder (it allocates): not in the handler
+#endif
+    stack_t ss = { 0 };
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof(altStack);
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = OnSignal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+    for (int i = 0; i < (int)(sizeof(sigs)/sizeof(sigs[0])); i++) sigaction(sigs[i], &sa, NULL);
 }
 #endif

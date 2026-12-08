@@ -209,15 +209,18 @@ const char *Projects_Chosen(void);
 void Projects_LaunchSwitch(void);
 // player_embed.c: the player to run or export with (next to the editor, else the built-in one)
 const char *PlayerExe(void);
-// os_win.c: what raylib has no function for (paths are UTF-8 with '/')
+// os.c: what raylib has no function for (paths are UTF-8 with '/')
 bool Os_PickFolder(void *owner, const char *title, const char *start, char *out, int size);
 // An existing file of the types exts (".png;.jpg"; filterName labels them), starting in the folder start
 bool Os_PickFile(void *owner, const char *title, const char *start, const char *filterName, const char *exts, char *out, int size);
 // Where to write a new file: name suggested in start, ext (".mat") added when left out; asks before replacing
 bool Os_SaveFile(void *owner, const char *title, const char *start, const char *name, const char *filterName, const char *ext, char *out, int size);
-bool Os_HasFileDialogs(void);           // false: Os_PickFile and Os_SaveFile always return false
+bool Os_HasFileDialogs(void);           // false (Linux without zenity or kdialog): the pickers always return false
 bool Os_ExePath(char *out, int size);
 bool Os_Launch(const char *exe, const char *args);
+bool Os_OpenPath(const char *path);           // opens a file or folder with the system's program for it
+bool Os_ShowInFolder(const char *path);       // shows a file in the system's file browser
+bool Os_MakeExecutable(const char *path);     // lets a written program run (chmod 755 outside Windows)
 const char *Os_SettingsDir(void);            // the editor's per-user settings folder
 const char *Os_DocumentsDir(void);
 void SaveScene(void);

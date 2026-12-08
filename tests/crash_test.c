@@ -1,6 +1,6 @@
 // Log file and crash report test: runs itself as a child process that logs a line and then crashes
 // (a write to a bad address), aborts, or logs LOG_FATAL, and checks the reports it leaves in logs/ next to
-// the executable: the reason, a stack, the last log lines, a minidump for a crash; the log file
+// the executable: the reason, a stack, the last log lines, a minidump for a crash (Windows); the log file
 // and its .prev copy from the run before; and Log_Recent keeping whole lines.
 #include "test.h"
 #include <stdlib.h>
@@ -48,9 +48,24 @@ static char *FindReport(const char *dir, const char *ext, char *path, int size)
 static int RunChild(const char *mode)
 {
     char cmd[1200];
+#ifdef _WIN32
     snprintf(cmd, sizeof(cmd), "\"\"%scrash_test.exe\" %s > NUL 2>&1\"", GetApplicationDirectory(), mode);
+#else
+    snprintf(cmd, sizeof(cmd), "'%scrash_test' %s > /dev/null 2>&1", GetApplicationDirectory(), mode);
+#endif
     return system(cmd);
 }
+
+// What the reports name: the module in a stack line, a crash's reason. Only Windows writes minidumps.
+#ifdef _WIN32
+#define STACK_MODULE "crash_test.exe+0x"
+#define CRASH_REASON "Access violation (0xC0000005) writing address 0x10"
+#define DUMPS true
+#else
+#define STACK_MODULE "crash_test+0x"
+#define CRASH_REASON "at address 0x10"
+#define DUMPS false
+#endif
 
 static void TestMode(const char *dir, const char *mode, const char *reason, bool dump)
 {
@@ -65,7 +80,7 @@ static void TestMode(const char *dir, const char *mode, const char *reason, bool
         char about[64];
         snprintf(about, sizeof(about), "about to %s", mode);
         CHECK(strstr(t, reason) != NULL, "%s: the reason (%s) is in the report:\n%.400s", mode, reason, t);
-        CHECK(strstr(t, "Stack:") && strstr(t, "crash_test.exe+0x"), "%s: the stack names the module:\n%.800s", mode, t);
+        CHECK(strstr(t, "Stack:") && strstr(t, STACK_MODULE), "%s: the stack names the module:\n%.800s", mode, t);
         CHECK(strstr(t, about) != NULL, "%s: the last log lines are in it", mode);
         UnloadFileText(t);
     }
@@ -95,8 +110,8 @@ int main(int argc, char **argv)
     char dir[1024];
     snprintf(dir, sizeof(dir), "%slogs", GetApplicationDirectory());
 
-    TestMode(dir, "crash", "Access violation (0xC0000005) writing address 0x10", true);
-    TestMode(dir, "abort", "abort() was called", true);
+    TestMode(dir, "crash", CRASH_REASON, DUMPS);
+    TestMode(dir, "abort", "abort() was called", DUMPS);
     TestMode(dir, "fatal", "fatal error: something is badly wrong", false);
     ClearReports(dir);
 

@@ -1,6 +1,9 @@
 // Pack test: listing a project's files, exporting a game (pack in the executable or in game.pak),
 // mounting a pack and loading files through raylib from it, falling back to disk, and bad packs
 #include "test.h"
+#ifndef _WIN32
+#include <unistd.h>      // access
+#endif
 
 static unsigned char *ReadAll(const char *path, int *size)
 {
@@ -35,7 +38,7 @@ static bool Listed(char **list, int n, const char *rel)
 int main(void)
 {
     Test_Open("pack_test");
-    const char *player = "../pack_test.exe";      // stands in for the player: any executable will do
+    const char *player = "../pack_test" EXE_EXT;      // stands in for the player: any executable will do
 
     // ---- files that are left out of a pack ----
     MakeDirectory(Data_Path("screenshots"));
@@ -78,13 +81,17 @@ int main(void)
     CHECK(Pack_ExportGame(&x, &st, err, sizeof(err)), "export: %s", err);
     CHECK(st.files == n && st.bytes > 0 && st.packed > 0 && st.packed < st.bytes, "%d files, %llu bytes packed into %llu", st.files, st.bytes, st.packed);
     int exeSize = 0;
-    unsigned char *exe = ReadAll("out_exe/My Game.exe", &exeSize);
+    unsigned char *exe = ReadAll("out_exe/My Game" EXE_EXT, &exeSize);
     CHECK(exe && (unsigned long long)exeSize == st.exeBytes + st.packed, "the executable holds the pack (%d bytes)", exeSize);
+#ifdef _WIN32
     if (exe && exeSize > 0x200)
     {
         unsigned int pe = exe[0x3C] | (exe[0x3D] << 8);
         CHECK(exe[pe + 24 + 68] == 2, "GUI subsystem: no console window");
     }
+#else
+    CHECK(access("out_exe/My Game", X_OK) == 0, "the exported game can be run");
+#endif
     free(exe);
     CHECK(!FileExists("out_exe/" PACK_FILE), "no separate pack");
 
@@ -97,7 +104,7 @@ int main(void)
     Pack_FreeList(list, n2);
 
     // ---- mount it, with a data folder that has none of the files on disk ----
-    CHECK(Pack_Mount("out_exe/My Game.exe"), "mount the executable");
+    CHECK(Pack_Mount("out_exe/My Game" EXE_EXT), "mount the executable");
     CHECK(Pack_Mounted() && Pack_FileCount() == n, "%d files mounted", Pack_FileCount());
     MakeDirectory("packed_root");
     CHECK(Project_Load("packed_root"), "project folder");
@@ -146,7 +153,9 @@ int main(void)
     CHECK(FileExists("out_pak/game.exe") && FileExists("out_pak/" PACK_FILE), "two files");
     CHECK(!Pack_Mount("out_pak/game.exe"), "the executable holds no pack");
     exe = ReadAll("out_pak/game.exe", &exeSize);
+#ifdef _WIN32
     if (exe && exeSize > 0x200) { unsigned int pe = exe[0x3C] | (exe[0x3D] << 8); CHECK(exe[pe + 24 + 68] == 3, "console kept"); }
+#endif
     free(exe);
     CHECK(Pack_Mount("out_pak/" PACK_FILE) && Pack_FileCount() == st.files && st.files == n + 1, "mount game.pak (%d files)", Pack_FileCount());
     CHECK(SameAsDisk("models/crate.glb", crate, crateSize), "same files");

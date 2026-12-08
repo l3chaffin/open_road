@@ -2,7 +2,7 @@
 // its own. The linker takes this file from libengine.a only in that case, so it must define
 // nothing else that other code calls. It edits the project's main scene (built by the project's
 // generator script when there is none) and plays it with the
-// Play_* functions (play.c); "Play in new window" runs player.exe.
+// Play_* functions (play.c); "Play in new window" runs the player.
 #include "engine.h"
 
 static PlaySession session;
@@ -25,7 +25,7 @@ static void PlayEnd(void) { Play_End(&session); }
 
 static const GameModule module = {
     .name = NULL,                       // the project's name
-    .exeName = "player.exe",
+    .exeName = "player" EXE_EXT,
     .sceneFile = NULL,                  // the project's main scene
     .focusClass = NULL,
     .init = Init,

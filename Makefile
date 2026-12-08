@@ -1,5 +1,5 @@
-# Makefile for the engine, the player and the editor (raylib + w64devkit on Windows)
-#   make            build player.exe and editor.exe
+# Makefile for the engine, the player and the editor: Windows (w64devkit or MSYS2), Linux and macOS
+#   make            build the player and the editor (player.exe and editor.exe on Windows; player and editor elsewhere)
 #   make run        run the player (plays the project's main scene; default project: game_files)
 #   make run PROJECT=path/to/folder   (also for make edit) use another project folder
 #   make edit       run the editor
@@ -11,7 +11,7 @@
 # Layout:
 #   src/engine/   engine library (renderer, scene objects, math, play sessions, default game module)
 #   src/engine/shaders/  the renderer's GLSL files, compiled in (tools/embed_shaders.c); projects can override them
-#   src/player/   player.exe: runs a scene with the engine's play session
+#   src/player/   the player: runs a scene with the engine's play session
 #   src/editor/   editor UI and tools - talks to the game only through GameModule (the engine's default unless a game links its own)
 #   third_party/  Lua 5.5, Box3D and raygui sources (compiled into libengine.a)
 #   tools/        small helper programs (make_models.c writes the sample .glb files, embed_shaders.c the shader strings)
@@ -19,15 +19,47 @@
 #   build/        intermediate object files and libengine.a
 #   game_files/   the sample project: project.ini, scenes, prefabs, scripts, models, sounds
 
-RAYLIB_PATH ?= C:/raylib/raylib/src
+# The system: Windows, Linux or macOS. Programs end in .exe on Windows only ($(EXE)).
+ifeq ($(OS),Windows_NT)
+    PLATFORM := windows
+else ifeq ($(shell uname -s),Darwin)
+    PLATFORM := macos
+else
+    PLATFORM := linux
+endif
+
+# raylib's src folder, built in place (make -C <it> PLATFORM=PLATFORM_DESKTOP): the engine uses its
+# headers (raylib.h, rlgl.h, external/cgltf.h) and libraylib.a
+ifeq ($(PLATFORM),windows)
+    RAYLIB_PATH ?= C:/raylib/raylib/src
+    EXE    := .exe
+    OSLIBS := -lopengl32 -lgdi32 -lwinmm -ldbghelp
+else ifeq ($(PLATFORM),macos)
+    RAYLIB_PATH ?= $(HOME)/raylib/src
+    EXE    :=
+    OSLIBS := -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo -framework CoreAudio
+else
+    RAYLIB_PATH ?= $(HOME)/raylib/src
+    EXE    :=
+    OSLIBS := -lGL -lm -lpthread -ldl -lrt -lX11
+endif
 
 # make run / make edit PROJECT=dir: the project folder to open (default: game_files next to the executables)
 PROJECT_ARG := $(if $(PROJECT),--project "$(PROJECT)")
 
-CC      := gcc
+# gcc unless CC is given (clang on macOS, where gcc is clang anyway)
+ifeq ($(origin CC),default)
+    CC := $(if $(filter macos,$(PLATFORM)),clang,gcc)
+endif
 CFLAGS  := -Wall -Wextra -std=c99 -O2 -I$(RAYLIB_PATH) -Isrc/engine
 LDFLAGS := -L$(RAYLIB_PATH)
-LDLIBS  := -lraylib -lopengl32 -lgdi32 -lwinmm -ldbghelp
+LDLIBS  := -lraylib $(OSLIBS)
+# glibc hides POSIX names (strdup, M_PI...) from -std=c99 unless asked for them
+ifeq ($(PLATFORM),linux)
+    CFLAGS += -D_DEFAULT_SOURCE
+endif
+# Lua uses the POSIX calls (mkstemp, popen) outside Windows
+LUA_OS_FLAGS := $(if $(filter windows,$(PLATFORM)),,-DLUA_USE_POSIX)
 
 # Sanitizer builds, for `make test` only, in their own build folder (the normal objects are kept):
 #   make test SAN=undefined          undefined behaviour (signed overflow, bad shifts, null or misaligned
@@ -87,41 +119,45 @@ ENGINE_LIB := $(BUILD)/libengine.a
 SHADER_SRC := $(wildcard src/engine/shaders/*.vs src/engine/shaders/*.fs)
 SHADER_OBJ := $(BUILD)/engine/shaders_embed.o
 
-# Add -mwindows to hide the console windows: make RELEASE=1
-ifeq ($(RELEASE),1)
+# Add -mwindows to hide the console windows: make RELEASE=1 (Windows only: other systems open none)
+ifeq ($(RELEASE)$(PLATFORM),1windows)
     LDFLAGS += -mwindows
 endif
 
-all: player.exe editor.exe
+PLAYER := player$(EXE)
+EDITOR := editor$(EXE)
+
+all: $(PLAYER) $(EDITOR)
 
 # The engine library includes Lua, Box3D and raygui, so programs link only -lengine
 $(ENGINE_LIB): $(ENGINE_OBJ) $(SHADER_OBJ) $(LUA_OBJ) $(BOX3D_OBJ) $(RAYGUI_OBJ)
 	ar rcs $@ $^
 
-player.exe: $(PLAYER_OBJ) $(ENGINE_LIB)
+$(PLAYER): $(PLAYER_OBJ) $(ENGINE_LIB)
 	$(CC) $(PLAYER_OBJ) -o $@ $(LDFLAGS) -L$(BUILD) -lengine $(LDLIBS)
 
 # The editor hosts the engine's default game module (default_module.c in libengine.a).
 # To host a game instead, link the game's objects (one of them defining GameModule_Get)
 # before -lengine: the linker then leaves the default out.
-# The editor carries the player inside it (src/editor/player_embed.c), so editor.exe works on its
-# own; it also uses the system's folder picker (ole32, uuid).
-editor.exe: $(EDITOR_OBJ) $(ENGINE_LIB)
-	$(CC) $(EDITOR_OBJ) -o $@ $(LDFLAGS) -L$(BUILD) -lengine $(LDLIBS) -lole32 -luuid
+# The editor carries the player inside it (src/editor/player_embed.c), so the editor works on its
+# own; on Windows it also uses the system's folder picker (ole32, uuid).
+EDITOR_LIBS := $(if $(filter windows,$(PLATFORM)),-lole32 -luuid)
+$(EDITOR): $(EDITOR_OBJ) $(ENGINE_LIB)
+	$(CC) $(EDITOR_OBJ) -o $@ $(LDFLAGS) -L$(BUILD) -lengine $(LDLIBS) $(EDITOR_LIBS)
 
-$(BUILD)/editor/player_embed.o: player.exe
+$(BUILD)/editor/player_embed.o: $(PLAYER)
 
 # Each layer only sees the headers it is allowed to use
 $(BUILD)/engine/%.o: src/engine/%.c $(wildcard src/engine/*.h) | $(BUILD)/engine
 	$(CC) $(CFLAGS) -I$(LUA_DIR) -I$(BOX3D_DIR)/include -I$(RAYGUI_DIR) -c $< -o $@
 
-$(BUILD)/engine/shaders_embed.c: $(SHADER_SRC) $(BUILD)/embed_shaders.exe | $(BUILD)/engine
-	./$(BUILD)/embed_shaders.exe $@ $(SHADER_SRC)
+$(BUILD)/engine/shaders_embed.c: $(SHADER_SRC) $(BUILD)/embed_shaders$(EXE) | $(BUILD)/engine
+	./$(BUILD)/embed_shaders$(EXE) $@ $(SHADER_SRC)
 
 $(BUILD)/engine/shaders_embed.o: $(BUILD)/engine/shaders_embed.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/embed_shaders.exe: tools/embed_shaders.c | $(BUILD)/engine
+$(BUILD)/embed_shaders$(EXE): tools/embed_shaders.c | $(BUILD)/engine
 	$(CC) -std=c99 -O2 -Wall -Wextra $< -o $@
 
 $(BUILD)/player/%.o: src/player/%.c src/engine/engine.h | $(BUILD)/player
@@ -129,10 +165,10 @@ $(BUILD)/player/%.o: src/player/%.c src/engine/engine.h | $(BUILD)/player
 
 # Lua 5.5 (third_party/lua), compiled with its own settings
 $(BUILD)/lua/%.o: $(LUA_DIR)/%.c | $(BUILD)/lua
-	$(CC) -std=gnu99 -O2 -Wall -Wextra $(SAN_FLAGS) -c $< -o $@
+	$(CC) -std=gnu99 -O2 -Wall -Wextra $(LUA_OS_FLAGS) $(SAN_FLAGS) -c $< -o $@
 
 $(BUILD)/editor/%.o: src/editor/%.c $(wildcard src/editor/*.h) src/engine/engine.h | $(BUILD)/editor
-	$(CC) $(CFLAGS) -Isrc/editor -c $< -o $@
+	$(CC) $(CFLAGS) -Isrc/editor -DPLAYER_FILE=$(PLAYER) -c $< -o $@
 
 # Box3D (third_party/box3d), compiled with its own settings. In sanitizer builds its alignment check
 # is off: its block allocator stores free-list pointers in 4-byte-aligned elements (block_allocator.c),
@@ -147,17 +183,17 @@ $(BUILD)/raygui/raygui.o: $(RAYGUI_DIR)/raygui.c $(RAYGUI_DIR)/raygui.h | $(BUIL
 $(BUILD)/engine $(BUILD)/player $(BUILD)/editor $(BUILD)/lua $(BUILD)/box3d $(BUILD)/raygui:
 	mkdir -p $@
 
-run: player.exe
-	./player.exe $(PROJECT_ARG)
+run: $(PLAYER)
+	./$(PLAYER) $(PROJECT_ARG)
 
-edit: editor.exe
-	./editor.exe $(PROJECT_ARG)
+edit: $(EDITOR)
+	./$(EDITOR) $(PROJECT_ARG)
 
 # Regenerate the sample models in game_files/models (tools/make_models.c)
-models: $(BUILD)/make_models.exe
-	./$(BUILD)/make_models.exe
+models: $(BUILD)/make_models$(EXE)
+	./$(BUILD)/make_models$(EXE)
 
-$(BUILD)/make_models.exe: tools/make_models.c | $(BUILD)/engine
+$(BUILD)/make_models$(EXE): tools/make_models.c | $(BUILD)/engine
 	$(CC) $(CFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
 
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
@@ -166,25 +202,29 @@ $(BUILD)/make_models.exe: tools/make_models.c | $(BUILD)/engine
 TESTS       ?= model anim particles cull render instance pbr material probes comp scene prefab format script tasks debug play lamp proc collision drive world project audio audiobus physics character nav sequence save ui pack crash memory docs
 TEST_DIR    := $(BUILD)/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
+# The memory test wraps malloc with GNU ld's --wrap, which macOS's linker lacks
 RUN_TESTS   := $(if $(filter address,$(SAN)),$(filter-out memory crash,$(TESTS)),$(TESTS))
-TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(RUN_TESTS)))
+ifeq ($(PLATFORM),macos)
+    RUN_TESTS := $(filter-out memory,$(RUN_TESTS))
+endif
+TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test$(EXE),$(filter-out docs,$(RUN_TESTS)))
 DOC_OBJ     := $(TEST_DIR)/doc_examples.o $(TEST_DIR)/doc_examples_game.o
 ifneq ($(filter docs,$(RUN_TESTS)),)
-    TEST_EXE += $(TEST_DIR)/lua_doc_test.exe $(TEST_DIR)/doc_check.exe
+    TEST_EXE += $(TEST_DIR)/lua_doc_test$(EXE) $(TEST_DIR)/doc_check$(EXE)
 endif
 
 test: $(TEST_EXE)
-	sh tests/run_tests.sh $(TEST_DIR) $(RUN_TESTS)
+	sh tests/run_tests.sh $(TEST_DIR) "$(EXE)" $(RUN_TESTS)
 
 # The test names, for scripts (CI picks from them)
 list-tests:
 	@echo $(TESTS)
 
-$(TEST_DIR)/%_test.exe: tests/%_test.c tests/test.h $(ENGINE_LIB) | $(TEST_DIR)
+$(TEST_DIR)/%_test$(EXE): tests/%_test.c tests/test.h $(ENGINE_LIB) | $(TEST_DIR)
 	$(CC) $(TEST_CFLAGS) $< -o $@ $(LDFLAGS) -L$(BUILD) -lengine $(LDLIBS)
 
 # The memory test counts every allocation: malloc and friends go through its own wrappers
-$(TEST_DIR)/memory_test.exe: tests/memory_test.c tests/test.h $(ENGINE_LIB) | $(TEST_DIR)
+$(TEST_DIR)/memory_test$(EXE): tests/memory_test.c tests/test.h $(ENGINE_LIB) | $(TEST_DIR)
 	$(CC) $(TEST_CFLAGS) $< -o $@ $(LDFLAGS) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -L$(BUILD) -lengine $(LDLIBS)
 
 # The docs' C examples: compiled against the current headers and linked into lua_doc_test
@@ -195,16 +235,16 @@ $(TEST_DIR)/doc_examples.o: tests/docs/doc_examples.c src/engine/engine.h | $(TE
 $(TEST_DIR)/doc_examples_game.o: tests/docs/doc_examples_game.c src/engine/engine.h | $(TEST_DIR)
 	$(CC) $(TEST_CFLAGS) -c $< -o $@
 
-$(TEST_DIR)/lua_doc_test.exe: tests/docs/lua_doc_test.c tests/docs/html_blocks.h $(DOC_OBJ) $(ENGINE_LIB)
+$(TEST_DIR)/lua_doc_test$(EXE): tests/docs/lua_doc_test.c tests/docs/html_blocks.h $(DOC_OBJ) $(ENGINE_LIB)
 	$(CC) $(TEST_CFLAGS) $< $(DOC_OBJ) -o $@ $(LDFLAGS) -L$(BUILD) -lengine $(LDLIBS)
 
-$(TEST_DIR)/doc_check.exe: tests/docs/doc_check.c tests/docs/html_blocks.h | $(TEST_DIR)
+$(TEST_DIR)/doc_check$(EXE): tests/docs/doc_check.c tests/docs/html_blocks.h | $(TEST_DIR)
 	$(CC) $(CFLAGS) -Itests/docs $< -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(TEST_DIR):
 	mkdir -p $@
 
 clean:
-	rm -rf build player.exe editor.exe
+	rm -rf build $(PLAYER) $(EDITOR)
 
 .PHONY: all run edit clean models test list-tests

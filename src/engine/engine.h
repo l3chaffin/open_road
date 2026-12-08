@@ -117,6 +117,13 @@ const char *Crash_LastReport(void);              // the report this run wrote (a
 // ----------------------------------------------------------------------------
 #define PACK_FILE "game.pak"
 
+// The ending of an executable's name on this system: ".exe" on Windows, "" on Linux and macOS
+#ifdef _WIN32
+#define EXE_EXT ".exe"
+#else
+#define EXE_EXT ""
+#endif
+
 typedef struct PackStats {
     int files;
     unsigned long long bytes;       // the files' total size
@@ -150,9 +157,9 @@ void Pack_FreeList(char **list, int count);
 typedef struct PackExport {
     const char *playerExe;      // the player to copy (e.g. GameModule's exeName)
     const char *outDir;         // made if missing; must not be the data folder
-    const char *exeName;        // the exported executable's name (".exe" is added if missing)
+    const char *exeName;        // the exported executable's name (EXE_EXT is added if missing)
     bool embed;                 // the pack goes inside the executable; else PACK_FILE next to it
-    bool hideConsole;           // the executable opens no console window (Windows)
+    bool hideConsole;           // the executable opens no console window (Windows; other systems open none)
 } PackExport;
 // Exports the current project as a game: copies the player as outDir/exeName and packs the files of
 // Pack_ListDataFiles. On failure err says why.

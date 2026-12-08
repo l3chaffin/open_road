@@ -1,6 +1,8 @@
-# Builds the engine, player and editor and runs the tests on Windows, twice:
+# Builds the engine, player and editor and runs the tests on Windows (twice), Linux and macOS:
 #   tests      a normal build (make, make test)
 #   sanitizers make test SAN=address: AddressSanitizer + undefined behaviour checks (clang)
+#   linux      gcc, the tests in a virtual X display (xvfb) with Mesa's software OpenGL
+#   macos      clang, builds everything and runs the tests that need no window
 # GitHub's runners have no GPU: the tests draw with Mesa's software OpenGL (llvmpipe), whose
 # opengl32.dll is copied next to the test programs (Windows would load System32's first).
 #
@@ -114,4 +116,89 @@ jobs:
           path: |
             build/**/tests/*.log
             build/**/tests/logs/
+          if-no-files-found: ignore
+
+  # Linux: the same build and tests with gcc, drawn with Mesa's software OpenGL in a virtual X display
+  linux:
+    name: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git xvfb libgl1-mesa-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxi-dev libasound2-dev
+
+      - name: Build raylib
+        run: |
+          git clone --depth 1 --branch "$RAYLIB_VERSION" https://github.com/raysan5/raylib.git "$HOME/raylib"
+          make -C "$HOME/raylib/src" PLATFORM=PLATFORM_DESKTOP -j4
+
+      - name: Settings
+        run: |
+          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
+          all=$(make -s list-tests)
+          tests=""
+          for t in $all; do case " $CI_SKIP " in *" $t "*) ;; *) tests="$tests $t";; esac; done
+          echo "CI_TESTS=$tests" >> "$GITHUB_ENV"
+
+      - name: Build player and editor
+        run: make -j4
+
+      - name: Sample models
+        run: xvfb-run -a make models -j4
+
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" make test TESTS="$CI_TESTS" -j4
+
+      - name: Keep the test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-linux
+          path: |
+            build/tests/*.log
+            build/tests/logs/
+          if-no-files-found: ignore
+
+  # macOS: builds everything with clang; runs the test that needs no window (the runners have no display)
+  macos:
+    name: macos
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build raylib
+        run: |
+          git clone --depth 1 --branch "$RAYLIB_VERSION" https://github.com/raysan5/raylib.git "$HOME/raylib"
+          make -C "$HOME/raylib/src" PLATFORM=PLATFORM_DESKTOP -j4
+
+      - name: Build player and editor
+        run: make -j4
+
+      - name: Sample models
+        run: make models -j4
+
+      - name: Build the tests
+        run: |
+          all=$(make -s list-tests)
+          tests=""
+          for t in $all; do case " $CI_SKIP memory " in *" $t "*) ;; *) tests="$tests $t";; esac; done
+          make -j4 $(for t in $tests; do echo "build/tests/${t}_test"; done)
+
+      - name: Test
+        run: make test TESTS="crash"
+
+      - name: Keep the test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-macos
+          path: |
+            build/tests/*.log
+            build/tests/logs/
           if-no-files-found: ignore

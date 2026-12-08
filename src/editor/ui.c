@@ -48,9 +48,16 @@ static float DpiScale(void) { return fmaxf(GetWindowScaleDPI().x, 1.0f); }
 // Rasterize glyphs at the physical pixel size (at least 2x) so text stays sharp on high-DPI displays
 static void LoadFonts(float scale)
 {
-    const char *paths[] = { "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf" };
+    // the system's UI font: Windows, macOS, then the common Linux ones (raylib's own font if none is found)
+    const char *paths[] = {
+        "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    };
     float raster = fmaxf(scale, 2.0f);
-    for (int p = 0; p < 2 && !fontsLoaded; p++)
+    for (int p = 0; p < (int)(sizeof(paths)/sizeof(paths[0])) && !fontsLoaded; p++)
     {
         if (!FileExists(paths[p])) continue;
         for (int i = 0; i < 3; i++)

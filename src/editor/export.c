@@ -64,7 +64,7 @@ static void DoExport(void)
         Log(LOG_ERR_C, "Export failed: %s", err);
         return;
     }
-    const char *exe = TextFormat("%s%s", exeName, IsFileExtension(exeName, ".exe") ? "" : ".exe");
+    const char *exe = TextFormat("%s%s", exeName, (!EXE_EXT[0] || IsFileExtension(exeName, EXE_EXT)) ? "" : EXE_EXT);
     double mb = 1024.0*1024.0;
     snprintf(status, sizeof(status), "Exported %d files (%.1f MB, packed %.1f MB) %s %s.", st.files, st.bytes/mb, st.packed/mb,
              embed ? "inside" : "next to", exe);
@@ -76,10 +76,7 @@ static void DoExport(void)
 
 static void OpenFolder(void)
 {
-    char win[PROJECT_DIR_MAX];
-    snprintf(win, sizeof(win), "%s", outDir);
-    for (char *s = win; *s; s++) if (*s == '/') *s = '\\';
-    system(TextFormat("start \"\" \"%s\"", win));
+    if (!Os_OpenPath(outDir)) Log(LOG_ERR_C, "Could not open %s.", outDir);
 }
 
 void DrawExportDialog(void)
@@ -103,18 +100,20 @@ void DrawExportDialog(void)
     if (UI_TextField(0x9600, (Rectangle){ x + lw, y, w - lw, 28 }, outDir, sizeof(outDir), "folder for the game")) { exported = false; CountFiles(); }
     y += 36;
     UI_TextIn("Executable", (Rectangle){ x, y + 5, lw, 18 }, 15, COL_TEXT, 0);
-    float ew = UI_TextWidth(".exe", 15) + 6;
+    float ew = EXE_EXT[0] ? UI_TextWidth(EXE_EXT, 15) + 6 : 0;
     UI_TextField(0x9601, (Rectangle){ x + lw, y, w - lw - ew, 28 }, exeName, sizeof(exeName), "name");
-    UI_Text(".exe", x + w - ew + 6, y + 5, 15, COL_DIM);
+    if (EXE_EXT[0]) UI_Text(EXE_EXT, x + w - ew + 6, y + 5, 15, COL_DIM);
     y += 40;
 
     UI_Checkbox(0x9602, (Rectangle){ x, y, 20, 20 }, &embed);
     UI_TextIn(embed ? "Pack the data inside the executable (one file to ship)" : TextFormat("Pack the data in %s next to the executable", PACK_FILE),
               (Rectangle){ x + 28, y + 2, w - 28, 18 }, 15, COL_TEXT, 0);
     y += 28;
+#ifdef _WIN32
     UI_Checkbox(0x9603, (Rectangle){ x, y, 20, 20 }, &hideConsole);
     UI_TextIn("No console window", (Rectangle){ x + 28, y + 2, w - 28, 18 }, 15, COL_TEXT, 0);
-    y += 32;
+#endif
+    y += 32;                    // other systems open no console window: the row stays empty there
 
     UI_TextIn(TextFormat("%d files from %s (screenshots, saves, backups and dot-folders are left out).", fileCount, Data_Dir()),
               (Rectangle){ x, y, w, 18 }, 13, COL_DIM, 0);

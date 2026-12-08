@@ -21,15 +21,13 @@ static char choiceMenuShown[MAX_CHOICE_MENU][OBJ_NAME];     // the choices of th
 static const char *choiceMenuNames[MAX_CHOICE_MENU + 1];
 static int choiceMenuCount = 0, choiceMenuPid = -1, choiceMenuObj = -1;
 
-// Opens a file in the data folder with the program Windows associates with it (e.g. a text editor for .lua)
+// Opens a file in the data folder with the program the system associates with it (e.g. a text editor for .lua)
 void OpenDataFile(const char *path)
 {
     char full[DATA_PATH_MAX];
     snprintf(full, sizeof(full), "%s/%s", Data_Dir(), path);
     if (!FileExists(full)) { Log(LOG_ERR_C, "%s not found.", full); return; }
-    if (strpbrk(full, "\"%^")) { Log(LOG_ERR_C, "Cannot open %s: unusual characters in the name.", full); return; }
-    for (char *s = full; *s; s++) if (*s == '/') *s = '\\';
-    system(TextFormat("start \"\" \"%s\"", full));
+    if (!Os_OpenPath(full)) { Log(LOG_ERR_C, "Could not open %s.", full); return; }
     Log(LOG_INFO_C, "Opened %s", full);
 }
 
