@@ -409,10 +409,11 @@ void Anim_Update(float dt)
         if (!states[id] && !session) continue;      // shown at time 0 until something plays it
         AnimState *st = State(id);
         if (!st) continue;
-        float step = dt*ad->speed;
+        float ndt = dt*Time_NodeScale(id);          // the node's own time (slow motion, frozen nodes)
+        float step = ndt*ad->speed;
         if (st->prevClip >= 0 && st->fadeLeft > 0)
         {
-            st->fadeLeft -= dt;
+            st->fadeLeft -= ndt;
             st->prevTime = WrapTime(st->prevTime + step, ClipLength(st->res, st->prevClip), st->prevLoop);
             if (st->fadeLeft <= 0) { st->prevClip = -1; st->fadeLeft = 0; }
             st->poseDirty = true;

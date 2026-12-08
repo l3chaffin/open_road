@@ -96,6 +96,28 @@ void Particles_FreeTextures(void);
 // save.c: adds the "save" table to a play session's Lua state
 void Save_OpenLua(struct lua_State *S);
 
+// debug.c: the "draw" and "profiler" tables of a play session's Lua state
+void DebugDraw_OpenLua(struct lua_State *S);
+
+// render.c: light probe volumes for the lit shader (probes.c bakes and loads them)
+typedef struct RenderProbe {
+    unsigned int tex;           // Render_LoadTexture3D: dims[0] x dims[1] x (dims[2]*9), coefficient k in z slices k*dims[2]...
+    Vector3 origin, step;       // world position of probe (0, 0, 0), and of the next probe along each axis
+    int dims[3];
+    float scale;                // multiplies the stored light (intensity, and the frame's pre-exposure)
+    float bias;                 // meters the lookup moves along the surface normal
+} RenderProbe;
+unsigned int Render_LoadTexture3D(const float *rgb, int w, int h, int d);  // RGB floats in, RGB16F, linear filtering; 0 on failure
+void Render_UnloadTexture3D(unsigned int id);
+void Render_SetProbes(const RenderProbe *p, int n);    // used by the main passes from now on (n 0: none)
+int Render_ProbeCount(void);
+// Main passes into rt write linear light (no tone curve) over all of rt, ignoring Render_SetViewport
+void Render_CaptureBegin(RenderTexture2D rt);
+void Render_CaptureEnd(void);
+
+// probes.c: the "probes" table of a play session's Lua state
+void Probes_OpenLua(struct lua_State *S);
+
 // ui_draw.c, ui_layout.c: a widget's text size in pixels (before UI scaling): its own, else the layout's, else 20
 static inline float UiWidget_TextSize(const UiLayout *l, const UiWidget *w)
 {

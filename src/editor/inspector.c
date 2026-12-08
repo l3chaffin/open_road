@@ -461,6 +461,13 @@ void DrawInspector(Rectangle r)
             *seed = GetRandomValue((int)seedProp->min, (int)seedProp->max);
         cy += 36;
     }
+    // Light probe volumes are baked from here (all of the scene's at once: their light bounces between them)
+    if (PROBE_VOLUME_DATA(o))
+    {
+        if (UI_Button(0x6102, (Rectangle){ area.x + 12, cy + 4, area.width - 24, 26 }, "Bake Light Probes", false) && !playing)
+            bakeProbesRequested = true;
+        cy += 36;
+    }
     // A collider can be fitted around the node's geometry (one undo step, like any property edit)
     if (COLLIDER_DATA(o))
     {

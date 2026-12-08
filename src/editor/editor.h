@@ -137,6 +137,7 @@ extern bool freelook, orbiting;
 extern float previewHour;
 extern bool previewFollow;
 extern bool playing;
+extern bool bakeProbesRequested;     // inspector.c asks, editor.c bakes the scene's light probes before the next frame draws
 extern bool quitRequested, quitNow;
 extern bool animPreview;    // Animators with Play On Start play in the viewport (an animation session)
 extern bool showBones;       // draw the skeletons of animated models in the selection
@@ -215,6 +216,7 @@ void GizmoCancel(void);
 void DrawGizmo(void);
 void DrawSelectionBox(int id, Color c);
 void DrawColliders(int id);
+void DrawProbeVolume(int id);     // the selected light probe volume's box and probes
 void DrawSkeletons(int id);
 
 // icons.c

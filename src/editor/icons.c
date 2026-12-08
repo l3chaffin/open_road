@@ -144,8 +144,8 @@ void Icon(int k, Vector2 c, float s, Color col)
 }
 
 // Class icons: classes name an icon (ClassInfo.icon); these are the shapes the editor knows
-enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_COUNT };
-static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles" };
+enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_COUNT };
+static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes" };
 
 static int IconIndex(const char *name)
 {
@@ -261,6 +261,14 @@ static void NamedIcon(const char *name, Vector2 c, float s)
             DrawCircleV((Vector2){ c.x - s*0.15f, c.y - s*0.55f }, s*0.18f, (Color){ 255, 225, 150, 255 });
             DrawCircleV((Vector2){ c.x + s*0.7f, c.y - s*0.75f }, s*0.13f, (Color){ 255, 225, 150, 255 });
             DrawCircleV((Vector2){ c.x - s*0.8f, c.y - s*0.7f }, s*0.11f, (Color){ 255, 225, 150, 255 });
+        } break;
+        case CI_PROBES:        // a dashed box with glowing probe dots (a light probe volume)
+        {
+            Color edge = { 200, 190, 250, 255 }, dot = { 255, 230, 150, 255 };
+            DrawRectangleLinesEx((Rectangle){ c.x - s*0.95f, c.y - s*0.95f, s*1.9f, s*1.9f }, 1.5f, edge);
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    DrawCircleV((Vector2){ c.x + (i - 1)*s*0.55f, c.y + (j - 1)*s*0.55f }, s*(i == 1 && j == 1 ? 0.24f : 0.16f), dot);
         } break;
         case CI_CAR:
             DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.2f, s*2, s*0.7f }, 0.4f, 4, (Color){ 240, 90, 90, 255 });

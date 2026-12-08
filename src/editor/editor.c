@@ -43,6 +43,21 @@ float previewHour = 16.3f;
 bool previewFollow = true;
 
 bool playing = false;
+bool bakeProbesRequested = false;
+
+// Bakes every visible light probe volume of the scene in the light of the editor's preview hour
+static void BakeProbes(void)
+{
+    Log(LOG_INFO_C, "Baking light probes at %02d:%02d...", (int)previewHour, (int)((previewHour - (int)previewHour)*60));
+    Env env = Play_SkyEnv(previewHour);
+    ProbeBakeStats st;
+    char err[256];
+    if (!Probes_Bake(&env, -1, &st, err, sizeof(err))) { Log(LOG_ERR_C, "Light probes were not baked: %s", err); return; }
+    snprintf(trackLabel, sizeof(trackLabel), "Bake Light Probes");
+    dirty = true;                       // the volumes' Baked Data paths changed (the scene must be saved to keep them)
+    Log(LOG_OK_C, "Baked %d light probe volume%s (%d probes) in %.1f s. Save the scene to keep the links to the files.",
+        st.volumes, st.volumes == 1 ? "" : "s", st.probes, st.seconds);
+}
 bool quitRequested = false, quitNow = false;
 bool animPreview = false;    // Animators with Play On Start play in the viewport (an animation session)
 bool showBones = true;       // draw the skeletons of animated models in the selection
@@ -236,6 +251,7 @@ int main(int argc, char **argv)
         // nothing move, and the engine treats a node as moving only when it moves in two syncs in a
         // row: moving nodes would then stay in their static chunks, rebuilt every frame.
         if (!playing) { Anim_Update(dt); Particles_Update(dt); Scene_Sync(); }    // previews (the play session updates its own animations and particles)
+        if (bakeProbesRequested) { bakeProbesRequested = false; if (!playing) BakeProbes(); }   // renders offscreen: outside BeginDrawing
 
         BeginDrawing();
         ClearBackground(COL_BG);

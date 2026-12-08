@@ -117,6 +117,7 @@ static int locSsaoTexel, locSsaoTanHalf, locSsaoNearFar, locSsaoRadius, locSsaoI
 static int locBlurTexel, locBlurNearFar, locBlurDepth;
 static int locDownTexel, locDownFirst, locDownExposure, locDownThreshold, locUpTexel, locUpSpread, locUpCurrent;
 static int locBrdfSize, locSkySize, locSkyTop, locSkyHorizon;
+static int locProbeCount, locProbeTex[MAX_PROBE_VOLUMES], locProbeOrigin, locProbeStep, locProbeDims, locProbeScale, locProbeBias;
 // SetMat: the surface of DrawPart and of material 0 (the look builders and shapes have had all along)
 static float shimRoughness = 0.58f, shimSpecular = 0.67f;
 static Vector3 shimEmissive;
@@ -126,6 +127,10 @@ static Texture2D brdfTex, skyTex;
 static unsigned int brdfFbo, skyFbo;
 static Vector3 skyTopMade = { -1, -1, -1 }, skyHorizonMade;
 #define SHADOW_SLOT 11                  // a texture unit no material map uses (DrawMesh binds map i to unit i)
+#define PROBE_SLOT  12                  // light probe volumes: units 12..15
+static RenderProbe probes[MAX_PROBE_VOLUMES];
+static int probeCount = 0;
+static bool captureActive = false;      // Render_CaptureBegin: linear output into the whole target
 static float baseFogDensity = 0.003f;
 static bool in3D = false;           // inside a 3D pass: back faces are culled
 static bool doubleSided = false;    // Render_SetDoubleSided
@@ -1046,6 +1051,10 @@ static void FetchLocations(int i)
         progs[i].sh.locs[SHADER_LOC_MAP_EMISSION] = L("emissiveMap");
         progs[i].sh.locs[SHADER_LOC_MAP_HEIGHT] = L("skySpec");
         progs[i].sh.locs[SHADER_LOC_MAP_BRDF] = L("brdfLut");
+        locProbeCount = L("probeCount");
+        for (int k = 0; k < MAX_PROBE_VOLUMES; k++) locProbeTex[k] = L(TextFormat("probeTex%d", k));
+        locProbeOrigin = L("probeOrigin"); locProbeStep = L("probeStep"); locProbeDims = L("probeDims");
+        locProbeScale = L("probeScale"); locProbeBias = L("probeBias");
         break;
     case PR_DEPTH: locDepthAlphaMode = L("alphaMode"); locDepthAlphaCutoff = L("alphaCutoff"); break;
     case PR_POST:
@@ -1178,6 +1187,7 @@ void Render_Shutdown(void)
     rlUnloadTexture(brdfTex.id); rlUnloadTexture(skyTex.id); UnloadTexture(flatNormal);
     brdfFbo = skyFbo = 0;
     Particles_FreeTextures();
+    Probes_FreeAll();
     Mat_Shutdown();
 }
 
@@ -1292,6 +1302,127 @@ void Render_ShadowEnd(void)
     shadowCur = -1;
 }
 
+// ----------------------------------------------------------------------------
+// Light probe volumes: 3D textures of spherical harmonics (probes.c bakes and loads them). raylib
+// has no 3D textures, so the few GL calls they need are fetched here.
+// ----------------------------------------------------------------------------
+#ifdef _WIN32
+#define GLCALL __stdcall
+#else
+#define GLCALL
+#endif
+#define GL_TEXTURE_3D_ 0x806F
+typedef void (GLCALL *GlBindTexture)(unsigned int, unsigned int);
+typedef void (GLCALL *GlGenTextures)(int, unsigned int *);
+typedef void (GLCALL *GlDeleteTextures)(int, const unsigned int *);
+typedef void (GLCALL *GlTexParameteri)(unsigned int, unsigned int, int);
+typedef void (GLCALL *GlTexImage3D)(unsigned int, int, int, int, int, int, int, unsigned int, unsigned int, const void *);
+typedef void (GLCALL *GlPixelStorei)(unsigned int, int);
+static struct { GlBindTexture bind; GlGenTextures gen; GlDeleteTextures del; GlTexParameteri param; GlTexImage3D image; GlPixelStorei store; } gl3d;
+
+static bool Gl3dReady(void)
+{
+    if (!gl3d.bind)
+    {
+        gl3d.bind = (GlBindTexture)rlGetProcAddress("glBindTexture");
+        gl3d.gen = (GlGenTextures)rlGetProcAddress("glGenTextures");
+        gl3d.del = (GlDeleteTextures)rlGetProcAddress("glDeleteTextures");
+        gl3d.param = (GlTexParameteri)rlGetProcAddress("glTexParameteri");
+        gl3d.image = (GlTexImage3D)rlGetProcAddress("glTexImage3D");
+        gl3d.store = (GlPixelStorei)rlGetProcAddress("glPixelStorei");
+    }
+    return gl3d.bind && gl3d.gen && gl3d.del && gl3d.param && gl3d.image && gl3d.store;
+}
+
+unsigned int Render_LoadTexture3D(const float *rgb, int w, int h, int d)
+{
+    if (!Gl3dReady() || w <= 0 || h <= 0 || d <= 0) return 0;
+    rlDrawRenderBatchActive();
+    unsigned int id = 0;
+    gl3d.gen(1, &id);
+    if (!id) return 0;
+    rlActiveTextureSlot(PROBE_SLOT);
+    gl3d.bind(GL_TEXTURE_3D_, id);
+    gl3d.store(0x0CF5, 4);                          // GL_UNPACK_ALIGNMENT: rows of 3 floats per texel are 4-byte aligned
+    gl3d.image(GL_TEXTURE_3D_, 0, 0x881B, w, h, d, 0, 0x1907, 0x1406, rgb);    // RGB16F from RGB floats
+    gl3d.param(GL_TEXTURE_3D_, 0x2801, 0x2601);     // min filter: linear
+    gl3d.param(GL_TEXTURE_3D_, 0x2800, 0x2601);     // mag filter: linear
+    gl3d.param(GL_TEXTURE_3D_, 0x2802, 0x812F);     // wrap s, t, r: clamp to edge
+    gl3d.param(GL_TEXTURE_3D_, 0x2803, 0x812F);
+    gl3d.param(GL_TEXTURE_3D_, 0x8072, 0x812F);
+    gl3d.bind(GL_TEXTURE_3D_, 0);
+    rlActiveTextureSlot(0);
+    return id;
+}
+
+void Render_UnloadTexture3D(unsigned int id)
+{
+    if (!id || !Gl3dReady()) return;
+    for (int i = 0; i < probeCount; i++) if (probes[i].tex == id) probes[i].tex = 0;
+    gl3d.del(1, &id);
+}
+
+void Render_SetProbes(const RenderProbe *p, int n)
+{
+    probeCount = (p && n > 0) ? (n > MAX_PROBE_VOLUMES ? MAX_PROBE_VOLUMES : n) : 0;
+    for (int i = 0; i < probeCount; i++) probes[i] = p[i];
+}
+
+int Render_ProbeCount(void) { return probeCount; }
+
+// The lit shader's probe uniforms and textures (the shader is enabled). The samplers always point
+// at their own units, even with no volumes: a sampler3D on a unit a sampler2D also uses is an error.
+static void BindProbes(void)
+{
+    int n = 0;
+    Vector3 origin[MAX_PROBE_VOLUMES] = { 0 }, step[MAX_PROBE_VOLUMES] = { 0 }, dims[MAX_PROBE_VOLUMES] = { 0 };
+    float scale[MAX_PROBE_VOLUMES] = { 0 }, bias[MAX_PROBE_VOLUMES] = { 0 };
+    bool gl = Gl3dReady();
+    for (int i = 0; i < MAX_PROBE_VOLUMES; i++)
+    {
+        int unit = PROBE_SLOT + i;
+        rlSetUniform(locProbeTex[i], &unit, SHADER_UNIFORM_INT, 1);
+        if (i < probeCount && probes[i].tex && gl)
+        {
+            rlActiveTextureSlot(unit);
+            gl3d.bind(GL_TEXTURE_3D_, probes[i].tex);
+            origin[n] = probes[i].origin; step[n] = probes[i].step;
+            dims[n] = (Vector3){ (float)probes[i].dims[0], (float)probes[i].dims[1], (float)probes[i].dims[2] };
+            scale[n] = probes[i].scale; bias[n] = probes[i].bias;
+            n++;
+        }
+    }
+    // the volumes are packed to the front: a volume whose texture is missing leaves no gap
+    rlSetUniform(locProbeCount, &n, SHADER_UNIFORM_INT, 1);
+    rlSetUniform(locProbeOrigin, origin, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
+    rlSetUniform(locProbeStep, step, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
+    rlSetUniform(locProbeDims, dims, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
+    rlSetUniform(locProbeScale, scale, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
+    rlSetUniform(locProbeBias, bias, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
+}
+
+static void UnbindProbes(void)
+{
+    if (!Gl3dReady()) return;
+    for (int i = 0; i < probeCount; i++)
+    {
+        rlActiveTextureSlot(PROBE_SLOT + i);
+        gl3d.bind(GL_TEXTURE_3D_, 0);
+    }
+}
+
+void Render_CaptureBegin(RenderTexture2D rt)
+{
+    Render_BeginTarget(rt);
+    captureActive = true;
+}
+
+void Render_CaptureEnd(void)
+{
+    captureActive = false;
+    Render_EndTarget();
+}
+
 void Render_MainBegin(Camera3D cam, const Env *env)
 {
     UpdateSkyTable(env);
@@ -1318,7 +1449,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     baseFogDensity = env->fogDensity;
     SetShaderValue(litShader, locFogDensity, &baseFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(litShader, locTime, &env->time, SHADER_UNIFORM_FLOAT);
-    int linear = hdrActive ? 1 : 0;
+    int linear = (hdrActive || captureActive) ? 1 : 0;
     SetShaderValue(litShader, locOutputLinear, &linear, SHADER_UNIFORM_INT);
     int falloff = env->physical ? 1 : 0;
     SetShaderValue(litShader, locPhysicalFalloff, &falloff, SHADER_UNIFORM_INT);
@@ -1343,6 +1474,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     rlActiveTextureSlot(slot);
     rlEnableTexture(shadowRT.depth.id);
     rlSetUniform(locShadowMap, &slot, SHADER_UNIFORM_INT, 1);
+    BindProbes();
     rlActiveTextureSlot(0);
 
     // Equivalent of BeginMode3D, but rendering into an arbitrary screen rectangle
@@ -1350,7 +1482,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     // Into the HDR view's target: all of it; the host's target (Render_BeginTarget): its own pixels;
     // else the screen, in scaled units
     float fw = boundSet ? (float)bound.texture.width : (float)GetScreenWidth(), fh = boundSet ? (float)bound.texture.height : (float)GetScreenHeight();
-    Rectangle r = (vpSet && !hdrActive) ? vpRect : (Rectangle){ 0, 0, fw, fh };
+    Rectangle r = (vpSet && !hdrActive && !captureActive) ? vpRect : (Rectangle){ 0, 0, fw, fh };
     float sx = boundSet ? 1.0f : (float)GetRenderWidth()/GetScreenWidth(), sy = boundSet ? 1.0f : (float)GetRenderHeight()/GetScreenHeight();
     float bh = boundSet ? fh : (float)GetRenderHeight();      // the bound framebuffer's height in pixels
     rlViewport((int)(r.x*sx), (int)(bh - (r.y + r.height)*sy), (int)(r.width*sx), (int)(r.height*sy));
@@ -1452,6 +1584,7 @@ void Render_MainEnd(void)
     else rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
     rlActiveTextureSlot(SHADOW_SLOT);
     rlDisableTexture();
+    UnbindProbes();
     rlActiveTextureSlot(0);
 }
 

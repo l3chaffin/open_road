@@ -427,8 +427,8 @@ void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId);
 #define MAX_COMPONENT_TYPES  64
 #define MAX_COMPONENTS       8      // per object
 
-enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -1114,6 +1114,83 @@ bool Script_NewBuildFile(const char *path);  // write a starter build script (fo
 // node scripts. Errors are reported like script errors. Returns false on an error.
 bool Script_RunGenerator(const char *path);
 
+// Tasks and tweens (script_tasks.c): Lua coroutines the session resumes each update, after on_update.
+//   task.start(fn, ...)       runs fn(...) now, until it waits; returns a task handle
+//   wait(seconds)             inside a task: pauses for game seconds (time scale applies)
+//   wait(handle)              until a task or tween is done;  wait() / wait_frames(n): the next update(s)
+//   wait_real(seconds)        real seconds (ignores the time scale: hit-stop, pause screens)
+//   wait_until(fn)            until fn() returns true (checked once per update)
+//   after(seconds, fn), every(seconds, fn)    timers (game seconds); return handles
+//   tween(target, key, to, seconds [, ease])  eases target[key] (a number, vec3 or color) to `to`
+//   handle:cancel(), handle:done()            stop it; whether it finished or was stopped
+//   ease.<name>(t)            the easing curves: linear, in_quad, out_quad, in_out_quad, in_cubic, out_cubic,
+//                             in_out_cubic, in_sine, out_sine, in_out_sine, out_back, out_elastic, out_bounce
+// A task started inside a node's hook belongs to that node (and stops with it, or when its script
+// stops on an error); task.start from a layout script or the top level belongs to no node. Tasks
+// of a node run on that node's time (Time_NodeScale). An error stops the task and is reported.
+int Script_TaskCount(void);                  // tasks and tweens alive in the session
+
+// ----------------------------------------------------------------------------
+// Time scale (script.c): slow motion, hit-stop and freezing parts of the scene in play sessions.
+// The session's game time runs at Time_Scale(); a node's own time also runs at the scale of it and
+// its ancestors (Time_SetNodeScale). on_update's dt, tasks, animation and particles of a node use its
+// time; physics and the time of day use the session's. Everything resets to 1 at Script_Begin.
+// Lua: time.scale(), time.set_scale(s), time.node_scale(node) (its own setting),
+//      time.set_node_scale(node, s), time.hit_stop(seconds [, scale]), time.game(), time.now(),
+//      time.dt() (this update's game dt), time.real_dt()
+// ----------------------------------------------------------------------------
+void Time_SetScale(float s);                 // clamped to 0..100
+float Time_Scale(void);                      // the session scale times a running hit-stop's
+// For real seconds the session runs at scale (0 freezes); a later hit-stop replaces a running one
+void Time_HitStop(float seconds, float scale);
+void Time_SetNodeScale(int id, float s);     // clamped to 0..100; 1 removes the setting
+float Time_OwnNodeScale(int id);             // the node's own setting (1 if none)
+float Time_NodeScale(int id);                // the product over the node and its ancestors (not the session's)
+double Time_Game(void);                      // game seconds since Script_Begin (the scale applies)
+
+// ----------------------------------------------------------------------------
+// Debug drawing and the profiler (debug.c)
+//
+// Debug shapes are drawn over the 3D view by Play_RenderView (depth tested, unlit) for `seconds`
+// (0: one frame), and text at a 3D point by DebugDraw_RenderText. They work in and out of play.
+// Lua: draw.line(a, b [, color [, seconds]]), draw.ray(origin, dir [, ...]), draw.sphere(center, r [, ...]),
+//      draw.box(center, size [, ...]), draw.point(p [, ...]), draw.text(p, text [, ...]),
+//      draw.colliders(on) (wireframes of every collider; F4 toggles it while playing)
+// The profiler times named zones each frame (CPU milliseconds, averaged) and shows them with the
+// frame time, draw calls, scripts, tasks, bodies, particles and Lua memory: F3 while playing.
+// Lua: profiler.show([on]) (no argument: toggle), profiler.begin(name), profiler.finish()
+// ----------------------------------------------------------------------------
+void DebugDraw_Line(Vector3 a, Vector3 b, Color c, float seconds);
+void DebugDraw_Sphere(Vector3 center, float radius, Color c, float seconds);
+void DebugDraw_Box(Vector3 center, Vector3 size, Color c, float seconds);
+void DebugDraw_Text(Vector3 at, const char *text, Color c, float seconds);
+void DebugDraw_Colliders(bool on);
+bool DebugDraw_CollidersOn(void);
+int DebugDraw_Count(void);                   // shapes and texts waiting to be drawn or still showing
+void DebugDraw_Tick(float dt);               // ages the shapes: those that have been drawn and run out go
+void DebugDraw_Clear(void);
+void DebugDraw_Render(void);                 // inside Render_MainBegin / End (Play_RenderView calls it)
+void DebugDraw_RenderText(Camera3D cam, Rectangle view);    // after the 3D view, in screen units
+
+#define PROFILE_ZONES 32
+typedef struct ProfileZone {
+    char name[24];
+    double ms;                  // milliseconds this frame (zones of the same name add up)
+    double avg;                 // smoothed over about half a second
+    int depth;                  // nesting depth when it was opened
+} ProfileZone;
+void Profile_Begin(const char *name);        // zones nest; a zone ends with Profile_End
+void Profile_End(void);
+void Profile_FrameEnd(void);                 // closes the frame: averages, then clears this frame's times
+int Profile_Zones(const ProfileZone **out);  // the zones seen so far (they stay listed once seen)
+double Profile_ZoneAvg(const char *name);    // smoothed milliseconds of a zone, 0 if never seen
+void Profile_Show(bool on);
+bool Profile_Shown(void);
+void Profile_Draw(Rectangle view);           // the overlay (when shown), in screen units
+void Profile_ScriptTime(int fileIndex, double ms);          // script.c: time spent in a script file's hooks
+// The script files that took the most time (smoothed ms), up to max; names point into the engine
+int Profile_TopScripts(const char **names, double *ms, int max);
+
 // The ProceduralMesh component (COMP_PROC_MESH) and class (CLS_PROC_MESH): geometry made by the
 // build(node, mesh) function of a Lua file, in the editor and in the game. The file's `params`
 // table declares parameters; they are stored here, edited in the Inspector, saved like other
@@ -1202,6 +1279,53 @@ typedef struct EnvironmentData {
     float cloudSpread;          // radius in meters
 } EnvironmentData;
 #define ENVIRONMENT_DATA(o) OBJ_COMP(o, COMP_ENVIRONMENT, EnvironmentData)
+
+// ----------------------------------------------------------------------------
+// Light probes (probes.c): baked indirect light (global illumination) for the lit shader
+//
+// A LightProbeVolume node (CLS_PROBE_VOLUME, component COMP_PROBE_VOLUME) is a box of probes around
+// it, axis aligned (the node's rotation and scale do not apply). Baking renders the scene around
+// each probe (the sun with shadows, lights, emissive parts and the sky) and keeps it as spherical
+// harmonics (9 colors per probe); each bounce bakes again with the previous bounce's light on the
+// surfaces. Surfaces inside a volume - static and moving alike - then take their ambient light from
+// the probes instead of the sky's hemisphere, and their sky reflections dim with it. The result is
+// saved to the volume's .probes file (in probes/), loaded by Play_RenderView. The light is baked for
+// one time of day; Intensity scales it.
+// ----------------------------------------------------------------------------
+#define MAX_PROBE_VOLUMES 4         // volumes the shader uses at once (the nearest to the camera)
+#define PROBE_AXIS_MAX    48        // probes along one axis of a volume
+#define PROBE_MAX         16384     // probes in one volume
+#define PROBE_CAPTURE     32        // pixels across each of the six views a probe renders
+extern const char *const Probes_Extensions[1];  // ".probes"
+
+typedef struct ProbeVolumeData {
+    Vector3 size;               // the box's full extents, centered on the node (world axes)
+    float spacing;              // meters between probes (each axis gets at least 2)
+    int bounces;                // 1..4
+    float intensity;            // multiplies the baked light (1 = as baked)
+    float normalBias;           // fraction of the spacing a lookup moves out along the surface normal (less light leaking through walls)
+    char data[OBJ_NAME];        // the baked .probes file (Probes_Bake fills it in)
+} ProbeVolumeData;
+#define PROBE_VOLUME_DATA(o) OBJ_COMP(o, COMP_PROBE_VOLUME, ProbeVolumeData)
+
+typedef struct ProbeBakeStats {
+    int volumes, probes;        // baked
+    double seconds;
+} ProbeBakeStats;
+
+// The probe grid of a volume: dims probes per axis, origin the first probe, step between probes. False if it has too many.
+bool Probes_Grid(Vector3 center, const ProbeVolumeData *d, int dims[3], Vector3 *origin, Vector3 *step);
+// Bakes the visible volumes of the scene (only == -1), or the volume node only, in the light of env (the sun,
+// sky, ambient and fog; the scene's Light nodes are added per probe). Writes each volume's file and sets its
+// data path. Call outside BeginDrawing / EndDrawing. False and err on failure (nothing is written then).
+bool Probes_Bake(const Env *env, int only, ProbeBakeStats *stats, char *err, int errSize);
+// Loads changed volume files and gives the renderer the volumes nearest viewPos (Play_RenderView calls it)
+void Probes_Prepare(const Env *env, Vector3 viewPos);
+// The baked light at p for a surface facing n (normalized; Vector3Zero: the average over all directions),
+// in the units of Env colors without pre-exposure; false outside every loaded volume. Lua: probes.sample(p [, n]).
+bool Probes_Sample(Vector3 p, Vector3 n, Vector3 *out);
+void Probes_FreeAll(void);                       // GPU textures and loaded data (Render_Shutdown calls it)
+int Probes_LoadedCount(void);                    // volume files loaded
 
 float Noise_Value(float x, float z);             // smooth value noise, -1..1, features about 1 unit apart
 float Noise_Fbm(float x, float z, int octaves);  // Noise_Value summed over octaves (frequency x2.03, amplitude x0.5), about -1..1
@@ -1477,7 +1601,7 @@ typedef struct PlaySession {
 
 Env Play_SkyEnv(float hour);                         // sun, sky, ambient and fog for the hour
 // Cascaded shadow pass + sky + the lit scene into the given screen rectangle. The Light nodes
-// nearest lightCenter (within 160 units) light it.
+// nearest lightCenter (within 160 units) light it, the scene's baked light probes (Probes_Prepare) too.
 void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter);
 void Play_Init(void);                                // adds the "game" Lua functions (once)
 void Play_DefaultScene(void);                        // replaces the scene with a small sample world

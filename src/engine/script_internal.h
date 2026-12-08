@@ -67,6 +67,17 @@ int Script_RunFileIn(lua_State *S, const char *path, char *err, int errSize);
 void Script_OpenApi(lua_State *S, bool build);
 void Script_SetFuncs(lua_State *S, const char *table, const luaL_Reg *fns);   // adds fns to global table (made if missing)
 
+extern int scriptHookOwner;         // the node whose hook is running (a new task belongs to it), -1 if none
+bool Script_InstanceAlive(int id);  // the node's script runs (started, not stopped by an error)
+int Script_InstanceFile(int id);    // its script file's index, -1 if none
+
+// script_tasks.c
+void Script_OpenTaskApi(lua_State *S);              // tasks, timers, tweens, ease; the time scale functions
+void Script_TasksUpdate(lua_State *S, float dt, float realDt);  // resume the tasks whose wait is over
+void Script_TasksEnd(void);                         // the session state closes
+void Time_Reset(void);                              // every scale back to 1, game time 0
+float Time_Advance(float realDt);                   // once per update: the session's game dt
+
 // script_api.c
 Color Script_ToColor(lua_State *S, int idx);
 float Script_CheckPositive(lua_State *S, int idx, const char *what);   // a number > 0, or a Lua error naming what

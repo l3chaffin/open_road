@@ -272,7 +272,7 @@ void Particles_Update(float dt)
             if (!e) continue;
             if (d->autoplay || !session) StartCycle(e, d, Scene_World(id));
         }
-        UpdateEmitter(e, d, dt);
+        UpdateEmitter(e, d, dt*Time_NodeScale(id));     // the node's own time (slow motion, frozen nodes)
     }
 }
 

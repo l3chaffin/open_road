@@ -29,6 +29,8 @@ static int budget = 0;
 static char lastError[256] = "";
 static double lastErrorTime = 0;
 
+int scriptHookOwner = -1;
+
 static struct { char table[32], name[32]; ScriptFn fn; } extraFns[MAX_SCRIPT_FNS];
 static int extraCount = 0;
 static void (*logFn)(int level, const char *text) = NULL;
@@ -239,7 +241,13 @@ static void CallHook(int id, const char *fn, int nargs)
     lua_rawgeti(L, LUA_REGISTRYINDEX, in->self);
     lua_insert(L, -1 - nargs);                        // fn, self, args...
     char err[256];
-    if (!Script_PCall(L, 1 + nargs, err, sizeof(err)))
+    int prevOwner = scriptHookOwner;
+    scriptHookOwner = id;                             // tasks started in the hook belong to the node
+    double t0 = GetTime();
+    bool ok = Script_PCall(L, 1 + nargs, err, sizeof(err));
+    Profile_ScriptTime(in->file, (GetTime() - t0)*1000.0);
+    scriptHookOwner = prevOwner;
+    if (!ok)
     {
         in->failed = true;
         const Object *o = Scene_Get(id);
@@ -250,6 +258,13 @@ static void CallHook(int id, const char *fn, int nargs)
         Script_ReportError(in->file, msg);
     }
 }
+
+bool Script_InstanceAlive(int id)
+{
+    return L && id >= 0 && id < MAX_OBJECTS && inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id);
+}
+
+int Script_InstanceFile(int id) { return (id >= 0 && id < MAX_OBJECTS && inst[id].used) ? inst[id].file : -1; }
 
 void Script_CallHookString(int id, const char *hook, const char *arg)
 {
@@ -319,7 +334,10 @@ void Script_OpenApi(lua_State *S, bool build)
     Save_OpenLua(S);
     Anim_OpenLua(S);
     Particles_OpenLua(S);
+    Probes_OpenLua(S);
     UiRun_OpenLua(S);
+    Script_OpenTaskApi(S);
+    DebugDraw_OpenLua(S);
     for (int i = 0; i < extraCount; i++)
     {
         luaL_Reg r[2] = { { extraFns[i].name, extraFns[i].fn }, { NULL, NULL } };
@@ -339,6 +357,8 @@ void Script_Begin(void)
     Script_End();
     L = luaL_newstate();
     if (!L) { TraceLog(LOG_ERROR, "SCRIPT: cannot create a Lua state"); return; }
+    Time_Reset();
+    scriptHookOwner = -1;
     Script_OpenApi(L, false);
     memset(inst, 0, sizeof(inst));
     instCount = 0;
@@ -393,8 +413,13 @@ void Script_Update(float dt, bool input)
     scriptInputOn = input && !UiRun_CapturesInput();     // a menu has the keys
     Input_Update();
     ReloadChanged();
+    Profile_Begin("ui");
     UiRun_Update(dt, input);        // layout scripts run even while a menu pauses the game
+    Profile_End();
     if (UiRun_Paused()) { lua_settop(L, 0); return; }
+    float realDt = dt;
+    dt = Time_Advance(realDt);      // the session's game time (time scale, hit-stop)
+    DebugDraw_Tick(dt);
     int cap = Scene_Capacity();
     // Match instances to the scene: new scripted nodes, removed nodes, changed files
     for (int id = 0; id < cap; id++)          // slots are never reused, so ids only grow
@@ -424,13 +449,25 @@ void Script_Update(float dt, bool input)
     // on_start for new instances, then on_update for all (nodes may be deleted by scripts on the way)
     for (int id = 0; id < cap; id++)
         if (inst[id].used && !inst[id].started && !inst[id].failed && Scene_Get(id)) { inst[id].started = true; CallHook(id, "on_start", 0); }
+    Profile_Begin("scripts");
     for (int id = 0; id < cap; id++)
-        if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) { lua_pushnumber(L, dt); CallHook(id, "on_update", 1); }
+        if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) { lua_pushnumber(L, dt*Time_NodeScale(id)); CallHook(id, "on_update", 1); }
     lua_settop(L, 0);
+    Profile_End();
+    Profile_Begin("tasks");
+    Script_TasksUpdate(L, dt, realDt);
+    lua_settop(L, 0);
+    Profile_End();
+    Profile_Begin("physics");
     Physics_Update(dt);             // after the scripts: they may push bodies or move nodes; calls contact hooks
+    Profile_End();
     Audio_Update();                 // after the scripts: autoplay of nodes they created, sounds of nodes they deleted
-    Anim_Update(dt);                // after the scripts: clips they started; calls on_animation_end
+    Profile_Begin("animation");
+    Anim_Update(dt);                // after the scripts: clips they started; calls on_animation_end (each node at its own time scale)
+    Profile_End();
+    Profile_Begin("particles");
     Particles_Update(dt);           // after the scripts: emitters they started, moved or created
+    Profile_End();
 }
 
 void Script_DrawHud(Rectangle view)
@@ -460,11 +497,14 @@ void Script_End(void)
     Physics_End();
     Anim_End();
     Particles_End();
+    Script_TasksEnd();
     lua_close(L);
     L = NULL;
     memset(inst, 0, sizeof(inst));
     instCount = 0;
     for (int i = 0; i < fileCount; i++) scriptFiles[i].env = LUA_NOREF;
+    Time_Reset();
+    scriptHookOwner = -1;
 }
 
 // ----------------------------------------------------------------------------

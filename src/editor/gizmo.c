@@ -355,6 +355,39 @@ void DrawColliders(int id)
     }
 }
 
+// A light probe volume: its box, and a dot at each probe (when there are not too many to read)
+void DrawProbeVolume(int id)
+{
+    const Object *o = Scene_Get(id);
+    const ProbeVolumeData *d = o ? PROBE_VOLUME_DATA(o) : NULL;
+    if (!d) return;
+    int dims[3]; Vector3 origin, step;
+    bool fits = Probes_Grid(Scene_WorldPos(id), d, dims, &origin, &step);
+    Vector3 hi = { origin.x + step.x*(dims[0] - 1), origin.y + step.y*(dims[1] - 1), origin.z + step.z*(dims[2] - 1) };
+    Color edge = fits ? (Color){ 190, 170, 255, 255 } : (Color){ 240, 100, 100, 255 };
+    for (int e = 0; e < 12; e++)        // the 12 edges: along each axis, at the 4 corners of the other two
+    {
+        int axis = e/4, a = (e & 1), b = (e >> 1) & 1;
+        Vector3 p0 = origin, p1;
+        float *c0 = &p0.x;
+        float lo[3] = { origin.x, origin.y, origin.z }, h[3] = { hi.x, hi.y, hi.z };
+        c0[(axis + 1) % 3] = a ? h[(axis + 1) % 3] : lo[(axis + 1) % 3];
+        c0[(axis + 2) % 3] = b ? h[(axis + 2) % 3] : lo[(axis + 2) % 3];
+        p1 = p0;
+        (&p1.x)[axis] = h[axis];
+        Vector2 s0, s1;
+        if (W2S(p0, &s0) && W2S(p1, &s1)) DrawLineEx(s0, s1, 1.5f, edge);
+    }
+    if (!fits || dims[0]*dims[1]*dims[2] > 4000) return;
+    for (int z = 0; z < dims[2]; z++)
+        for (int y = 0; y < dims[1]; y++)
+            for (int x = 0; x < dims[0]; x++)
+            {
+                Vector2 s;
+                if (W2S((Vector3){ origin.x + step.x*x, origin.y + step.y*y, origin.z + step.z*z }, &s)) DrawCircleV(s, 2.0f, (Color){ 255, 225, 140, 200 });
+            }
+}
+
 // The skeletons of the animated models in a node's subtree: a line from each bone to its parent,
 // a dot on each joint (the bones of the selected node brighter)
 void DrawSkeletons(int id)

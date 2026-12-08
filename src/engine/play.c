@@ -98,8 +98,10 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter
         fx = (PostFx){ ed->bloom, ed->bloomIntensity, ed->bloomThreshold, ed->bloomSpread,
                        ed->ssao, ed->ssaoRadius, ed->ssaoIntensity, ed->ssaoSamples, ed->ssaoDistance };
     Render_SetPostFx(&fx);
+    Probes_Prepare(env, cam.position);         // the scene's baked light probe volumes nearest the camera
 
     Rectangle tv = Render_ViewBegin(view);
+    Profile_Begin("render: shadows");
     int cascades = Render_ShadowCascades(cam, view.width/fmaxf(view.height, 1.0f), env->sunDir);
     for (int i = 0; i < cascades; i++)
     {
@@ -107,6 +109,8 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter
         Scene_Draw(cam.position, glow);
         Render_ShadowEnd();
     }
+    Profile_End();
+    Profile_Begin("render: main");
 
     DrawRectangleRec(tv, FromV3(env->skyHorizon));
     DrawRectangleGradientV((int)tv.x, (int)tv.y, (int)tv.width, (int)(tv.height*0.55f), FromV3(env->skyTop), FromV3(env->skyHorizon));
@@ -123,9 +127,13 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter
         Scene_DrawBlended(cam.position);       // alpha blend materials
         Scene_DrawTransparent(env);            // clouds and water
         Particles_Draw(cam);                   // after everything opaque: particles do not write depth
+        DebugDraw_Render();                    // debug shapes and collider wireframes
     }
     Render_MainEnd();
+    Profile_End();
+    Profile_Begin("render: post");
     Render_ViewEnd();
+    Profile_End();
 }
 
 // ----------------------------------------------------------------------------
@@ -245,13 +253,18 @@ void Play_Update(PlaySession *s, float dt, bool input)
         else if (s->uiCursorShown && s->cursorLocked) DisableCursor();  // the menu closed: back to mouse look
         s->uiCursorShown = uiCursor;
     }
+    if (input)
+    {
+        if (IsKeyPressed(KEY_F3)) Profile_Show(!Profile_Shown());               // the profiler overlay
+        if (IsKeyPressed(KEY_F4)) DebugDraw_Colliders(!DebugDraw_CollidersOn());  // collider wireframes
+    }
     if (keys)
     {
         if (IsKeyPressed(KEY_P)) s->timePaused = !s->timePaused;
         if (IsKeyPressed(KEY_RIGHT_BRACKET)) s->timeOfDay += 1.0f;
         if (IsKeyPressed(KEY_LEFT_BRACKET)) s->timeOfDay -= 1.0f;
     }
-    float timeRate = (keys && IsKeyDown(KEY_T)) ? 1.5f : (s->timePaused || paused ? 0.0f : 24.0f/(fmaxf(s->dayMinutes, 0.1f)*60.0f));
+    float timeRate = (keys && IsKeyDown(KEY_T)) ? 1.5f : (s->timePaused || paused ? 0.0f : Time_Scale()*24.0f/(fmaxf(s->dayMinutes, 0.1f)*60.0f));
     s->timeOfDay = fmodf(s->timeOfDay + dt*timeRate + 24.0f, 24.0f);
     int hh = (int)s->timeOfDay, mm = (int)((s->timeOfDay - hh)*60);
     UiVar_SetNum("$hour", s->timeOfDay);
@@ -276,7 +289,9 @@ void Play_Update(PlaySession *s, float dt, bool input)
         else if (!UiRun_CapturesInput()) UiRun_Open(pj->pauseMenu, -1000);   // not over another menu
     }
     if (s->nextScene[0]) SwitchScene(s);
+    Profile_Begin("scene sync");
     Scene_Sync();
+    Profile_End();
 
     // Orbit camera: around the followed node, else a free target moved with WASD (Q/E down/up)
     if (s->follow >= 0 && !Scene_Get(s->follow)) s->follow = -1;
@@ -314,9 +329,10 @@ static void DrawBuiltinHud(const PlaySession *s, int x0, int y0, int sw)
         s->follow >= 0 ? "Mouse look   Wheel zoom" : "WASD move   Q/E down/up   Shift fast",
         s->follow >= 0 ? "" : "Mouse look   Wheel zoom",
         "[ ] change hour   T fast-forward   P pause time",
-        "Tab release mouse   Esc quit",
+        "Tab mouse   Esc quit   F3 profiler   F4 colliders",
     };
-    int panelW = MeasureText(lines[2], 16) + 28;     // widest line
+    int panelW = 0;
+    for (int i = 0; i < 4; i++) panelW = (int)fmaxf((float)panelW, (float)MeasureText(lines[i], 16) + 28);     // the widest line
     DrawRectangle(x0 + 10, y0 + 10, panelW, 100, Fade(BLACK, 0.45f));
     for (int i = 0, y = y0 + 18; i < 4; i++)
     {
@@ -338,6 +354,7 @@ void Play_Render(PlaySession *s, Rectangle v)
 
     int x0 = (int)v.x, y0 = (int)v.y, sw = (int)v.width, sh = (int)v.height;
     if (UiRun_OpenCount() == 0) DrawBuiltinHud(s, x0, y0, sw);
+    DebugDraw_RenderText(s->cam, v);            // draw.text labels
     Script_DrawHud(v);
     UiRun_Draw(v);                              // menus and HUD layouts, over the scripts' drawing
 
@@ -353,6 +370,8 @@ void Play_Render(PlaySession *s, Rectangle v)
         DrawText(err, x0 + 22, y0 + sh - 40, fs, (Color){ 255, 220, 220, 255 });
         EndScissorMode();
     }
+    Profile_Draw(v);                            // F3
+    Profile_FrameEnd();
 }
 
 // ----------------------------------------------------------------------------

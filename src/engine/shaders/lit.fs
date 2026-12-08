@@ -1,6 +1,7 @@
 // Lit (PBR) fragment shader: glTF metallic-roughness materials. GGX distribution, Smith-Schlick
 // visibility, Schlick Fresnel; the sun with cascaded shadows, point and spot lights, the sky as image-based
-// light (hemisphere irradiance, prefiltered reflections, split-sum BRDF table), fog.
+// light (hemisphere irradiance, prefiltered reflections, split-sum BRDF table), baked light probe volumes
+// (spherical harmonics in 3D textures, replacing the hemisphere inside them), fog.
 // Light colors have pi folded in: a white light on a white Lambert surface facing it gives white.
 // Inside the HDR view (outputLinear) it writes linear values; else it tone maps itself (ACES, sRGB).
 #version 330
@@ -58,6 +59,20 @@ uniform vec3 lCol[MAXL];
 uniform vec3 lDir[MAXL];
 uniform float lCone[MAXL];
 uniform float lRange[MAXL];
+
+// Light probe volumes (probes.c): each texture holds 3 x 3 blocks (x, y) of the probe grid, block k
+// the k-th coefficient; probeOrigin is probe (0, 0, 0), probeStep the distance to the next one
+#define MAXP 4
+uniform int probeCount;
+uniform sampler3D probeTex0;
+uniform sampler3D probeTex1;
+uniform sampler3D probeTex2;
+uniform sampler3D probeTex3;
+uniform vec3 probeOrigin[MAXP];
+uniform vec3 probeStep[MAXP];
+uniform vec3 probeDims[MAXP];
+uniform float probeScale[MAXP];
+uniform float probeBias[MAXP];
 
 out vec4 finalColor;
 
@@ -123,6 +138,46 @@ float ShadowFactor(vec3 N, float ndl)
 
 // A table's coordinates for p in 0..1, where 0 and 1 are its first and last texels' centers
 vec2 Table(sampler2D t, vec2 p) { vec2 n = vec2(textureSize(t, 0)); return (p*(n - 1.0) + 0.5)/n; }
+
+// Volume i's light for a surface at p facing n, and how much the volume covers p (0..1: it fades out
+// over the half cell around its outer probes)
+vec3 ProbeLight(sampler3D t, int i, vec3 p, vec3 n, out float w)
+{
+    vec3 dims = probeDims[i];
+    vec3 c = (p + n*probeBias[i] - probeOrigin[i])/probeStep[i];
+    vec3 e3 = min(c, dims - 1.0 - c);
+    w = clamp(min(min(e3.x, e3.y), e3.z) + 0.5, 0.0, 1.0);
+    if (w <= 0.0) return vec3(0.0);
+    c = clamp(c, vec3(0.0), dims - 1.0);            // texel centers of one block: never blends into the next
+    vec3 size = vec3(dims.xy*3.0, dims.z);
+    vec3 L[9];
+    for (int k = 0; k < 9; k++)
+    {
+        vec2 block = vec2(float(k - (k/3)*3), float(k/3))*dims.xy;
+        L[k] = texture(t, vec3((block + c.xy + 0.5)/size.xy, (c.z + 0.5)/size.z)).rgb;
+    }
+    vec3 r = L[0] + L[1]*n.y + L[2]*n.z + L[3]*n.x + L[4]*(n.x*n.y) + L[5]*(n.y*n.z)
+           + L[6]*(3.0*n.z*n.z - 1.0) + L[7]*(n.x*n.z) + L[8]*(n.x*n.x - n.y*n.y);
+    return max(r, vec3(0.0))*probeScale[i];
+}
+
+// The probes' light where volumes cover p (blended by coverage), else the sky's hemisphere
+vec3 Ambient(vec3 hemi, vec3 p, vec3 n, out float cover)
+{
+    cover = 0.0;
+    if (probeCount <= 0) return hemi;
+    vec3 sum = vec3(0.0);
+    float w;
+    vec3 l;
+    l = ProbeLight(probeTex0, 0, p, n, w); sum += l*w; cover += w;
+    if (probeCount > 1) { l = ProbeLight(probeTex1, 1, p, n, w); sum += l*w; cover += w; }
+    if (probeCount > 2) { l = ProbeLight(probeTex2, 2, p, n, w); sum += l*w; cover += w; }
+    if (probeCount > 3) { l = ProbeLight(probeTex3, 3, p, n, w); sum += l*w; cover += w; }
+    if (cover <= 0.0) return hemi;
+    vec3 probe = sum/cover;
+    cover = min(cover, 1.0);
+    return mix(hemi, probe, cover);
+}
 
 vec3 ACES(vec3 x) { return clamp((x*(2.51*x + 0.03))/(x*(2.43*x + 0.59) + 0.14), 0.0, 1.0); }
 
@@ -203,11 +258,19 @@ void main()
         col += Direct(N, V, Ld, lCol[i]*att, diffColor, F0, a);
     }
 
-    // The sky: hemisphere irradiance, and prefiltered reflections (dimmer where the sun is shadowed:
-    // a stand-in for the sky being occluded there too)
-    vec3 hemi = mix(ambGround, ambSky, N.y*0.5 + 0.5);
+    // The sky: hemisphere irradiance (or the light probes' inside a volume), and prefiltered reflections
+    // (dimmer where the sun is shadowed: a stand-in for the sky being occluded there too; inside a volume
+    // also dimmed by how much darker the probes are than the open sky)
+    vec3 sky = mix(ambGround, ambSky, N.y*0.5 + 0.5);
+    float cover;
+    vec3 hemi = Ambient(sky, fragPosition, N, cover);
     vec3 R = reflect(-V, N);
     vec3 pre = texture(skySpec, Table(skySpec, vec2(clamp(R.y, -1.0, 1.0)*0.5 + 0.5, rough))).rgb;
+    if (cover > 0.0)
+    {
+        float lumSky = dot(sky, vec3(0.2126, 0.7152, 0.0722)), lumHemi = dot(hemi, vec3(0.2126, 0.7152, 0.0722));
+        pre *= clamp(lumHemi/max(lumSky, 1e-4), 0.0, 1.0);
+    }
     vec2 ab = texture(brdfLut, Table(brdfLut, vec2(ndv, rough))).rg;
     vec3 Fr = F0 + (max(vec3(1.0 - rough), F0) - F0)*pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
     float specOcc = ao*(0.45 + 0.55*max(sh, 0.3));
