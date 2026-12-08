@@ -468,6 +468,13 @@ void DrawInspector(Rectangle r)
             bakeProbesRequested = true;
         cy += 36;
     }
+    // Navigation volumes too (all of the scene's at once)
+    if (NAV_VOLUME_DATA(o))
+    {
+        if (UI_Button(0x6103, (Rectangle){ area.x + 12, cy + 4, area.width - 24, 26 }, "Bake Navigation", false) && !playing)
+            BakeNav();
+        cy += 36;
+    }
     // A collider can be fitted around the node's geometry (one undo step, like any property edit)
     if (COLLIDER_DATA(o))
     {

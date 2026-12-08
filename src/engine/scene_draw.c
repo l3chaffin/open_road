@@ -45,6 +45,7 @@ static void FreeChunk(Chunk *ch)
 
 void Scene_ClearChunks(void)
 {
+    Inst_FreeAll();
     for (int c = 0; c < CH_N*CH_N; c++)
     {
         FreeChunk(&chunks[c]);
@@ -70,6 +71,8 @@ static BoundingBox WorldBox(BoundingBox b, Matrix m)
     return (BoundingBox){ Vector3Subtract(c, w), Vector3Add(c, w) };
 }
 
+BoundingBox Scene_WorldBox(BoundingBox b, Matrix m) { return WorldBox(b, m); }
+
 static float BoxSize(BoundingBox b) { Vector3 d = Vector3Subtract(b.max, b.min); return fmaxf(d.x, fmaxf(d.y, d.z)); }
 
 // A chunked object's batch group: 0 casts no shadow, 1 casts one, 2 casts one but is a small caster
@@ -85,6 +88,8 @@ static bool TooSmallToCast(float size)
     float texel = Render_ShadowTexel();
     return texel > 0 && size < CASTER_TEXELS*texel;
 }
+
+bool Scene_TooSmallToCast(float size) { return TooSmallToCast(size); }
 
 static int ChunkOf(Matrix w)
 {
@@ -158,6 +163,12 @@ static void BuildBlend(ObjCache *c)
     c->blendBuilt = true;
 }
 
+int Scene_UploadOpaqueParts(const MeshBuilder *g, Mesh **mesh, int **mat)
+{
+    int mats[MAX_CHUNK_MATS];
+    return UploadParts(g, mats, MaterialsOf(g, mats, false), mesh, mat);
+}
+
 // An object's geometry as one uploaded mesh per material (drawn at its world transform)
 static void BuildDynamic(ObjCache *c)
 {
@@ -205,6 +216,7 @@ static void UpdateObjectChunk(int i)
         geomChanged = true;
     }
     bool want = c->hasGeom && c->effVisible && !Scene_DrawsGeometry(o);
+    c->instanced = false;
     if (!want)
     {
         if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
@@ -213,6 +225,13 @@ static void UpdateObjectChunk(int i)
         return;
     }
     if (geomChanged || !c->blendBuilt) BuildBlend(c);
+    if (Inst_Takes(i))                      // drawn with the other copies of its model (scene_instance.c)
+    {
+        if (c->inChunk) { chunks[c->chunk].dirty = true; c->inChunk = false; }
+        DropDynamic(c);
+        c->instanced = true;
+        return;
+    }
     bool cast = Scene_CastsShadow(o);
     if (c->movedAt && sceneFrameStamp - c->movedAt < DYNAMIC_SYNCS)
     {
@@ -291,7 +310,7 @@ static void DropBatchedGeometry(int ch)
     for (int i = 0; i < sceneObjCount; i++)
     {
         ObjCache *c = &sceneCache[i];
-        if (!sceneObjs[i].alive || !c->inChunk || (ch >= 0 && c->chunk != ch)) continue;
+        if (!sceneObjs[i].alive || (!c->inChunk && !c->instanced) || (ch >= 0 && (!c->inChunk || c->chunk != ch))) continue;
         if (c->dynamic || !c->hasGeom || c->geoDropped || !c->blendBuilt) continue;
         MB_Free(&c->geo.mesh);
         c->geoDropped = true;
@@ -307,7 +326,9 @@ void Scene_Sync(void)
         sceneFrameStamp++;
         for (int i = 0; i < sceneObjCount; i++) if (sceneObjs[i].alive) Scene_ComputeWorld(i, 0);
     }
+    Inst_Count();
     for (int i = 0; i < sceneObjCount; i++) UpdateObjectChunk(i);
+    Inst_Finish();
     for (int ch = 0; ch < CH_N*CH_N; ch++) if (chunks[ch].dirty) { RebuildChunk(ch); DropBatchedGeometry(ch); }
     DropBatchedGeometry(-1);
     Collision_Gather();
@@ -383,6 +404,7 @@ void Scene_Draw(Vector3 camPos, float glow)
             if (!Render_BoxVisible(b->box)) continue;
             DrawPartMat(b->mesh, I, WHITE, b->mat);
         }
+    Inst_Draw(camPos, shadow);                      // repeated models, still or moving
     for (int i = 0; i < sceneObjCount; i++)          // moving objects
     {
         const ObjCache *c = &sceneCache[i];

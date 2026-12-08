@@ -24,6 +24,7 @@ static lua_State *L = NULL;         // the play session's state
 static int fileCount = 0;
 static Instance inst[MAX_OBJECTS];
 static int instCount = 0;
+static int instHigh = 0;            // slots below this may hold an instance (only those are cleared)
 static double lastPoll = 0;
 static int budget = 0;
 static char lastError[256] = "";
@@ -346,6 +347,7 @@ void Script_OpenApi(lua_State *S, bool build)
     Probes_OpenLua(S);
     Character_OpenLua(S);
     Camera_OpenLua(S);
+    Nav_OpenLua(S);
     UiRun_OpenLua(S);
     Script_OpenTaskApi(S);
     DebugDraw_OpenLua(S);
@@ -371,8 +373,8 @@ void Script_Begin(void)
     Time_Reset();
     scriptHookOwner = -1;
     Script_OpenApi(L, false);
-    memset(inst, 0, sizeof(inst));
-    instCount = 0;
+    memset(inst, 0, sizeof(Instance)*(size_t)instHigh);
+    instCount = instHigh = 0;
     for (int i = 0; i < fileCount; i++) { scriptFiles[i].env = LUA_NOREF; scriptFiles[i].loadFailed = false; }
     scriptStartTime = GetTime();
     lastPoll = scriptStartTime;
@@ -382,6 +384,7 @@ void Script_Begin(void)
     Audio_Begin();                  // the session's sounds
     Physics_Begin();                // bodies for the scene as it is now (synced)
     Camera_Begin();                 // a Camera with Active On Start shows
+    Nav_ClearBlocked();             // every baked cell open
     Anim_Begin();                   // autoplay Animators start
     Particles_Begin();              // emitters with Play On Start start on their first update
     UiRun_Begin();                  // UICanvas layouts open (they may run their scripts)
@@ -408,7 +411,7 @@ static void ReloadChanged(void)
         sf->env = env;
         sf->loadFailed = false;
         Script_Say(LOG_INFO, "Reloaded %s", sf->path);
-        for (int id = 0; id < MAX_OBJECTS; id++)
+        for (int id = 0; id < instHigh; id++)
             if (inst[id].used && inst[id].file == f)
             {
                 bool wasFailed = inst[id].failed;
@@ -457,6 +460,7 @@ void Script_Update(float dt, bool input)
         lua_setfield(L, -2, "node");
         in->self = luaL_ref(L, LUA_REGISTRYINDEX);
         instCount++;
+        if (id >= instHigh) instHigh = id + 1;
     }
     // on_start for new instances, then on_update for all (nodes may be deleted by scripts on the way)
     for (int id = 0; id < cap; id++)
@@ -502,20 +506,22 @@ void Script_DrawHud(Rectangle view)
 void Script_End(void)
 {
     if (!L) return;
-    for (int id = 0; id < MAX_OBJECTS; id++)
+    for (int id = 0; id < instHigh; id++)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) CallHook(id, "on_stop", 0);
     UiRun_End();                    // on_close of layout scripts, while the state is still open
     Audio_End();
     Physics_End();
     Camera_End();
+    Nav_ClearBlocked();
+    Scene_SetLodBias(1);            // scene.set_lod_bias lasts for the session
     Anim_End();
     Particles_End();
     Script_TasksEnd();
     lua_close(L);
     L = NULL;
     Script_CollectBuildGarbage();   // what build scripts (procedural meshes) left while playing
-    memset(inst, 0, sizeof(inst));
-    instCount = 0;
+    memset(inst, 0, sizeof(Instance)*(size_t)instHigh);
+    instCount = instHigh = 0;
     for (int i = 0; i < fileCount; i++) scriptFiles[i].env = LUA_NOREF;
     Time_Reset();
     scriptHookOwner = -1;

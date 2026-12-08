@@ -394,6 +394,29 @@ static void Line3(Vector3 a, Vector3 b, float w, Color c)
     if (W2S(a, &sa) && W2S(b, &sb)) DrawLineEx(sa, sb, w, c);
 }
 
+// A navigation volume: its box, and the outline of its baked walkable area (blocked cells crossed out)
+void DrawNavVolume(int id)
+{
+    const Object *o = Scene_Get(id);
+    const NavVolumeData *d = o ? NAV_VOLUME_DATA(o) : NULL;
+    if (!d) return;
+    Vector3 c = Scene_WorldPos(id), h = Vector3Scale(d->size, 0.5f);
+    Vector3 lo = Vector3Subtract(c, h), hi = Vector3Add(c, h);
+    Color edge = { 120, 220, 150, 255 };
+    for (int e = 0; e < 12; e++)
+    {
+        int axis = e/4, a = e & 1, b = (e >> 1) & 1;
+        float l[3] = { lo.x, lo.y, lo.z }, u[3] = { hi.x, hi.y, hi.z }, p[3], q[3];
+        p[axis] = l[axis]; q[axis] = u[axis];
+        p[(axis + 1) % 3] = q[(axis + 1) % 3] = a ? u[(axis + 1) % 3] : l[(axis + 1) % 3];
+        p[(axis + 2) % 3] = q[(axis + 2) % 3] = b ? u[(axis + 2) % 3] : l[(axis + 2) % 3];
+        Line3((Vector3){ p[0], p[1], p[2] }, (Vector3){ q[0], q[1], q[2] }, 1.5f, edge);
+    }
+    static Vector3 pts[60000];
+    int n = Nav_DebugLines(id, pts, 60000);
+    for (int i = 0; i + 1 < n; i += 2) Line3(pts[i], pts[i + 1], 1.5f, (Color){ 90, 240, 140, 220 });
+}
+
 // Every Camera node as a small view pyramid along its +Z axis (the selected one brighter)
 void DrawCameraRigs(int sel)
 {

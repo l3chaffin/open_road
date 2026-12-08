@@ -184,7 +184,7 @@ static bool CanDelete(int id)
     if (!o) return false;
     if (o->parent < 0) { Log(LOG_WARN_C, "The scene root cannot be deleted."); return false; }
     if (o->prefabPart) { PartWarning(id, "deleted"); return false; }
-    int sub[MAX_OBJECTS]; int n = 0;
+    static int sub[MAX_OBJECTS]; int n = 0;
     CollectSubtree(id, sub, &n, MAX_OBJECTS);
     for (int i = 0; i < n; i++)
         if (Scene_Class(Scene_Get(sub[i])->cls)->singleton)
@@ -257,7 +257,7 @@ void Reparent(int id, int target, int mode)   // mode: 0 into, -1 before, 1 afte
     if (mode == 0) order = 1e9f;
     else
     {
-        int sib[MAX_OBJECTS]; int n = Scene_Children(newParent, sib, MAX_OBJECTS);
+        static int sib[MAX_OBJECTS]; int n = Scene_Children(newParent, sib, MAX_OBJECTS);
         int idx = 0; for (int k = 0; k < n; k++) if (sib[k] == target) idx = k;
         if (mode < 0) order = (idx > 0) ? (Scene_Get(sib[idx - 1])->order + t->order)*0.5f : t->order - 1.0f;
         else order = (idx < n - 1) ? (Scene_Get(sib[idx + 1])->order + t->order)*0.5f : t->order + 1.0f;
@@ -268,7 +268,7 @@ void Reparent(int id, int target, int mode)   // mode: 0 into, -1 before, 1 afte
     o->parent = newParent;
     if (mode == 0)
     {
-        int sib[MAX_OBJECTS]; int n = Scene_Children(newParent, sib, MAX_OBJECTS);
+        static int sib[MAX_OBJECTS]; int n = Scene_Children(newParent, sib, MAX_OBJECTS);
         float mx = 0; for (int k = 0; k < n; k++) if (sib[k] != id) mx = fmaxf(mx, Scene_Get(sib[k])->order);
         order = mx + 1.0f;
     }

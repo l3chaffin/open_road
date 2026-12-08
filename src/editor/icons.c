@@ -144,8 +144,8 @@ void Icon(int k, Vector2 c, float s, Color col)
 }
 
 // Class icons: classes name an icon (ClassInfo.icon); these are the shapes the editor knows
-enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_CAMERA, CI_COUNT };
-static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes", "camera" };
+enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_CAMERA, CI_NAV, CI_COUNT };
+static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes", "camera", "nav" };
 
 static int IconIndex(const char *name)
 {
@@ -277,6 +277,14 @@ static void NamedIcon(const char *name, Vector2 c, float s)
             DrawTriangle((Vector2){ c.x + s*0.35f, c.y + s*0.22f }, (Vector2){ c.x + s, c.y + s*0.6f }, (Vector2){ c.x + s, c.y - s*0.16f }, body);
             DrawCircleV((Vector2){ c.x - s*0.6f, c.y - s*0.5f }, s*0.32f, dark);
             DrawCircleV((Vector2){ c.x + s*0.05f, c.y - s*0.5f }, s*0.32f, dark);
+        } break;
+        case CI_NAV:           // a green floor tile with a path of dots around a block (a navigation volume)
+        {
+            Color floor = { 90, 190, 120, 255 }, block = { 70, 90, 80, 255 }, dot = { 240, 250, 220, 255 };
+            DrawRectangleRounded((Rectangle){ c.x - s*0.95f, c.y - s*0.95f, s*1.9f, s*1.9f }, 0.2f, 4, floor);
+            DrawRectangleV((Vector2){ c.x - s*0.2f, c.y - s*0.95f }, (Vector2){ s*0.4f, s*1.2f }, block);
+            static const float px[5] = { -0.6f, -0.55f, 0.0f, 0.55f, 0.6f }, pz[5] = { -0.55f, 0.15f, 0.6f, 0.15f, -0.55f };
+            for (int i = 0; i < 5; i++) DrawCircleV((Vector2){ c.x + px[i]*s, c.y + pz[i]*s }, s*0.14f, dot);
         } break;
         case CI_CAR:
             DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.2f, s*2, s*0.7f }, 0.4f, 4, (Color){ 240, 90, 90, 255 });

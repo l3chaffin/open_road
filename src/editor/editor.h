@@ -137,6 +137,7 @@ extern bool freelook, orbiting;
 extern float previewHour;
 extern bool previewFollow;
 extern bool playing;
+void BakeNav(void);                  // editor.c: bakes every visible navigation volume (the Inspector's button)
 extern bool bakeProbesRequested;     // inspector.c asks, editor.c bakes the scene's light probes before the next frame draws
 extern bool quitRequested, quitNow;
 extern bool animPreview;    // Animators with Play On Start play in the viewport (an animation session)
@@ -217,6 +218,7 @@ void DrawGizmo(void);
 void DrawSelectionBox(int id, Color c);
 void DrawColliders(int id);
 void DrawProbeVolume(int id);     // the selected light probe volume's box and probes
+void DrawNavVolume(int id);       // the selected navigation volume's box and its baked walkable outline
 void DrawCameraRigs(int sel);     // every Camera node's view pyramid
 void DrawCharacterCapsule(int id);    // the selected node's CharacterController capsule
 void DrawSkeletons(int id);

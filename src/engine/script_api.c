@@ -597,10 +597,21 @@ void Script_OpenNodeApi(lua_State *S, bool build)
     lua_register(S, "fbm", LuaFbm);
 }
 
+static int SceneSetLodBias(lua_State *S) { Scene_SetLodBias((float)luaL_checknumber(S, 1)); return 0; }
+static int SceneLodBias(lua_State *S) { lua_pushnumber(S, Scene_LodBias()); return 1; }
+static int SceneInstanceStats(lua_State *S)
+{
+    int g, n, d;
+    Scene_InstanceStats(&g, &n, &d);
+    lua_pushinteger(S, g); lua_pushinteger(S, n); lua_pushinteger(S, d);
+    return 3;
+}
+
 void Script_OpenSceneApi(lua_State *S)
 {
     static const luaL_Reg sceneFns[] = { { "find", SceneFind }, { "all", SceneAll }, { "create", SceneCreate }, { "instantiate", SceneInstantiate }, { "root", SceneRoot }, { "ground_height", SceneGround },
-        { "ground_normal", SceneGroundNormal }, { "nearest_path", SceneNearestPath }, { "sync", SceneSync }, { NULL, NULL } };
+        { "ground_normal", SceneGroundNormal }, { "nearest_path", SceneNearestPath }, { "sync", SceneSync },
+        { "set_lod_bias", SceneSetLodBias }, { "lod_bias", SceneLodBias }, { "instance_stats", SceneInstanceStats }, { NULL, NULL } };
     static const luaL_Reg collisionFns[] = { { "raycast", CollisionRaycast }, { "overlap_sphere", CollisionOverlap },
         { "push_sphere", CollisionPushSphere }, { "push_capsule", CollisionPushCapsule }, { NULL, NULL } };
     Script_SetFuncs(S, "scene", sceneFns);

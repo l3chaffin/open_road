@@ -245,7 +245,7 @@ void Profile_Draw(Rectangle view)
     int x = (int)(view.x + view.width) - w - 10, y = (int)view.y + 84;
     const char *top[5]; double topMs[5];
     int nTop = Profile_TopScripts(top, topMs, 5);
-    int rows = 2 + zoneCount + 1 + 4 + (nTop ? 1 + nTop : 0);
+    int rows = 2 + zoneCount + 1 + 5 + (nTop ? 1 + nTop : 0);
     DrawRectangle(x, y, w, rows*lh + 14, Fade(BLACK, 0.6f));
     int cy = y + 7, cx = x + 10;
     double budget = 1000.0/60.0;
@@ -266,6 +266,9 @@ void Profile_Draw(Rectangle view)
     lua_State *S = Script_State();
     int luaKb = S ? lua_gc(S, LUA_GCCOUNT, 0) : 0;
     DrawText(TextFormat("Draw calls %ld   Nodes %d", drawsAvg, Scene_Capacity()), cx, cy, fs, LIGHTGRAY); cy += lh;
+    int ig, in, id;
+    Scene_InstanceStats(&ig, &in, &id);
+    DrawText(TextFormat("Instanced %d in %d groups (drawn %d)", in, ig, id), cx, cy, fs, LIGHTGRAY); cy += lh;
     DrawText(TextFormat("Scripts %d   Tasks %d", Script_InstanceCount(), Script_TaskCount()), cx, cy, fs, LIGHTGRAY); cy += lh;
     DrawText(TextFormat("Bodies %d   Particles %d", Physics_BodyCount(), Particles_Total()), cx, cy, fs, LIGHTGRAY); cy += lh;
     DrawText(TextFormat("Lua memory %d KB   Time x%.2f", luaKb, Time_Scale()), cx, cy, fs, LIGHTGRAY); cy += lh;

@@ -418,6 +418,11 @@ void Render_SetDoubleSided(bool on);
 void DrawPart(Mesh m, Matrix xf, Color c);
 // DrawPart with material matId (Mat_Get): its base color times tint, its base texture by UV, its doubleSided
 void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId);
+// DrawPartMat for count copies of m at once (GPU instancing), one world matrix each; mirror: they all
+// mirror (negative scale). A project shader without instancing support (the instanceTransform attribute
+// and the instanced uniform of lit.vs / depth.vs) draws them one by one instead.
+void DrawPartMatInstanced(Mesh m, const Matrix *xf, int count, bool mirror, int matId);
+bool Render_CanInstance(void);                   // the current pass's shader draws instances
 
 // ----------------------------------------------------------------------------
 // Scene objects (scene.c)
@@ -430,13 +435,13 @@ void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId);
 // basic node classes Node, Node3D, Model, Shape and Light (with their components); game
 // objects are built from these as prefabs, with game components added where needed.
 // ----------------------------------------------------------------------------
-#define MAX_OBJECTS          8192
+#define MAX_OBJECTS          65536  // id slots; arrays sized by this are static and only the pages in use are touched
 #define MAX_CLASSES          64
 #define MAX_COMPONENT_TYPES  64
-#define MAX_COMPONENTS       8      // per object
+#define MAX_COMPONENTS       12     // per object
 
-enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_NAV_VOLUME, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -634,7 +639,14 @@ void Scene_Draw(Vector3 camPos, float glow);     // glow 0..1 scales emissive pa
 bool Scene_RayPick(Ray r, int *idOut, float *distOut);
 int Scene_ChunkRebuilds(void);
 int Scene_VertexCount(void);
-int Scene_BatchCount(void);                     // batched meshes (draw calls) of static geometry: one per area, material and shadow setting
+int Scene_BatchCount(void);
+// Instancing: nodes whose only geometry is a Model, 3 or more with the same file, tint, shadow setting
+// and mirroring, are drawn as GPU instances of one copy (still or moving) instead of being batched.
+// Their Model's LOD setting gives them two simpler copies by distance (on screen size) and leaves them
+// out when tiny. bias > 1 keeps the detail farther away; 0 turns LOD and culling off.
+void Scene_SetLodBias(float bias);
+float Scene_LodBias(void);
+void Scene_InstanceStats(int *groups, int *instances, int *drawn);   // groups and members drawn as instances; members the last pass drew                     // batched meshes (draw calls) of static geometry: one per area, material and shadow setting
 void Scene_UniqueName(int id);
 
 // ----------------------------------------------------------------------------
@@ -643,7 +655,7 @@ void Scene_UniqueName(int id);
 // file and are not saved as nodes. The scene saves only what differs from the prefab (the
 // overrides), so editing the prefab file updates every instance that did not change that value.
 // ----------------------------------------------------------------------------
-#define MAX_PREFABS 64
+#define MAX_PREFABS 256
 extern const char *const Prefab_Extensions[1];      // ".prefab"
 
 int Prefab_Instantiate(const char *path, int parent);   // new instance under parent; returns its root id, or -1
@@ -678,7 +690,7 @@ void Prefab_FreeOverrides(PrefabOverrides *po);
 // A glTF file with a skin (one armature) also keeps its skeleton and animations (ModelSkin), for
 // the Animator component (animation.c).
 // ----------------------------------------------------------------------------
-#define MAX_MODEL_RES 256
+#define MAX_MODEL_RES 1024
 #define ANIM_FPS      60      // animations are sampled into poses at this rate when the file loads
 #define ANIM_NAME     32      // longest clip or bone name, terminator included
 
@@ -734,6 +746,7 @@ typedef struct ModelData {
     char path[OBJ_NAME];        // relative to the data folder
     Color tint;                 // multiplies the model's colors
     bool snap, castShadow;
+    bool lod;                   // simpler copies far away, and not drawn when tiny on screen (instanced models)
 } ModelData;
 #define MODEL_DATA(o) OBJ_COMP(o, COMP_MODEL, ModelData)
 
@@ -1426,6 +1439,63 @@ void Probes_Prepare(const Env *env, Vector3 viewPos);
 bool Probes_Sample(Vector3 p, Vector3 n, Vector3 *out);
 void Probes_FreeAll(void);                       // GPU textures and loaded data (Render_Shutdown calls it)
 int Probes_LoadedCount(void);                    // volume files loaded
+
+// ----------------------------------------------------------------------------
+// Navigation (nav.c): baked walkable areas and paths across them, for characters the game steers
+//
+// A NavVolume node (CLS_NAV_VOLUME, component COMP_NAV_VOLUME) is a box, axis aligned (the node's
+// rotation and scale do not apply). Baking samples it in columns Cell Size apart against what physics
+// treats as solid and still: the ground (or the visible terrains) and the colliders of nodes with no
+// dynamic or kinematic RigidBody and no CharacterController above them; triggers do not count. A
+// column keeps up to NAV_LAYERS walkable surfaces (floors over floors, bridges): flat enough (Max
+// Slope) with room overhead for the agent (Agent Height). Neighbors within Step Height of each other
+// connect; then the area shrinks by Agent Radius away from walls and drops, so a path keeps the
+// agent's body clear of them. The result is saved to the volume's .nav file (in nav/). Paths stay
+// within one volume: a point is in the first visible baked volume whose box holds it.
+// Areas can be blocked while playing (doors, barricades); Script_Begin and Script_End clear them.
+// ----------------------------------------------------------------------------
+#define NAV_LAYERS       4          // walkable surfaces one column keeps
+#define NAV_MAX_COLUMNS  (1 << 21)  // columns in one volume (size.x/cell * size.z/cell)
+extern const char *const Nav_Extensions[1];     // ".nav"
+
+typedef struct NavVolumeData {
+    Vector3 size;               // the box's full extents, centered on the node (world axes)
+    float cell;                 // meters between columns
+    float agentRadius, agentHeight;
+    float maxSlope;             // degrees
+    float stepHeight;           // the highest step between neighboring cells an agent walks up or down
+    char data[OBJ_NAME];        // the baked .nav file (Nav_Bake fills it in)
+} NavVolumeData;
+#define NAV_VOLUME_DATA(o) OBJ_COMP(o, COMP_NAV_VOLUME, NavVolumeData)
+
+typedef struct NavBakeStats {
+    int volumes, cells;         // baked; walkable cells (all layers)
+    int regions;                // areas not connected to each other
+    double seconds;
+} NavBakeStats;
+
+// Bakes the visible volumes of the scene (only == -1), or the volume node only, writes each volume's
+// file and sets its data path. False and err on failure (nothing is written then).
+bool Nav_Bake(int only, NavBakeStats *stats, char *err, int errSize);
+// A path from one point to another over the walkable area: the points to walk through, from the walkable
+// point nearest from to the one nearest to (each within about two cells and an agent height). Returns how
+// many points it wrote (up to max; at least 2), 0 if there is no path. Corners are cut where the way is clear.
+int Nav_FindPath(Vector3 from, Vector3 to, Vector3 *out, int max);
+// The walkable point nearest p within maxDist (3D); false if none
+bool Nav_Nearest(Vector3 p, float maxDist, Vector3 *out);
+// Can an agent walk straight from a to b (over steps and slopes, not off ledges or into walls)? *stop
+// (may be NULL) gets how far it gets: b when clear.
+bool Nav_LineClear(Vector3 a, Vector3 b, Vector3 *stop);
+// A random walkable point within radius of center that can be reached from it (when center is walkable); false if none
+bool Nav_RandomPoint(Vector3 center, float radius, Vector3 *out);
+// Blocks (or opens again) the walkable cells whose centers are in the box, in every loaded volume; returns how many changed
+int Nav_SetBlocked(BoundingBox box, bool blocked);
+void Nav_ClearBlocked(void);                     // opens every blocked cell (Script_Begin, Script_End)
+bool Nav_Covers(Vector3 p);                      // p is inside a visible, baked volume
+// The baked area of the volume node as line segments in world space (the outline of its walkable cells,
+// blocked cells crossed out): pairs of points in out, up to max points. Returns the number of points.
+int Nav_DebugLines(int id, Vector3 *out, int max);
+void Nav_FreeAll(void);                          // drops every loaded .nav file
 
 float Noise_Value(float x, float z);             // smooth value noise, -1..1, features about 1 unit apart
 float Noise_Fbm(float x, float z, int octaves);  // Noise_Value summed over octaves (frequency x2.03, amplitude x0.5), about -1..1

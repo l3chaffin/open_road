@@ -9,7 +9,7 @@
 #include "internal.h"
 
 #define MAX_TERRAINS    8
-#define MAX_PATHS       64
+#define MAX_PATHS       256
 #define SMOOTH_PASSES   6
 typedef struct TerrainState {
     bool used;

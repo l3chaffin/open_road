@@ -11,7 +11,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 
-#define MAX_SCRIPT_FILES 128
+#define MAX_SCRIPT_FILES 512
 #define NODE_MT SCRIPT_NODE_MT
 #define VEC3_MT SCRIPT_VEC3_MT
 #define MESH_MT "engine.Mesh"

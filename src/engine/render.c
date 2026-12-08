@@ -21,9 +21,11 @@ Prims prim;
 // ----------------------------------------------------------------------------
 extern const char *const Shader_BuiltinFiles[][2];
 
-enum { PR_LIT, PR_DEPTH, PR_POST, PR_UNLIT, PR_BRDF, PR_SKY, PR_SSAO, PR_AOBLUR, PR_BLOOMDOWN, PR_BLOOMUP, PR_COUNT };
+// PR_LIT_INST / PR_DEPTH_INST: lit and depth compiled with INSTANCED defined (GPU instancing); after the others
+enum { PR_LIT, PR_DEPTH, PR_POST, PR_UNLIT, PR_BRDF, PR_SKY, PR_SSAO, PR_AOBLUR, PR_BLOOMDOWN, PR_BLOOMUP, PR_LIT_INST, PR_DEPTH_INST, PR_COUNT };
 typedef struct Program {
     const char *vs, *fs;                // file names; vs NULL: raylib's default vertex shader
+    const char *define;                 // a line put after the vertex shader's #version line (NULL: none)
     Shader sh;
     long vsTime, fsTime;                // the project's override files (0: none)
 } Program;
@@ -31,9 +33,12 @@ static Program progs[PR_COUNT] = {
     { .vs = "lit.vs", .fs = "lit.fs" }, { .vs = "depth.vs", .fs = "depth.fs" }, { .fs = "post.fs" }, { .fs = "unlit.fs" },
     { .fs = "brdf.fs" }, { .fs = "skyspec.fs" }, { .fs = "ssao.fs" }, { .fs = "ao_blur.fs" },
     { .fs = "bloom_down.fs" }, { .fs = "bloom_up.fs" },
+    { .vs = "lit.vs", .fs = "lit.fs", .define = "#define INSTANCED" }, { .vs = "depth.vs", .fs = "depth.fs", .define = "#define INSTANCED" },
 };
 #define litShader   (progs[PR_LIT].sh)
 #define depthShader (progs[PR_DEPTH].sh)
+#define litInstShader   (progs[PR_LIT_INST].sh)
+#define depthInstShader (progs[PR_DEPTH_INST].sh)
 #define postShader  (progs[PR_POST].sh)
 #define unlitShader (progs[PR_UNLIT].sh)
 
@@ -65,11 +70,63 @@ static char *Source(const char *name, bool builtinOnly)
 
 static void FetchLocations(int i);
 
+// The instanced lit program's location of each lit uniform (by the lit program's location), from their names
+#define MAX_LIT_LOCS 1024
+static int instLoc[MAX_LIT_LOCS];
+static char litNames[160][40];
+static int litNameLoc[160], litNameCount;
+
+// GetShaderLocation on the lit program, remembering the name for the instanced program's map
+static int RecordLit(Shader sh, const char *name)
+{
+    int loc = GetShaderLocation(sh, name);
+    if (litNameCount < 160) { snprintf(litNames[litNameCount], 40, "%s", name); litNameLoc[litNameCount++] = loc; }
+    return loc;
+}
+
+// The instanced lit program's locations for the lit program's (after either is loaded)
+static void MapInstLocs(void)
+{
+    for (int k = 0; k < MAX_LIT_LOCS; k++) instLoc[k] = -1;
+    if (!litInstShader.id || litInstShader.id == rlGetShaderIdDefault()) return;
+    for (int n = 0; n < litNameCount; n++)
+        if (litNameLoc[n] >= 0 && litNameLoc[n] < MAX_LIT_LOCS) instLoc[litNameLoc[n]] = GetShaderLocation(litInstShader, litNames[n]);
+}
+static int InstLoc(int litLoc) { return litLoc >= 0 && litLoc < MAX_LIT_LOCS ? instLoc[litLoc] : -1; }
+
+// A lit uniform the whole pass uses: set on both lit programs
+static void SetLit(int loc, const void *v, int type)
+{
+    SetShaderValue(progs[PR_LIT].sh, loc, v, type);
+    if (InstLoc(loc) >= 0) SetShaderValue(progs[PR_LIT_INST].sh, InstLoc(loc), v, type);
+}
+static void SetLitV(int loc, const void *v, int type, int count)
+{
+    SetShaderValueV(progs[PR_LIT].sh, loc, v, type, count);
+    if (InstLoc(loc) >= 0) SetShaderValueV(progs[PR_LIT_INST].sh, InstLoc(loc), v, type, count);
+}
+static void SetLitMatrix(int loc, Matrix m)
+{
+    SetShaderValueMatrix(progs[PR_LIT].sh, loc, m);
+    if (InstLoc(loc) >= 0) SetShaderValueMatrix(progs[PR_LIT_INST].sh, InstLoc(loc), m);
+}
+
 // (Re)loads program i; false (keeping the old one) if it does not compile
 static bool LoadProgram(int i, bool builtinOnly)
 {
     Program *pr = &progs[i];
     char *vs = Source(pr->vs, builtinOnly), *fs = Source(pr->fs, builtinOnly);
+    if (vs && pr->define)               // after the #version line, which must stay first
+    {
+        char *ver = strstr(vs, "#version");
+        char *nl = strchr(ver ? ver : vs, '\n');
+        size_t head = nl ? (size_t)(nl - vs) + 1 : strlen(vs);
+        char *with = (char *)MemAlloc((unsigned int)(strlen(vs) + strlen(pr->define) + 3));
+        memcpy(with, vs, head);
+        sprintf(with + head, "%s\n%s", pr->define, vs + head);
+        MemFree(vs);
+        vs = with;
+    }
     Shader sh = LoadShaderFromMemory(vs, fs);
     if (vs) MemFree(vs);
     if (fs) MemFree(fs);
@@ -81,6 +138,7 @@ static bool LoadProgram(int i, bool builtinOnly)
     if (pr->sh.id && pr->sh.id != rlGetShaderIdDefault()) UnloadShader(pr->sh);
     pr->sh = sh;
     FetchLocations(i);
+    if (i == PR_LIT || i == PR_LIT_INST) MapInstLocs();
     return true;
 }
 
@@ -112,6 +170,7 @@ static int locLightCount, locLPos, locLCol, locLDir, locLCone, locLRange;
 // material uniforms, set per draw (lit; depth: alphaMode and alphaCutoff)
 static int locMetallic, locRoughness, locSpecular, locNormalScale, locOcclusion, locEmissive, locAlphaMode, locAlphaCutoff, locDrawSide;
 static int locDepthAlphaMode, locDepthAlphaCutoff;
+static int locDepthInstAlphaMode, locDepthInstAlphaCutoff;
 static int locExposure, locUseAo, locUseBloom, locBloomIntensity, locAoTex, locBloomTex;
 static int locSsaoTexel, locSsaoTanHalf, locSsaoNearFar, locSsaoRadius, locSsaoIntensity, locSsaoSamples, locSsaoFade;
 static int locBlurTexel, locBlurNearFar, locBlurDepth;
@@ -1020,9 +1079,20 @@ static RenderTexture2D LoadShadowRT(int size)
 static void FetchLocations(int i)
 {
     Shader sh = progs[i].sh;
-    #define L(name) GetShaderLocation(sh, name)
+    #define L(name) (i == PR_LIT ? RecordLit(sh, name) : GetShaderLocation(sh, name))
+    if (i == PR_LIT) litNameCount = 0;
     switch (i)
     {
+    case PR_LIT_INST:
+        progs[i].sh.locs[SHADER_LOC_MAP_METALNESS] = L("metallicMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_NORMAL] = L("normalMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_ROUGHNESS] = L("roughnessMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_OCCLUSION] = L("occlusionMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_EMISSION] = L("emissiveMap");
+        progs[i].sh.locs[SHADER_LOC_MAP_HEIGHT] = L("skySpec");
+        progs[i].sh.locs[SHADER_LOC_MAP_BRDF] = L("brdfLut");
+        break;
+    case PR_DEPTH_INST: locDepthInstAlphaMode = L("alphaMode"); locDepthInstAlphaCutoff = L("alphaCutoff"); break;
     case PR_LIT:
         locViewPos = L("viewPos"); locSunDir = L("sunDir"); locSunColor = L("sunColor");
         locAmbSky = L("ambSky"); locAmbGround = L("ambGround");
@@ -1372,6 +1442,9 @@ int Render_ProbeCount(void) { return probeCount; }
 
 // The lit shader's probe uniforms and textures (the shader is enabled). The samplers always point
 // at their own units, even with no volumes: a sampler3D on a unit a sampler2D also uses is an error.
+static bool bindInst = false;          // BindProbes: the instanced lit program is the enabled one
+static int UL(int litLoc) { return bindInst ? InstLoc(litLoc) : litLoc; }
+
 static void BindProbes(void)
 {
     int n = 0;
@@ -1381,7 +1454,7 @@ static void BindProbes(void)
     for (int i = 0; i < MAX_PROBE_VOLUMES; i++)
     {
         int unit = PROBE_SLOT + i;
-        rlSetUniform(locProbeTex[i], &unit, SHADER_UNIFORM_INT, 1);
+        rlSetUniform(UL(locProbeTex[i]), &unit, SHADER_UNIFORM_INT, 1);
         if (i < probeCount && probes[i].tex && gl)
         {
             rlActiveTextureSlot(unit);
@@ -1393,12 +1466,12 @@ static void BindProbes(void)
         }
     }
     // the volumes are packed to the front: a volume whose texture is missing leaves no gap
-    rlSetUniform(locProbeCount, &n, SHADER_UNIFORM_INT, 1);
-    rlSetUniform(locProbeOrigin, origin, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
-    rlSetUniform(locProbeStep, step, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
-    rlSetUniform(locProbeDims, dims, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
-    rlSetUniform(locProbeScale, scale, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
-    rlSetUniform(locProbeBias, bias, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
+    rlSetUniform(UL(locProbeCount), &n, SHADER_UNIFORM_INT, 1);
+    rlSetUniform(UL(locProbeOrigin), origin, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
+    rlSetUniform(UL(locProbeStep), step, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
+    rlSetUniform(UL(locProbeDims), dims, SHADER_UNIFORM_VEC3, MAX_PROBE_VOLUMES);
+    rlSetUniform(UL(locProbeScale), scale, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
+    rlSetUniform(UL(locProbeBias), bias, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
 }
 
 static void UnbindProbes(void)
@@ -1428,31 +1501,31 @@ void Render_MainBegin(Camera3D cam, const Env *env)
     UpdateSkyTable(env);
     rlSetClipPlanes(MAIN_NEAR, MAIN_FAR);
     float texel = 1.0f/SHADOW_RES;
-    SetShaderValue(litShader, locShadowTexel, &texel, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locShadowCount, &shadowCount, SHADER_UNIFORM_INT);
+    SetLit(locShadowTexel, &texel, SHADER_UNIFORM_FLOAT);
+    SetLit(locShadowCount, &shadowCount, SHADER_UNIFORM_INT);
     for (int i = 0; i < shadowCount; i++)
     {
         // x: normal offset per texel in world units, y: depth bias (the map's depth runs 0..1 over zfar - SHADOW_NEAR)
         const ShadowMap *m = &shadowMaps[i];
         Vector2 bias = { fmaxf(m->texelW, 0.012f), fmaxf(1.8f*m->texelW, 0.05f)/(m->zfar - (float)SHADOW_NEAR) };
-        SetShaderValueMatrix(litShader, locLightVP[i], m->vp);
-        SetShaderValue(litShader, locShadowRect[i], &m->rect, SHADER_UNIFORM_VEC4);
-        SetShaderValue(litShader, locShadowBias[i], &bias, SHADER_UNIFORM_VEC2);
+        SetLitMatrix(locLightVP[i], m->vp);
+        SetLit(locShadowRect[i], &m->rect, SHADER_UNIFORM_VEC4);
+        SetLit(locShadowBias[i], &bias, SHADER_UNIFORM_VEC2);
     }
-    SetShaderValue(litShader, locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
+    SetLit(locViewPos, &cam.position, SHADER_UNIFORM_VEC3);
     Vector3 sd = env->sunDir;
-    SetShaderValue(litShader, locSunDir, &sd, SHADER_UNIFORM_VEC3);
-    SetShaderValue(litShader, locSunColor, &env->sunColor, SHADER_UNIFORM_VEC3);
-    SetShaderValue(litShader, locAmbSky, &env->ambSky, SHADER_UNIFORM_VEC3);
-    SetShaderValue(litShader, locAmbGround, &env->ambGround, SHADER_UNIFORM_VEC3);
-    SetShaderValue(litShader, locFogColor, &env->fogColor, SHADER_UNIFORM_VEC3);
+    SetLit(locSunDir, &sd, SHADER_UNIFORM_VEC3);
+    SetLit(locSunColor, &env->sunColor, SHADER_UNIFORM_VEC3);
+    SetLit(locAmbSky, &env->ambSky, SHADER_UNIFORM_VEC3);
+    SetLit(locAmbGround, &env->ambGround, SHADER_UNIFORM_VEC3);
+    SetLit(locFogColor, &env->fogColor, SHADER_UNIFORM_VEC3);
     baseFogDensity = env->fogDensity;
-    SetShaderValue(litShader, locFogDensity, &baseFogDensity, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(litShader, locTime, &env->time, SHADER_UNIFORM_FLOAT);
+    SetLit(locFogDensity, &baseFogDensity, SHADER_UNIFORM_FLOAT);
+    SetLit(locTime, &env->time, SHADER_UNIFORM_FLOAT);
     int linear = (hdrActive || captureActive) ? 1 : 0;
-    SetShaderValue(litShader, locOutputLinear, &linear, SHADER_UNIFORM_INT);
+    SetLit(locOutputLinear, &linear, SHADER_UNIFORM_INT);
     int falloff = env->physical ? 1 : 0;
-    SetShaderValue(litShader, locPhysicalFalloff, &falloff, SHADER_UNIFORM_INT);
+    SetLit(locPhysicalFalloff, &falloff, SHADER_UNIFORM_INT);
 
     Vector3 pos[MAX_LIGHTS] = { 0 }, col[MAX_LIGHTS] = { 0 }, dir[MAX_LIGHTS] = { 0 };
     float cone[MAX_LIGHTS] = { 0 }, range[MAX_LIGHTS] = { 0 };
@@ -1462,19 +1535,25 @@ void Render_MainBegin(Camera3D cam, const Env *env)
         if (i < n) { pos[i] = env->lights[i].pos; col[i] = env->lights[i].color; dir[i] = env->lights[i].dir; cone[i] = env->lights[i].cosCone; range[i] = env->lights[i].range; }
         else { cone[i] = -2.0f; range[i] = 1.0f; }
     }
-    SetShaderValue(litShader, locLightCount, &n, SHADER_UNIFORM_INT);
-    SetShaderValueV(litShader, locLPos, pos, SHADER_UNIFORM_VEC3, MAX_LIGHTS);
-    SetShaderValueV(litShader, locLCol, col, SHADER_UNIFORM_VEC3, MAX_LIGHTS);
-    SetShaderValueV(litShader, locLDir, dir, SHADER_UNIFORM_VEC3, MAX_LIGHTS);
-    SetShaderValueV(litShader, locLCone, cone, SHADER_UNIFORM_FLOAT, MAX_LIGHTS);
-    SetShaderValueV(litShader, locLRange, range, SHADER_UNIFORM_FLOAT, MAX_LIGHTS);
+    SetLit(locLightCount, &n, SHADER_UNIFORM_INT);
+    SetLitV(locLPos, pos, SHADER_UNIFORM_VEC3, MAX_LIGHTS);
+    SetLitV(locLCol, col, SHADER_UNIFORM_VEC3, MAX_LIGHTS);
+    SetLitV(locLDir, dir, SHADER_UNIFORM_VEC3, MAX_LIGHTS);
+    SetLitV(locLCone, cone, SHADER_UNIFORM_FLOAT, MAX_LIGHTS);
+    SetLitV(locLRange, range, SHADER_UNIFORM_FLOAT, MAX_LIGHTS);
 
-    rlEnableShader(litShader.id);
-    int slot = SHADOW_SLOT;
-    rlActiveTextureSlot(slot);
-    rlEnableTexture(shadowRT.depth.id);
-    rlSetUniform(locShadowMap, &slot, SHADER_UNIFORM_INT, 1);
-    BindProbes();
+    for (int pass = 0; pass < 2; pass++)       // the lit program, then its instanced copy (same units)
+    {
+        if (pass && !Render_CanInstance()) break;
+        bindInst = pass == 1;
+        rlEnableShader(pass ? litInstShader.id : litShader.id);
+        int slot = SHADOW_SLOT;
+        rlActiveTextureSlot(slot);
+        rlEnableTexture(shadowRT.depth.id);
+        rlSetUniform(UL(locShadowMap), &slot, SHADER_UNIFORM_INT, 1);
+        BindProbes();
+    }
+    bindInst = false;
     rlActiveTextureSlot(0);
 
     // Equivalent of BeginMode3D, but rendering into an arbitrary screen rectangle
@@ -1604,13 +1683,13 @@ void SetMatDefault(void) { SetMat(0.08f, 16.0f, 0.0f, (Vector3){ 0, 0, 0 }); }
 void SetWater(bool on)
 {
     int v = on ? 1 : 0;
-    SetShaderValue(litShader, locIsWater, &v, SHADER_UNIFORM_INT);
+    SetLit(locIsWater, &v, SHADER_UNIFORM_INT);
 }
 
 void SetFogScale(float s)
 {
     float d = baseFogDensity*s;
-    SetShaderValue(litShader, locFogDensity, &d, SHADER_UNIFORM_FLOAT);
+    SetLit(locFogDensity, &d, SHADER_UNIFORM_FLOAT);
 }
 
 void Render_SetDoubleSided(bool on)
@@ -1634,40 +1713,41 @@ static long drawCount = 0;             // meshes drawn (Render_TakeDrawCount)
 
 long Render_TakeDrawCount(void) { long n = drawCount; drawCount = 0; return n; }
 
-static void DrawWith(Mesh m, Matrix xf, Color c, const MaterialRes *mr)
+// The material to draw mesh m with: the lit shader (or the depth shader in the shadow pass) with mr's
+// surface, base color c; instanced tells the vertex shader where the world matrix comes from
+static Material PrepareMaterial(Mesh m, Color c, const MaterialRes *mr, bool mirror, bool instanced)
 {
-    if (m.vertexCount == 0) return;
-    drawCount++;
-    bool mirror = Mat_Mirrors(xf);
     int alphaMode = mr ? mr->alphaMode : MAT_BLEND;
     float cutoff = mr ? mr->alphaCutoff : 0.5f;
     Material mat;
     if (inShadow)
     {
         mat = depthMat;
-        mat.shader = depthShader;
-        SetShaderValue(depthShader, locDepthAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
-        SetShaderValue(depthShader, locDepthAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
+        mat.shader = instanced ? depthInstShader : depthShader;
+        SetShaderValue(mat.shader, instanced ? locDepthInstAlphaMode : locDepthAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
+        SetShaderValue(mat.shader, instanced ? locDepthInstAlphaCutoff : locDepthAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
         mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
         mat.maps[MATERIAL_MAP_DIFFUSE].texture = OrDefault(mr ? mr->baseTex : (Texture2D){ 0 });
     }
     else
     {
         mat = litMat;
-        mat.shader = litShader;
+        mat.shader = instanced ? litInstShader : litShader;
+        #define MATSET(loc, v, t) SetShaderValue(mat.shader, instanced ? InstLoc(loc) : (loc), v, t)
         float metallic = mr ? mr->metallic : 0.0f, roughness = mr ? mr->roughness : shimRoughness, specular = mr ? 1.0f : shimSpecular;
         float normalScale = mr ? mr->normalScale : 1.0f, occlusion = mr ? mr->occlusionStrength : 0.0f;
         Vector3 emissive = mr ? mr->emissive : shimEmissive;
         Vector2 side = { doubleSided ? 1.0f : 0.0f, mirror ? -1.0f : 1.0f };
-        SetShaderValue(litShader, locMetallic, &metallic, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(litShader, locRoughness, &roughness, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(litShader, locSpecular, &specular, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(litShader, locNormalScale, &normalScale, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(litShader, locOcclusion, &occlusion, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(litShader, locEmissive, &emissive, SHADER_UNIFORM_VEC3);
-        SetShaderValue(litShader, locAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
-        SetShaderValue(litShader, locAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(litShader, locDrawSide, &side, SHADER_UNIFORM_VEC2);
+        MATSET(locMetallic, &metallic, SHADER_UNIFORM_FLOAT);
+        MATSET(locRoughness, &roughness, SHADER_UNIFORM_FLOAT);
+        MATSET(locSpecular, &specular, SHADER_UNIFORM_FLOAT);
+        MATSET(locNormalScale, &normalScale, SHADER_UNIFORM_FLOAT);
+        MATSET(locOcclusion, &occlusion, SHADER_UNIFORM_FLOAT);
+        MATSET(locEmissive, &emissive, SHADER_UNIFORM_VEC3);
+        MATSET(locAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
+        MATSET(locAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
+        MATSET(locDrawSide, &side, SHADER_UNIFORM_VEC2);
+        #undef MATSET
         MaterialMap *mp = mat.maps;
         mp[MATERIAL_MAP_DIFFUSE].color = c;
         mp[MATERIAL_MAP_DIFFUSE].texture = OrDefault(mr ? mr->baseTex : (Texture2D){ 0 });
@@ -1679,20 +1759,70 @@ static void DrawWith(Mesh m, Matrix xf, Color c, const MaterialRes *mr)
         mp[MATERIAL_MAP_HEIGHT].texture = skyTex;
         mp[MATERIAL_MAP_BRDF].texture = brdfTex;
     }
-    // Meshes without tangents or UVs: the attribute is left off (it reads its constant default)
-    // instead of pointing at a buffer that is not there
-    int *locs = mat.shader.locs, keepTan = locs[SHADER_LOC_VERTEX_TANGENT], keepUv = locs[SHADER_LOC_VERTEX_TEXCOORD01];
+    (void)m;
+    return mat;
+}
+
+// Meshes without tangents or UVs: the attribute is left off (it reads its constant default) instead of
+// pointing at a buffer that is not there. Returns what to put back with RestoreAttribs.
+typedef struct KeptLocs { int tan, uv; } KeptLocs;
+static KeptLocs SkipMissingAttribs(Mesh m, Material *mat)
+{
+    int *locs = mat->shader.locs;
+    KeptLocs k = { locs[SHADER_LOC_VERTEX_TANGENT], locs[SHADER_LOC_VERTEX_TEXCOORD01] };
     if (!m.vboId[SHADER_LOC_VERTEX_TANGENT]) locs[SHADER_LOC_VERTEX_TANGENT] = -1;
     if (!m.vboId[SHADER_LOC_VERTEX_TEXCOORD01]) locs[SHADER_LOC_VERTEX_TEXCOORD01] = -1;
+    return k;
+}
+static void RestoreAttribs(Material *mat, KeptLocs k)
+{
+    mat->shader.locs[SHADER_LOC_VERTEX_TANGENT] = k.tan;
+    mat->shader.locs[SHADER_LOC_VERTEX_TEXCOORD01] = k.uv;
+}
+
+static void DrawWith(Mesh m, Matrix xf, Color c, const MaterialRes *mr)
+{
+    if (m.vertexCount == 0) return;
+    drawCount++;
+    bool mirror = Mat_Mirrors(xf);
+    Material mat = PrepareMaterial(m, c, mr, mirror, false);
+    KeptLocs k = SkipMissingAttribs(m, &mat);
     bool cullFront = in3D && !doubleSided && mirror;     // its triangles reach the screen clockwise
     if (cullFront) rlSetCullFace(RL_CULL_FACE_FRONT);
     DrawMesh(m, mat, xf);
     if (cullFront) rlSetCullFace(RL_CULL_FACE_BACK);
-    locs[SHADER_LOC_VERTEX_TANGENT] = keepTan;
-    locs[SHADER_LOC_VERTEX_TEXCOORD01] = keepUv;
+    RestoreAttribs(&mat, k);
 }
 
 void DrawPart(Mesh m, Matrix xf, Color c) { DrawWith(m, xf, c, NULL); }
+
+bool Render_CanInstance(void)
+{
+    Shader sh = inShadow ? depthInstShader : litInstShader;
+    return sh.id && sh.id != rlGetShaderIdDefault() && sh.locs && sh.locs[SHADER_LOC_VERTEX_INSTANCETRANSFORM] >= 0;
+}
+
+void DrawPartMatInstanced(Mesh m, const Matrix *xf, int count, bool mirror, int matId)
+{
+    if (m.vertexCount == 0 || count <= 0) return;
+    if (!Render_CanInstance())              // a project's shader without instancing: one draw each
+    {
+        for (int i = 0; i < count; i++) DrawPartMat(m, xf[i], WHITE, matId);
+        return;
+    }
+    const MaterialRes *mr = Mat_Get(matId);
+    bool two = mr->doubleSided && !doubleSided;
+    if (two) Render_SetDoubleSided(true);
+    drawCount++;
+    Material mat = PrepareMaterial(m, mr->baseColor, matId > 0 ? mr : NULL, mirror, true);
+    KeptLocs k = SkipMissingAttribs(m, &mat);
+    bool cullFront = in3D && !doubleSided && mirror;
+    if (cullFront) rlSetCullFace(RL_CULL_FACE_FRONT);
+    DrawMeshInstanced(m, mat, xf, count);
+    if (cullFront) rlSetCullFace(RL_CULL_FACE_BACK);
+    RestoreAttribs(&mat, k);
+    if (two) Render_SetDoubleSided(false);
+}
 
 void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId)
 {

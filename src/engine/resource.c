@@ -363,9 +363,10 @@ static const PropDesc propsModel[] = {
     { "tint", "Tint", PT_COLOR, PROP_OFFSET(ModelData, tint), 0, 0, 0, NULL, 0, 0 },
     { "snap_to_ground", "Snap To Ground", PT_BOOL, PROP_OFFSET(ModelData, snap), 0, 0, 0, NULL, 0, 0 },
     { "cast_shadow", "Cast Shadow", PT_BOOL, PROP_OFFSET(ModelData, castShadow), 0, 0, 0, NULL, 0, 0 },
+    { "lod", "LOD & Culling", PT_BOOL, PROP_OFFSET(ModelData, lod), 0, 0, 0, NULL, 0, 0 },
 };
 
-static void ModelDefaults(void *d) { *(ModelData *)d = (ModelData){ .tint = WHITE, .snap = true, .castShadow = true }; }
+static void ModelDefaults(void *d) { *(ModelData *)d = (ModelData){ .tint = WHITE, .snap = true, .castShadow = true, .lod = true }; }
 
 static void ModelBuild(const Object *o, const void *data, ObjGeometry *g)
 {

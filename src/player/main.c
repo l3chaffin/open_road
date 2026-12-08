@@ -99,6 +99,7 @@ int main(int argc, char **argv)
     Play_End(&s);
     Ui_ClearCache();
     Audio_Shutdown();
+    Nav_FreeAll();
     Render_Shutdown();
     CloseWindow();
     Pack_Unmount();

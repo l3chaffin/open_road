@@ -37,6 +37,9 @@ typedef struct ObjCache {
     int *blendMat;
     int blendCount;
     bool blendBuilt;            // blendMesh matches geo.mesh (it may have no blended parts)
+    // Instancing (scene_instance.c): its model's group + 1 (0: none), and whether the group draws it
+    int inst;
+    bool instanced;
 } ObjCache;
 #define DYNAMIC_SYNCS 60        // an object that has not moved for this many syncs goes back into its chunk
 
@@ -59,6 +62,19 @@ void Scene_ComputeWorld(int id, int depth);
 bool Scene_PickBox(const Object *o, BoundingBox *out);
 size_t Comp_Size(int type);
 bool Obj_Builds(const Object *o);
+
+// scene_draw.c helpers shared with scene_instance.c
+BoundingBox Scene_WorldBox(BoundingBox b, Matrix m);    // the world box around a local box under m
+bool Scene_TooSmallToCast(float size);                  // the shadow map being drawn leaves out casters this size
+int Scene_UploadOpaqueParts(const MeshBuilder *g, Mesh **mesh, int **mat);   // one GPU mesh per non-blended material
+
+// scene_instance.c (Scene_Sync calls Count, then Takes per object, then Finish; Scene_Draw calls Draw)
+void Inst_Count(void);          // groups the nodes that can be instances
+bool Inst_Takes(int id);        // its group draws it (enough members)
+void Inst_Finish(void);         // builds groups' GPU copies, gathers the members' matrices
+void Inst_Draw(Vector3 camPos, bool shadow);
+void Inst_FreeAll(void);        // Scene_ClearChunks
+int Inst_LodTriangles(const char *path, int level);     // triangles of a group's level (tests), 0 if none
 
 // scene_draw.c
 void Scene_ClearChunks(void);               // Scene_Clear: frees and empties every chunk

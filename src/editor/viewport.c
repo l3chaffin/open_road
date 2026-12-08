@@ -253,6 +253,7 @@ void DrawViewport(float dt)
     if (sel >= 0 && Scene_Get(sel)) DrawColliders(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawProbeVolume(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawCharacterCapsule(sel);
+    if (sel >= 0 && Scene_Get(sel)) DrawNavVolume(sel);
     DrawCameraRigs(sel);
     if (sel >= 0 && Scene_Get(sel) && showBones) DrawSkeletons(sel);
     if (sel >= 0 && Scene_Get(sel) && Scene_Class(Scene_Get(sel)->cls)->hasTransform) DrawSelectionBox(sel, COL_ACCENT);

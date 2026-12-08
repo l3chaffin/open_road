@@ -12,7 +12,8 @@
 // ----------------------------------------------------------------------------
 static float sessionScale = 1.0f;
 static float hitStopLeft = 0.0f, hitStopScale = 0.0f;      // real seconds left of a hit-stop, and its scale
-static float nodeScale[MAX_OBJECTS];
+static float nodeScale[MAX_OBJECTS];                      // only the first nodeScaleHigh are set
+static int nodeScaleHigh = 0;
 static int nodeScaleCount = 0;                             // nodes whose own scale is not 1
 static double gameTime = 0;
 static float lastGameDt = 0, lastRealDt = 0;
@@ -28,13 +29,14 @@ void Time_HitStop(float seconds, float scale)
 void Time_SetNodeScale(int id, float s)
 {
     if (id < 0 || id >= MAX_OBJECTS) return;
+    while (nodeScaleHigh <= id) nodeScale[nodeScaleHigh++] = 1.0f;
     s = Clamp(s, 0.0f, 100.0f);
     bool was = nodeScale[id] != 1.0f, is = s != 1.0f;
     nodeScale[id] = s;
     nodeScaleCount += (is ? 1 : 0) - (was ? 1 : 0);
 }
 
-float Time_OwnNodeScale(int id) { return (id >= 0 && id < MAX_OBJECTS) ? nodeScale[id] : 1.0f; }
+float Time_OwnNodeScale(int id) { return (id >= 0 && id < nodeScaleHigh) ? nodeScale[id] : 1.0f; }
 
 float Time_NodeScale(int id)
 {
@@ -44,7 +46,7 @@ float Time_NodeScale(int id)
     {
         const Object *o = Scene_Get(id);
         if (!o) break;
-        s *= nodeScale[id];
+        s *= Time_OwnNodeScale(id);
         id = o->parent;
     }
     return s;
@@ -56,7 +58,7 @@ void Time_Reset(void)
 {
     sessionScale = 1.0f;
     hitStopLeft = 0.0f;
-    for (int i = 0; i < MAX_OBJECTS; i++) nodeScale[i] = 1.0f;
+    nodeScaleHigh = 0;
     nodeScaleCount = 0;
     gameTime = 0;
     lastGameDt = lastRealDt = 0;

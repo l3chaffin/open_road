@@ -367,7 +367,7 @@ static void DestroyFor(int id)
     if (pb[id].type == BODY_DYNAMIC) dynDirty = true;
     pb[id].state = PB_SKIP;
     bodyCount--;
-    for (int i = 0; i < Scene_Capacity() && i < MAX_OBJECTS; i++) if (owner[i] == id) owner[i] = -1;
+    for (int i = 0; i < pbHigh; i++) if (owner[i] == id) owner[i] = -1;
 }
 
 // ----------------------------------------------------------------------------
@@ -391,9 +391,9 @@ void Physics_Begin(void)
     eventCount = 0;
     // Only what the last session wrote: clearing all of pb would touch (and keep) its every page
     memset(pb, 0, sizeof(PBody)*(size_t)pbHigh);
-    for (int i = 0; i < MAX_OBJECTS; i++) owner[i] = -1;
     int cap = Scene_Capacity();
     pbHigh = cap < MAX_OBJECTS ? cap : MAX_OBJECTS;
+    for (int i = 0; i < pbHigh; i++) owner[i] = -1;
     bool terrain = false;
     for (int id = 0; id < cap && id < MAX_OBJECTS; id++)
     {
@@ -425,7 +425,7 @@ bool Physics_ShapeIsDynamic(b3ShapeId s) { return b3Shape_IsValid(s) && b3Body_G
 int Physics_ShapeBody(b3ShapeId s) { return b3Shape_IsValid(s) ? (int)(intptr_t)b3Body_GetUserData(b3Shape_GetBody(s)) - 1 : -1; }
 bool Physics_HasBody(int id) { return HasBody(id); }
 bool Physics_Owns(int id) { return IsDynamic(id) && pb[id].enabled; }
-int Physics_BodyOf(int id) { return running && id >= 0 && id < MAX_OBJECTS ? owner[id] : -1; }
+int Physics_BodyOf(int id) { return running && id >= 0 && id < pbHigh ? owner[id] : -1; }
 int Physics_BodyCount(void) { return running ? bodyCount : 0; }
 
 static void RebuildDynList(void)
@@ -447,7 +447,12 @@ static Matrix WorldFromLocal(const Object *o)
 static void FollowScene(float frameTime)
 {
     int cap = Scene_Capacity();
-    if (cap > pbHigh) pbHigh = cap < MAX_OBJECTS ? cap : MAX_OBJECTS;
+    if (cap > pbHigh)
+    {
+        int high = cap < MAX_OBJECTS ? cap : MAX_OBJECTS;
+        for (int i = pbHigh; i < high; i++) owner[i] = -1;
+        pbHigh = high;
+    }
     for (int id = 0; id < cap && id < MAX_OBJECTS; id++)
     {
         PBody *b = &pb[id];

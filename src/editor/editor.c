@@ -58,6 +58,18 @@ static void BakeProbes(void)
     Log(LOG_OK_C, "Baked %d light probe volume%s (%d probes) in %.1f s. Save the scene to keep the links to the files.",
         st.volumes, st.volumes == 1 ? "" : "s", st.probes, st.seconds);
 }
+// Bakes every visible navigation volume of the scene
+void BakeNav(void)
+{
+    NavBakeStats st;
+    char err[256];
+    if (!Nav_Bake(-1, &st, err, sizeof(err))) { Log(LOG_ERR_C, "Navigation was not baked: %s", err); return; }
+    snprintf(trackLabel, sizeof(trackLabel), "Bake Navigation");
+    dirty = true;                       // the volumes' Baked Data paths changed
+    Log(LOG_OK_C, "Baked %d navigation volume%s (%d walkable cells, %d separate area%s) in %.2f s. Save the scene to keep the links to the files.",
+        st.volumes, st.volumes == 1 ? "" : "s", st.cells, st.regions, st.regions == 1 ? "" : "s", st.seconds);
+}
+
 bool quitRequested = false, quitNow = false;
 bool animPreview = false;    // Animators with Play On Start play in the viewport (an animation session)
 bool showBones = true;       // draw the skeletons of animated models in the selection
@@ -517,6 +529,7 @@ int main(int argc, char **argv)
     Ui_ClearCache();
     gm->shutdown();
     Audio_Shutdown();
+    Nav_FreeAll();
     Render_Shutdown();
     UI_Shutdown();
     CloseWindow();
