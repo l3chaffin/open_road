@@ -44,6 +44,7 @@ bool previewFollow = true;
 
 bool playing = false;
 bool bakeProbesRequested = false;
+bool bakeReflectionsRequested = false;
 
 // Bakes every visible light probe volume of the scene in the light of the editor's preview hour
 static void BakeProbes(void)
@@ -58,6 +59,20 @@ static void BakeProbes(void)
     Log(LOG_OK_C, "Baked %d light probe volume%s (%d probes) in %.1f s. Save the scene to keep the links to the files.",
         st.volumes, st.volumes == 1 ? "" : "s", st.probes, st.seconds);
 }
+// Bakes every visible reflection probe of the scene in the light of the editor's preview hour
+static void BakeReflections(void)
+{
+    Log(LOG_INFO_C, "Baking reflection probes at %02d:%02d...", (int)previewHour, (int)((previewHour - (int)previewHour)*60));
+    Env env = Play_SkyEnv(previewHour);
+    ReflectionBakeStats st;
+    char err[256];
+    if (!Reflections_Bake(&env, -1, &st, err, sizeof(err))) { Log(LOG_ERR_C, "Reflection probes were not baked: %s", err); return; }
+    snprintf(trackLabel, sizeof(trackLabel), "Bake Reflection Probes");
+    dirty = true;                       // the probes' Baked Data paths changed (the scene must be saved to keep them)
+    Log(LOG_OK_C, "Baked %d reflection probe%s in %.1f s. Save the scene to keep the links to the files.",
+        st.probes, st.probes == 1 ? "" : "s", st.seconds);
+}
+
 // Bakes every visible navigation volume of the scene
 void BakeNav(void)
 {
@@ -285,6 +300,7 @@ int main(int argc, char **argv)
         if (!playing) Timeline_Update(bottomTab == 4 && !IsUiDoc(), dt);    // the sequence's pose at the playhead
         if (!playing) { Anim_Update(dt); Particles_Update(dt); Scene_Sync(); }    // previews (the play session updates its own animations and particles)
         if (bakeProbesRequested) { bakeProbesRequested = false; if (!playing) BakeProbes(); }   // renders offscreen: outside BeginDrawing
+        if (bakeReflectionsRequested) { bakeReflectionsRequested = false; if (!playing) BakeReflections(); }
 
         BeginDrawing();
         ClearBackground(COL_BG);

@@ -81,7 +81,7 @@ bool Data_RelativePath(const char *file, char *out, int size);
 //   A file without one is treated as version 1. Readers accept every version up to the one this
 //   engine writes (older ones are upgraded as they are read) and refuse newer ones with a message,
 //   so an older editor never opens a newer project's file and saves it back with data missing.
-//   Baked binary files (navmesh, light probes, packs) keep a version in their magic and are rebaked.
+//   Baked binary files (navmesh, light and reflection probes, packs) keep a version in their magic and are rebaked.
 // ----------------------------------------------------------------------------
 typedef enum FileFormat { FORMAT_SCENE, FORMAT_MATERIAL, FORMAT_SEQUENCE, FORMAT_UI, FORMAT_SAVE, FORMAT_COUNT } FileFormat;
 int Format_Version(FileFormat f);                // the version this engine writes
@@ -532,8 +532,8 @@ bool Render_CanInstance(void);                   // the current pass's shader dr
 #define MAX_COMPONENT_TYPES  64
 #define MAX_COMPONENTS       12     // per object
 
-enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_NAV_VOLUME, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_NAV_VOLUME, CLS_REFLECTION_PROBE, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -1650,6 +1650,52 @@ void Probes_FreeAll(void);                       // GPU textures and loaded data
 int Probes_LoadedCount(void);                    // volume files loaded
 
 // ----------------------------------------------------------------------------
+// Reflection probes (reflections.c): baked reflections for shiny surfaces
+//
+// A ReflectionProbe node (CLS_REFLECTION_PROBE, component COMP_REFLECTION_PROBE) captures the scene
+// around its position in six directions (the sun with shadows, lights, the light probes' indirect
+// light, emissive parts and the sky) and keeps it prefiltered for each roughness, from mirror (level 0)
+// to fully rough (the last level). Surfaces inside its box, axis aligned around the node (rotation and
+// scale do not apply), reflect it instead of the sky: it fades in over Blend Distance from the box's
+// faces, smaller boxes win over the larger ones they sit in, and the sky's reflection fills in the
+// rest. Box Projection bends the reflection onto the box's walls, so a room's reflections line up
+// with the room wherever the surface is (the box should then match the room). The result is saved to
+// the probe's .refl file (in reflections/), loaded by Play_RenderView; it is baked for one time of day
+// and Intensity scales it. Reflections do not see other reflection probes (only the sky's).
+// ----------------------------------------------------------------------------
+#define MAX_REFLECTION_PROBES 8     // probes the shader blends at once (those nearest the camera)
+#define REFL_LEVELS           6     // roughness levels: roughness level/(REFL_LEVELS - 1)
+#define REFL_CAPTURE          128   // pixels across each of the six views a probe renders
+extern const char *const Reflections_Extensions[1];   // ".refl"
+
+typedef struct ReflectionProbeData {
+    Vector3 size;               // the box the probe reflects into, centered on the node
+    float blend;                // meters inside the box's faces over which it fades in
+    bool boxProjection;         // reflect onto the box's walls (a room) instead of infinitely far away (open ground)
+    float intensity;            // 1 = as baked
+    char data[OBJ_NAME];        // the baked .refl file (Reflections_Bake fills it in)
+} ReflectionProbeData;
+#define REFLECTION_PROBE_DATA(o) OBJ_COMP(o, COMP_REFLECTION_PROBE, ReflectionProbeData)
+
+typedef struct ReflectionBakeStats {
+    int probes;                 // baked
+    double seconds;
+} ReflectionBakeStats;
+
+// Bakes the visible reflection probes of the scene (only == -1), or the probe node only, in the light of
+// env (as Probes_Bake; the light probes' baked light is used too). Writes each probe's file and sets its
+// data path. Call outside BeginDrawing / EndDrawing. False and err on failure (nothing is written then).
+bool Reflections_Bake(const Env *env, int only, ReflectionBakeStats *stats, char *err, int errSize);
+// Loads changed probe files and gives the renderer the probes nearest viewPos (Play_RenderView calls it)
+void Reflections_Prepare(const Env *env, Vector3 viewPos);
+// The baked reflection a surface at p sees in direction dir (normalized) at roughness 0..1, blended
+// as the shader does (without the sky: false where no probe covers p), in the units of Env colors
+// without pre-exposure. Lua: reflections.sample(p, dir [, roughness]).
+bool Reflections_Sample(Vector3 p, Vector3 dir, float roughness, Vector3 *out);
+void Reflections_FreeAll(void);                  // the atlas texture and loaded files (Render_Shutdown calls it)
+int Reflections_LoadedCount(void);               // probe files loaded
+
+// ----------------------------------------------------------------------------
 // Navigation (nav.c): baked walkable areas and paths across them, for characters the game steers
 //
 // A NavVolume node (CLS_NAV_VOLUME, component COMP_NAV_VOLUME) is a box, axis aligned (the node's
@@ -2153,7 +2199,8 @@ typedef struct PlaySession {
 
 Env Play_SkyEnv(float hour);                         // sun, sky, ambient and fog for the hour
 // Cascaded shadow pass + sky + the lit scene into the given screen rectangle. The Light nodes
-// nearest lightCenter (within 160 units) light it, the scene's baked light probes (Probes_Prepare) too.
+// nearest lightCenter (within 160 units) light it, the scene's baked light probes (Probes_Prepare) and
+// reflection probes (Reflections_Prepare) too.
 void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter);
 void Play_Init(void);                                // adds the "game" Lua functions (once)
 void Play_DefaultScene(void);                        // replaces the scene with a small sample world

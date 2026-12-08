@@ -177,6 +177,7 @@ static int locBlurTexel, locBlurNearFar, locBlurDepth;
 static int locDownTexel, locDownFirst, locDownExposure, locDownThreshold, locUpTexel, locUpSpread, locUpCurrent;
 static int locBrdfSize, locSkySize, locSkyTop, locSkyHorizon;
 static int locProbeCount, locProbeTex[MAX_PROBE_VOLUMES], locProbeOrigin, locProbeStep, locProbeDims, locProbeScale, locProbeBias;
+static int locReflCount, locReflAtlas, locReflLevel, locReflCell, locReflMin, locReflMax, locReflCenter, locReflParams;
 // SetMat: the surface of DrawPart and of material 0 (the look builders and shapes have had all along)
 static float shimRoughness = 0.58f, shimSpecular = 0.67f;
 static Vector3 shimEmissive;
@@ -187,8 +188,12 @@ static unsigned int brdfFbo, skyFbo;
 static Vector3 skyTopMade = { -1, -1, -1 }, skyHorizonMade;
 #define SHADOW_SLOT 11                  // a texture unit no material map uses (DrawMesh binds map i to unit i)
 #define PROBE_SLOT  12                  // light probe volumes: units 12..15
+#define REFL_SLOT   9                   // the reflection probe atlas (raylib's prefilter map slot, which no material uses)
 static RenderProbe probes[MAX_PROBE_VOLUMES];
 static int probeCount = 0;
+static RenderReflection refls[MAX_REFLECTION_PROBES];
+static int reflCount = 0;
+static unsigned int reflAtlas = 0;
 static bool captureActive = false;      // Render_CaptureBegin: linear output into the whole target
 static float baseFogDensity = 0.003f;
 static bool in3D = false;           // inside a 3D pass: back faces are culled
@@ -1125,6 +1130,8 @@ static void FetchLocations(int i)
         for (int k = 0; k < MAX_PROBE_VOLUMES; k++) locProbeTex[k] = L(TextFormat("probeTex%d", k));
         locProbeOrigin = L("probeOrigin"); locProbeStep = L("probeStep"); locProbeDims = L("probeDims");
         locProbeScale = L("probeScale"); locProbeBias = L("probeBias");
+        locReflCount = L("reflCount"); locReflAtlas = L("reflAtlas"); locReflLevel = L("reflLevel"); locReflCell = L("reflCell");
+        locReflMin = L("reflMin"); locReflMax = L("reflMax"); locReflCenter = L("reflCenter"); locReflParams = L("reflParams");
         break;
     case PR_DEPTH: locDepthAlphaMode = L("alphaMode"); locDepthAlphaCutoff = L("alphaCutoff"); locDepthUvScale = L("uvScale"); break;
     case PR_POST:
@@ -1258,6 +1265,7 @@ void Render_Shutdown(void)
     brdfFbo = skyFbo = 0;
     Particles_FreeTextures();
     Probes_FreeAll();
+    Reflections_FreeAll();
     Mat_Shutdown();
 }
 
@@ -1474,8 +1482,49 @@ static void BindProbes(void)
     rlSetUniform(UL(locProbeBias), bias, SHADER_UNIFORM_FLOAT, MAX_PROBE_VOLUMES);
 }
 
+void Render_SetReflections(unsigned int atlasTex, const RenderReflection *r, int n)
+{
+    reflAtlas = atlasTex;
+    reflCount = (atlasTex && r && n > 0) ? (n > MAX_REFLECTION_PROBES ? MAX_REFLECTION_PROBES : n) : 0;
+    for (int i = 0; i < reflCount; i++) refls[i] = r[i];
+}
+
+int Render_ReflectionCount(void) { return reflCount; }
+
+// The lit shader's reflection probe uniforms and atlas (the shader is enabled); the sampler always
+// points at its own unit
+static void BindReflections(void)
+{
+    int unit = REFL_SLOT, n = reflCount;
+    rlSetUniform(UL(locReflAtlas), &unit, SHADER_UNIFORM_INT, 1);
+    rlSetUniform(UL(locReflCount), &n, SHADER_UNIFORM_INT, 1);
+    Vector3 level[REFL_LEVELS];
+    for (int l = 0; l < REFL_LEVELS; l++) level[l] = (Vector3){ (float)Refl_Level[l][0], (float)Refl_Level[l][1], (float)Refl_Level[l][2] };
+    rlSetUniform(UL(locReflLevel), level, SHADER_UNIFORM_VEC3, REFL_LEVELS);
+    if (!n) return;
+    Vector2 cell[MAX_REFLECTION_PROBES] = { 0 };
+    Vector3 lo[MAX_REFLECTION_PROBES] = { 0 }, hi[MAX_REFLECTION_PROBES] = { 0 }, center[MAX_REFLECTION_PROBES] = { 0 }, params[MAX_REFLECTION_PROBES] = { 0 };
+    for (int i = 0; i < n; i++)
+    {
+        cell[i] = refls[i].cell; lo[i] = refls[i].boxMin; hi[i] = refls[i].boxMax; center[i] = refls[i].center;
+        params[i] = (Vector3){ refls[i].blend, refls[i].scale, refls[i].boxProjection ? 1.0f : 0.0f };
+    }
+    rlSetUniform(UL(locReflCell), cell, SHADER_UNIFORM_VEC2, MAX_REFLECTION_PROBES);
+    rlSetUniform(UL(locReflMin), lo, SHADER_UNIFORM_VEC3, MAX_REFLECTION_PROBES);
+    rlSetUniform(UL(locReflMax), hi, SHADER_UNIFORM_VEC3, MAX_REFLECTION_PROBES);
+    rlSetUniform(UL(locReflCenter), center, SHADER_UNIFORM_VEC3, MAX_REFLECTION_PROBES);
+    rlSetUniform(UL(locReflParams), params, SHADER_UNIFORM_VEC3, MAX_REFLECTION_PROBES);
+    rlActiveTextureSlot(REFL_SLOT);
+    rlEnableTexture(reflAtlas);
+}
+
 static void UnbindProbes(void)
 {
+    if (reflCount)
+    {
+        rlActiveTextureSlot(REFL_SLOT);
+        rlDisableTexture();
+    }
     if (!Gl3dReady()) return;
     for (int i = 0; i < probeCount; i++)
     {
@@ -1552,6 +1601,7 @@ void Render_MainBegin(Camera3D cam, const Env *env)
         rlEnableTexture(shadowRT.depth.id);
         rlSetUniform(UL(locShadowMap), &slot, SHADER_UNIFORM_INT, 1);
         BindProbes();
+        BindReflections();
     }
     bindInst = false;
     rlActiveTextureSlot(0);

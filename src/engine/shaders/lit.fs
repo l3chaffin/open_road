@@ -1,7 +1,8 @@
 // Lit (PBR) fragment shader: glTF metallic-roughness materials. GGX distribution, Smith-Schlick
 // visibility, Schlick Fresnel; the sun with cascaded shadows, point and spot lights, the sky as image-based
 // light (hemisphere irradiance, prefiltered reflections, split-sum BRDF table), baked light probe volumes
-// (spherical harmonics in 3D textures, replacing the hemisphere inside them), fog.
+// (spherical harmonics in 3D textures, replacing the hemisphere inside them), baked reflection probes
+// (prefiltered octahedral maps in one atlas, replacing the sky's reflection inside their boxes), fog.
 // Light colors have pi folded in: a white light on a white Lambert surface facing it gives white.
 // Inside the HDR view (outputLinear) it writes linear values; else it tone maps itself (ACES, sRGB).
 #version 330
@@ -74,6 +75,21 @@ uniform vec3 probeStep[MAXP];
 uniform vec3 probeDims[MAXP];
 uniform float probeScale[MAXP];
 uniform float probeBias[MAXP];
+
+// Reflection probes (reflections.c), smallest box first: probe i's cell in reflAtlas starts at pixel
+// reflCell[i]; roughness level l sits at reflLevel[l].xy in the cell, an octahedral map (y up) of
+// reflLevel[l].z texels across inside a one-texel border. reflParams: x blend distance, y intensity
+// times pre-exposure, z 1 for box projection.
+#define MAXR 8
+#define RLEVELS 6
+uniform int reflCount;
+uniform sampler2D reflAtlas;
+uniform vec3 reflLevel[RLEVELS];
+uniform vec2 reflCell[MAXR];
+uniform vec3 reflMin[MAXR];
+uniform vec3 reflMax[MAXR];
+uniform vec3 reflCenter[MAXR];
+uniform vec3 reflParams[MAXR];
 
 out vec4 finalColor;
 
@@ -180,6 +196,53 @@ vec3 Ambient(vec3 hemi, vec3 p, vec3 n, out float cover)
     return mix(hemi, probe, cover);
 }
 
+vec2 OctEncode(vec3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 p = n.xz;
+    if (n.y < 0.0) p = (1.0 - abs(p.yx))*vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    return p;
+}
+
+vec3 ReflLevel(int i, int l, vec2 t, vec2 atlasSize)
+{
+    vec3 lv = reflLevel[l];
+    return texture(reflAtlas, (reflCell[i] + lv.xy + 1.0 + t*lv.z)/atlasSize).rgb;
+}
+
+// The probes' reflection along R for a surface at p, and how much of it is left to the sky (rest):
+// each probe fades in over its blend distance inside its box, the smaller ones in front
+vec3 Reflections(vec3 p, vec3 R, float rough, out float rest)
+{
+    rest = 1.0;
+    if (reflCount <= 0) return vec3(0.0);
+    vec2 atlasSize = vec2(textureSize(reflAtlas, 0));
+    float lev = rough*float(RLEVELS - 1);
+    int l0 = int(floor(lev)), l1 = min(l0 + 1, RLEVELS - 1);
+    float lf = lev - float(l0);
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < MAXR; i++)
+    {
+        if (i >= reflCount || rest <= 0.001) break;
+        vec3 lo = reflMin[i], hi = reflMax[i];
+        vec3 e3 = min(p - lo, hi - p);
+        float inside = min(min(e3.x, e3.y), e3.z);
+        if (inside <= 0.0) continue;
+        float w = clamp(inside/max(reflParams[i].x, 1e-3), 0.0, 1.0);
+        vec3 d = R;
+        if (reflParams[i].z > 0.5)
+        {
+            vec3 tf = max((hi - p)/R, (lo - p)/R);         // where the ray leaves the box, seen from the capture point
+            d = p + R*min(min(tf.x, tf.y), tf.z) - reflCenter[i];
+        }
+        vec2 t = OctEncode(normalize(d))*0.5 + 0.5;
+        vec3 c = mix(ReflLevel(i, l0, t, atlasSize), ReflLevel(i, l1, t, atlasSize), lf);
+        sum += c*reflParams[i].y*w*rest;
+        rest *= 1.0 - w;
+    }
+    return sum;
+}
+
 vec3 ACES(vec3 x) { return clamp((x*(2.51*x + 0.03))/(x*(2.43*x + 0.59) + 0.14), 0.0, 1.0); }
 
 // Light arriving from L with radiance rad, reflected toward V
@@ -259,9 +322,10 @@ void main()
         col += Direct(N, V, Ld, lCol[i]*att, diffColor, F0, a);
     }
 
-    // The sky: hemisphere irradiance (or the light probes' inside a volume), and prefiltered reflections
-    // (dimmer where the sun is shadowed: a stand-in for the sky being occluded there too; inside a volume
-    // also dimmed by how much darker the probes are than the open sky)
+    // The sky: hemisphere irradiance (or the light probes' inside a volume), and prefiltered reflections:
+    // the reflection probes' inside their boxes, the rest the sky's (dimmer where the sun is shadowed: a
+    // stand-in for the sky being occluded there too; inside a volume also dimmed by how much darker the
+    // probes are than the open sky)
     vec3 sky = mix(ambGround, ambSky, N.y*0.5 + 0.5);
     float cover;
     vec3 hemi = Ambient(sky, fragPosition, N, cover);
@@ -272,10 +336,11 @@ void main()
         float lumSky = dot(sky, vec3(0.2126, 0.7152, 0.0722)), lumHemi = dot(hemi, vec3(0.2126, 0.7152, 0.0722));
         pre *= clamp(lumHemi/max(lumSky, 1e-4), 0.0, 1.0);
     }
+    float rest;
+    vec3 spec = Reflections(fragPosition, R, rough, rest) + pre*rest*(0.45 + 0.55*max(sh, 0.3));
     vec2 ab = texture(brdfLut, Table(brdfLut, vec2(ndv, rough))).rg;
     vec3 Fr = F0 + (max(vec3(1.0 - rough), F0) - F0)*pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
-    float specOcc = ao*(0.45 + 0.55*max(sh, 0.3));
-    col += diffColor*(1.0 - Fr)*hemi*ao + pre*(F0*ab.x + ab.y)*specOcc;
+    col += diffColor*(1.0 - Fr)*hemi*ao + spec*(F0*ab.x + ab.y)*ao;
     col += emis;
 
     float fogDist = length(viewPos - fragPosition);

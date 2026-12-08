@@ -345,6 +345,7 @@ void Script_OpenApi(lua_State *S, bool build)
     Anim_OpenLua(S);
     Particles_OpenLua(S);
     Probes_OpenLua(S);
+    Reflections_OpenLua(S);
     Character_OpenLua(S);
     Camera_OpenLua(S);
     Nav_OpenLua(S);

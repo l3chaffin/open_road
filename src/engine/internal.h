@@ -124,6 +124,24 @@ int Render_ProbeCount(void);
 void Render_CaptureBegin(RenderTexture2D rt);
 void Render_CaptureEnd(void);
 
+// render.c: reflection probes for the lit shader (reflections.c bakes them and packs them into one
+// atlas texture: a cell per probe, holding each roughness level as an octahedral map with a one-texel
+// border, at Refl_Level[l] = { x, y, size without the border } inside the cell)
+typedef struct RenderReflection {
+    Vector2 cell;               // the probe's cell in the atlas, in pixels
+    Vector3 boxMin, boxMax;     // where it applies
+    Vector3 center;             // where it was captured (box projection)
+    float blend;                // meters it fades in over
+    float scale;                // intensity times the frame's pre-exposure
+    bool boxProjection;
+} RenderReflection;
+extern const int Refl_Level[REFL_LEVELS][3];
+// Used by the main passes from now on, smallest box first (n 0 or atlas 0: none)
+void Render_SetReflections(unsigned int atlas, const RenderReflection *r, int n);
+int Render_ReflectionCount(void);
+// reflections.c: the "reflections" table of a play session's Lua state
+void Reflections_OpenLua(struct lua_State *S);
+
 // probes.c: the "probes" table of a play session's Lua state
 void Probes_OpenLua(struct lua_State *S);
 void Character_OpenLua(struct lua_State *S);    // character.c

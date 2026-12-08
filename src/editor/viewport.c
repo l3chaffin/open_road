@@ -252,6 +252,7 @@ void DrawViewport(float dt)
     UI_PushClip(vpRect);
     if (sel >= 0 && Scene_Get(sel)) DrawColliders(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawProbeVolume(sel);
+    if (sel >= 0 && Scene_Get(sel)) DrawReflectionProbe(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawCharacterCapsule(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawNavVolume(sel);
     DrawCameraRigs(sel);

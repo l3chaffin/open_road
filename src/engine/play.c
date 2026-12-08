@@ -99,6 +99,7 @@ void Play_RenderView(Camera3D cam, Rectangle view, Env *env, Vector3 lightCenter
                        ed->ssao, ed->ssaoRadius, ed->ssaoIntensity, ed->ssaoSamples, ed->ssaoDistance };
     Render_SetPostFx(&fx);
     Probes_Prepare(env, cam.position);         // the scene's baked light probe volumes nearest the camera
+    Reflections_Prepare(env, cam.position);    // and its reflection probes
 
     Rectangle tv = Render_ViewBegin(view);
     Profile_Begin("render: shadows");

@@ -394,6 +394,35 @@ static void Line3(Vector3 a, Vector3 b, float w, Color c)
     if (W2S(a, &sa) && W2S(b, &sb)) DrawLineEx(sa, sb, w, c);
 }
 
+// A reflection probe: its box, the inner box where it is at full strength (Blend Distance in), and
+// its capture point
+void DrawReflectionProbe(int id)
+{
+    const Object *o = Scene_Get(id);
+    const ReflectionProbeData *d = o ? REFLECTION_PROBE_DATA(o) : NULL;
+    if (!d) return;
+    Vector3 c = Scene_WorldPos(id), h = { fabsf(d->size.x)*0.5f, fabsf(d->size.y)*0.5f, fabsf(d->size.z)*0.5f };
+    for (int box = 0; box < 2; box++)
+    {
+        Vector3 e = box ? (Vector3){ h.x - d->blend, h.y - d->blend, h.z - d->blend } : h;
+        if (e.x <= 0 || e.y <= 0 || e.z <= 0) continue;
+        Color col = box ? (Color){ 140, 220, 255, 120 } : (Color){ 140, 220, 255, 255 };
+        for (int k = 0; k < 12; k++)    // the 12 edges: along each axis, at the 4 corners of the other two
+        {
+            int axis = k/4;
+            float s1 = (k & 1) ? 1.0f : -1.0f, s2 = (k & 2) ? 1.0f : -1.0f;
+            float p0[3], p1[3], ev[3] = { e.x, e.y, e.z }, cv[3] = { c.x, c.y, c.z };
+            for (int a = 0; a < 3; a++) p0[a] = p1[a] = cv[a];
+            p0[(axis + 1) % 3] = p1[(axis + 1) % 3] = cv[(axis + 1) % 3] + s1*ev[(axis + 1) % 3];
+            p0[(axis + 2) % 3] = p1[(axis + 2) % 3] = cv[(axis + 2) % 3] + s2*ev[(axis + 2) % 3];
+            p0[axis] -= ev[axis]; p1[axis] += ev[axis];
+            Line3((Vector3){ p0[0], p0[1], p0[2] }, (Vector3){ p1[0], p1[1], p1[2] }, box ? 1.0f : 1.5f, col);
+        }
+    }
+    Vector2 s;
+    if (W2S(c, &s)) { DrawCircleV(s, 6.0f, (Color){ 225, 240, 255, 255 }); DrawCircleV((Vector2){ s.x - 2, s.y - 2 }, 2.0f, (Color){ 90, 150, 210, 255 }); }
+}
+
 // A navigation volume: its box, and the outline of its baked walkable area (blocked cells crossed out)
 void DrawNavVolume(int id)
 {

@@ -144,8 +144,8 @@ void Icon(int k, Vector2 c, float s, Color col)
 }
 
 // Class icons: classes name an icon (ClassInfo.icon); these are the shapes the editor knows
-enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_CAMERA, CI_NAV, CI_COUNT };
-static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes", "camera", "nav" };
+enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_CAMERA, CI_NAV, CI_REFLECTION, CI_COUNT };
+static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes", "camera", "nav", "reflection" };
 
 static int IconIndex(const char *name)
 {
@@ -269,6 +269,14 @@ static void NamedIcon(const char *name, Vector2 c, float s)
             for (int i = 0; i < 3; i++)
                 for (int j = 0; j < 3; j++)
                     DrawCircleV((Vector2){ c.x + (i - 1)*s*0.55f, c.y + (j - 1)*s*0.55f }, s*(i == 1 && j == 1 ? 0.24f : 0.16f), dot);
+        } break;
+        case CI_REFLECTION:    // a mirror ball: a pale sphere with a darker lower half and a bright highlight
+        {
+            Color light = { 215, 235, 250, 255 }, dark = { 110, 150, 190, 255 };
+            DrawCircleV(c, s*0.95f, dark);
+            DrawCircleSector(c, s*0.95f, 180.0f, 360.0f, 16, light);
+            DrawRectangleV((Vector2){ c.x - s*0.95f, c.y - s*0.06f }, (Vector2){ s*1.9f, s*0.12f }, (Color){ 80, 110, 150, 255 });
+            DrawCircleV((Vector2){ c.x - s*0.35f, c.y - s*0.45f }, s*0.2f, WHITE);
         } break;
         case CI_CAMERA:        // a movie camera: a body with a lens and two reels
         {

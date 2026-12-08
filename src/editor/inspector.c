@@ -495,6 +495,13 @@ void DrawInspector(Rectangle r)
             bakeProbesRequested = true;
         cy += 36;
     }
+    // Reflection probes too (all of the scene's at once; bake the light probes first: the captures use their light)
+    if (REFLECTION_PROBE_DATA(o))
+    {
+        if (UI_Button(0x6104, (Rectangle){ area.x + 12, cy + 4, area.width - 24, 26 }, "Bake Reflection Probes", false) && !playing)
+            bakeReflectionsRequested = true;
+        cy += 36;
+    }
     // Navigation volumes too (all of the scene's at once)
     if (NAV_VOLUME_DATA(o))
     {

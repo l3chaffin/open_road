@@ -76,7 +76,7 @@ static const char *ClassLabel(int cls) { const ClassInfo *ci = Scene_Class(cls);
 // creatable game classes in registration order, then Node (if withNode). Game objects are prefabs.
 static int CreatableClasses(int *out, int max, bool withNode)
 {
-    static const int basic[] = { CLS_NODE3D, CLS_SHAPE, CLS_LIGHT, CLS_MODEL, CLS_PARTICLES, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_WATER, CLS_ENVIRONMENT, CLS_PROBE_VOLUME, CLS_NAV_VOLUME, CLS_CAMERA };
+    static const int basic[] = { CLS_NODE3D, CLS_SHAPE, CLS_LIGHT, CLS_MODEL, CLS_PARTICLES, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_WATER, CLS_ENVIRONMENT, CLS_PROBE_VOLUME, CLS_REFLECTION_PROBE, CLS_NAV_VOLUME, CLS_CAMERA };
     int n = 0;
     bool prefab = IsPrefabDoc();        // a prefab cannot hold a node the game allows only once
     for (int i = 0; i < (int)(sizeof(basic) / sizeof(basic[0])) && n < max; i++) if (!prefab || !Scene_Class(basic[i])->singleton) out[n++] = basic[i];
