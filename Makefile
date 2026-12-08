@@ -74,8 +74,12 @@ player.exe: $(PLAYER_OBJ) $(ENGINE_LIB)
 # The editor hosts the engine's default game module (default_module.c in libengine.a).
 # To host a game instead, link the game's objects (one of them defining GameModule_Get)
 # before -lengine: the linker then leaves the default out.
+# The editor carries the player inside it (src/editor/player_embed.c), so editor.exe works on its
+# own; it also uses the system's folder picker (ole32, uuid).
 editor.exe: $(EDITOR_OBJ) $(ENGINE_LIB)
-	$(CC) $(EDITOR_OBJ) -o $@ $(LDFLAGS) -Lbuild -lengine $(LDLIBS)
+	$(CC) $(EDITOR_OBJ) -o $@ $(LDFLAGS) -Lbuild -lengine $(LDLIBS) -lole32 -luuid
+
+build/editor/player_embed.o: player.exe
 
 # Each layer only sees the headers it is allowed to use
 build/engine/%.o: src/engine/%.c $(wildcard src/engine/*.h) | build/engine
@@ -127,7 +131,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model anim particles cull render instance pbr probes comp scene prefab script tasks debug play lamp proc collision drive world project audio audiobus physics character nav sequence save ui pack memory docs
+TESTS       ?= model anim particles cull render instance pbr material probes comp scene prefab script tasks debug play lamp proc collision drive world project audio audiobus physics character nav sequence save ui pack memory docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

@@ -216,7 +216,7 @@ static int BuildFile(const char *path, bool quiet)
         if (!B) { TraceLog(LOG_ERROR, "SCRIPT: cannot create the build state"); return f; }
         Script_OpenApi(B, true);
     }
-    char err[256];
+    char err[512];
     int env = Script_RunFileIn(B, path, err, sizeof(err));
     if (env == LUA_NOREF)                                       // keeps the last good version
     {
@@ -316,7 +316,7 @@ static void ProcBuild(const Object *o, const void *data, ObjGeometry *g)
     MeshRef *m = (MeshRef *)lua_newuserdatauv(B, sizeof(MeshRef), 0);
     m->g = g;
     luaL_setmetatable(B, MESH_MT);
-    char err[256];
+    char err[512];
     int first = g->mesh.count;      // this component's triangles start here
     inBuild = true;
     bool ok = Script_PCall(B, 2, err, sizeof(err));
@@ -325,7 +325,7 @@ static void ProcBuild(const Object *o, const void *data, ObjGeometry *g)
     lua_settop(B, 0);
     if (!ok && !sf->buildError[0])  // the first error per version of the file (not one per node)
     {
-        char msg[512];
+        char msg[1024];
         bool hasFile = strncmp(err, sf->path, strlen(sf->path)) == 0;
         snprintf(msg, sizeof(msg), "%.*s%s%.300s (in build on '%s')", OBJ_NAME, hasFile ? "" : sf->path, hasFile ? "" : ": ", err, o->name);
         BuildError(f, msg);
@@ -428,7 +428,7 @@ static void GridError(int f, int id, const char *fn, const char *err)
     ScriptFile *sf = &scriptFiles[f];
     if (sf->buildError[0]) return;            // the first error per version of the file
     const Object *o = Scene_Get(id);
-    char msg[512];
+    char msg[1024];
     bool hasFile = strncmp(err, sf->path, strlen(sf->path)) == 0;
     snprintf(msg, sizeof(msg), "%.*s%s%.300s (in %s on '%s')", OBJ_NAME, hasFile ? "" : sf->path, hasFile ? "" : ": ", err, fn, o ? o->name : "?");
     BuildError(f, msg);
@@ -438,7 +438,7 @@ bool Script_EvalHeights(int id, const char *path, int n, float x0, float z0, flo
 {
     int f = PushGridFunction(id, path, "height");     // 1: height, 2: node
     if (f < 0) return false;
-    char err[256];
+    char err[512];
     bool ok = true;
     inBuild = true;
     for (int iz = 0; iz < n && ok; iz++)
@@ -473,7 +473,7 @@ bool Script_EvalColors(int id, const char *path, int n, float x0, float z0, floa
 {
     int f = PushGridFunction(id, path, "ground_color");   // 1: ground_color, 2: node
     if (f < 0) return false;
-    char err[256];
+    char err[512];
     bool ok = true;
     inBuild = true;
     for (int iz = 0; iz < n && ok; iz++)
@@ -505,7 +505,7 @@ bool Script_RunGenerator(const char *path)
     Script_OpenApi(S, false);
     int saved = scriptBudgetLimit;
     scriptBudgetLimit = HOOK_LIMIT*50;
-    char err[256];
+    char err[512];
     int env = Script_RunFileIn(S, path, err, sizeof(err));
     bool ok = env != LUA_NOREF;
     if (ok)

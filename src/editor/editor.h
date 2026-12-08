@@ -196,6 +196,30 @@ void DrawNameDialog(void);
 void OpenExportDialog(void);
 void DrawExportDialog(void);
 bool ExportDialogOpen(void);
+// projects.c: the Projects dialog (recent projects, open a folder, new project)
+extern char switchProject[PROJECT_DIR_MAX];  // the project a running editor restarts on ("" = none)
+extern bool switchProjectNew, switchAsk;     // switchAsk: ask about unsaved tabs, then quit and restart
+void OpenProjectsDialog(bool startup);
+void DrawProjectsDialog(void);
+bool ProjectsDialogOpen(void);
+void Projects_Remember(const char *dir);     // puts the folder at the top of the recent list
+bool Projects_PickAtStartup(void);
+bool Projects_ChosenIsNew(void);
+const char *Projects_Chosen(void);
+void Projects_LaunchSwitch(void);
+// player_embed.c: the player to run or export with (next to the editor, else the built-in one)
+const char *PlayerExe(void);
+// os_win.c: what raylib has no function for (paths are UTF-8 with '/')
+bool Os_PickFolder(void *owner, const char *title, const char *start, char *out, int size);
+// An existing file of the types exts (".png;.jpg"; filterName labels them), starting in the folder start
+bool Os_PickFile(void *owner, const char *title, const char *start, const char *filterName, const char *exts, char *out, int size);
+// Where to write a new file: name suggested in start, ext (".mat") added when left out; asks before replacing
+bool Os_SaveFile(void *owner, const char *title, const char *start, const char *name, const char *filterName, const char *ext, char *out, int size);
+bool Os_HasFileDialogs(void);           // false: Os_PickFile and Os_SaveFile always return false
+bool Os_ExePath(char *out, int size);
+bool Os_Launch(const char *exe, const char *args);
+const char *Os_SettingsDir(void);            // the editor's per-user settings folder
+const char *Os_DocumentsDir(void);
 void SaveScene(void);
 bool OpenDoc(const char *rel, int kind);
 void ActivateDoc(int i);
@@ -244,6 +268,18 @@ void Assets_Show(const char *dir, const char *selected);
 void OpenDataFile(const char *path);     // with the program Windows associates with the file
 void AddComponent(int type);
 void DrawInspector(Rectangle r);
+// One property row (label and field) of data at (x, y), w wide; returns its height. pid: a unique row id.
+float Insp_PropRow(const PropDesc *p, void *data, float x, float y, float w, int pid, bool overridden, const ComponentInfo *ki);
+
+// material_edit.c: a material file (.mat) edited in the Inspector, in place of the node
+void MatEdit_Open(const char *rel);
+void MatEdit_Close(void);               // saves first
+bool MatEdit_Active(void);              // closes when another node is selected
+const char *MatEdit_Path(void);
+bool MatEdit_New(const char *base, char *outRel);   // asks where to save a new material (suggesting <base>.mat) and writes it with defaults
+// Asks for an image for a material map; a file outside the project is copied into textures/. False if cancelled.
+bool MatEdit_PickTexture(const char *current, char *outRel);
+void DrawMaterialInspector(Rectangle r);
 
 // ops.c
 void BuildChildren(void);

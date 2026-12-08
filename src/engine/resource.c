@@ -1,5 +1,6 @@
 // Resources: a cache of imported model files, and the engine's Model component that shows one.
 #include "internal.h"
+#include <ctype.h>
 #include "external/cgltf.h"     // raylib's own glTF parser (built into libraylib): material flags raylib does not load
 
 static ModelRes *models[MAX_MODEL_RES];
@@ -206,7 +207,27 @@ static int DefineMaterial(const char *rel, int j, Material *rm, const cgltf_mate
 static bool IsGltf(const char *file) { return IsFileExtension(file, ".gltf;.glb"); }
 
 // rel: the file relative to the data folder (names its materials)
-static bool Import(const char *file, const char *rel, MeshBuilder *b, int *meshCount, ModelSkin **skinOut)
+// Slot k of r: material id mat, named after the file's material (unique among the slots)
+static void AddSlot(ModelRes *r, int mat, const char *fileName, int j)
+{
+    if (r->slotCount >= MODEL_MAX_SLOTS) return;
+    for (int k = 0; k < r->slotCount; k++) if (r->slotMat[k] == mat) return;
+    char name[SLOT_NAME];
+    if (fileName && fileName[0]) snprintf(name, sizeof(name), "%s", fileName);
+    else snprintf(name, sizeof(name), "Material %d", j);
+    for (int k = 0; k < r->slotCount; k++)
+        if (strcmp(r->slotName[k], name) == 0) { char u[SLOT_NAME]; snprintf(u, sizeof(u), "%.50s (%d)", name, j); snprintf(name, sizeof(name), "%s", u); break; }
+    r->slotMat[r->slotCount] = mat;
+    snprintf(r->slotName[r->slotCount++], SLOT_NAME, "%s", name);
+}
+
+int Res_ModelSlot(const ModelRes *r, const char *name)
+{
+    for (int k = 0; r && name && k < r->slotCount; k++) if (strcmp(r->slotName[k], name) == 0) return k;
+    return -1;
+}
+
+static bool Import(const char *file, const char *rel, MeshBuilder *b, int *meshCount, ModelSkin **skinOut, ModelRes *r)
 {
     if (!Data_FileExists(file)) return false;
     Model m = LoadModel(file);
@@ -232,7 +253,10 @@ static bool Import(const char *file, const char *rel, MeshBuilder *b, int *meshC
     for (int i = 0; i < m.meshCount; i++)
     {
         int mi = m.meshMaterial ? m.meshMaterial[i] : 0;
-        MB_SetMaterial(b, (matIds && mi >= 0 && mi < m.materialCount) ? matIds[mi] : 0);
+        int mat = (matIds && mi >= 0 && mi < m.materialCount) ? matIds[mi] : 0;
+        MB_SetMaterial(b, mat);
+        const cgltf_material *gm = (gd && mi >= 1 && (cgltf_size)(mi - 1) < gd->materials_count) ? &gd->materials[mi - 1] : NULL;
+        if (m.meshes[i].vertexCount > 0) AddSlot(r, mat, gm ? gm->name : NULL, mi);
         Mesh *me = &m.meshes[i];
         if (me->texcoords && me->normals && !me->tangents) GenMeshTangents(me);     // for normal maps (raylib's generator)
         AppendMesh(b, *me, m.transform, skinned ? &sb : NULL);
@@ -256,7 +280,9 @@ static void Load(ModelRes *r)
     r->skin = NULL;
     r->meshCount = 0;
     r->modTime = Data_FileExists(file) ? GetFileModTime(file) : 0;
-    r->ok = r->path[0] && Import(file, r->path, &r->mesh, &r->meshCount, &r->skin);
+    r->slotCount = 0;
+    r->ok = r->path[0] && Import(file, r->path, &r->mesh, &r->meshCount, &r->skin, r);
+    if (!r->ok) r->slotCount = 0;
     if (!r->ok)
     {
         MB_Free(&r->mesh);
@@ -298,7 +324,7 @@ int Res_PollChanges(void)
     if (GetTime() - last < 1.0) return 0;
     last = GetTime();
     Render_PollShaders();               // the project's shader files (render.c logs what it reloads)
-    int n = 0;
+    int n = Mat_PollChanges();          // material files and their textures
     for (int i = 0; i < modelCount; i++)
     {
         char file[DATA_PATH_MAX];
@@ -364,6 +390,7 @@ static const PropDesc propsModel[] = {
     { "snap_to_ground", "Snap To Ground", PT_BOOL, PROP_OFFSET(ModelData, snap), 0, 0, 0, NULL, 0, 0 },
     { "cast_shadow", "Cast Shadow", PT_BOOL, PROP_OFFSET(ModelData, castShadow), 0, 0, 0, NULL, 0, 0 },
     { "lod", "LOD & Culling", PT_BOOL, PROP_OFFSET(ModelData, lod), 0, 0, 0, NULL, 0, 0 },
+    { "material", "Material (all slots)", PT_FILE, PROP_OFFSET(ModelData, material), 0, 0, 0, Mat_Extensions, 1, 0 },
 };
 
 static void ModelDefaults(void *d) { *(ModelData *)d = (ModelData){ .tint = WHITE, .snap = true, .castShadow = true, .lod = true }; }
@@ -376,6 +403,15 @@ static void ModelBuild(const Object *o, const void *data, ObjGeometry *g)
     MeshBuilder *b = &g->mesh;
     int start = b->count;
     MB_AppendBuilder(b, &r->mesh, MatrixIdentity());
+    if (md->material[0] || md->slotOverrideCount)       // overrides: each triangle's material through its slot's
+    {
+        int last = -1, lastTo = 0;
+        for (int t = start/3; t < b->count/3; t++)
+        {
+            if (b->mat[t] != last) { last = b->mat[t]; lastTo = Model_MaterialFor(md, r, last); }
+            b->mat[t] = (unsigned short)lastTo;
+        }
+    }
     if (md->tint.r != 255 || md->tint.g != 255 || md->tint.b != 255)
         for (int i = start; i < b->count; i++)
         {
@@ -384,9 +420,98 @@ static void ModelBuild(const Object *o, const void *data, ObjGeometry *g)
         }
 }
 
+static const SlotOverride *FindOverride(const ModelData *md, const char *slot)
+{
+    for (int i = 0; i < md->slotOverrideCount && i < MODEL_SLOT_OVERRIDES; i++)
+        if (strcmp(md->slotOverrides[i].slot, slot) == 0) return &md->slotOverrides[i];
+    return NULL;
+}
+
+int Model_MaterialFor(const ModelData *md, const ModelRes *r, int fileMat)
+{
+    for (int k = 0; k < r->slotCount; k++)
+        if (r->slotMat[k] == fileMat)
+        {
+            const SlotOverride *so = FindOverride(md, r->slotName[k]);
+            if (so && so->path[0]) return Mat_Load(so->path);
+            break;
+        }
+    return md->material[0] ? Mat_Load(md->material) : fileMat;
+}
+
+int Model_MaterialVersion(const ModelData *md)
+{
+    int v = Mat_FileVersion(md->material);
+    for (int i = 0; i < md->slotOverrideCount && i < MODEL_SLOT_OVERRIDES; i++) v += Mat_FileVersion(md->slotOverrides[i].path)*(i + 2);
+    return v;
+}
+
+unsigned long long Model_OverrideKey(const ModelData *md)
+{
+    unsigned long long h = Hash_Bytes(HASH_SEED, md->material, strlen(md->material) + 1);
+    for (int i = 0; i < md->slotOverrideCount && i < MODEL_SLOT_OVERRIDES; i++)
+    {
+        const SlotOverride *so = &md->slotOverrides[i];
+        if (!so->path[0]) continue;
+        h = Hash_Bytes(h, so->slot, strlen(so->slot) + 1);
+        h = Hash_Bytes(h, so->path, strlen(so->path) + 1);
+    }
+    return h;
+}
+
+// A slot's property key: "material." and its name in letters, digits and '_'; unique among the first n
+static void SlotKey(const SlotOverride *list, int n, const char *slot, char *out)
+{
+    int k = snprintf(out, SLOT_KEY, "material.");
+    for (const char *s = slot; *s && k < SLOT_KEY - 8; s++) out[k++] = isalnum((unsigned char)*s) ? *s : '_';
+    out[k] = 0;
+    for (int i = 0; i < n; i++)
+        if (strcmp(list[i].key, out) == 0) { snprintf(out + k, SLOT_KEY - k, "_%d", n); break; }
+}
+
+// Makes md's per-slot list follow its model's slots, keeping the files of slots it still has. Only
+// writes when the slots differ, and leaves the list alone while the file cannot be loaded.
+static void SyncSlots(ModelData *md)
+{
+    const ModelRes *r = Res_Model(md->path);
+    if (!r->ok) return;
+    int want = r->slotCount > 1 ? (r->slotCount < MODEL_SLOT_OVERRIDES ? r->slotCount : MODEL_SLOT_OVERRIDES) : 0;
+    bool same = md->slotOverrideCount == want;
+    for (int k = 0; k < want && same; k++) same = strcmp(md->slotOverrides[k].slot, r->slotName[k]) == 0;
+    if (same) return;
+    SlotOverride list[MODEL_SLOT_OVERRIDES];
+    memset(list, 0, sizeof(list));                      // no stale bytes: copies compare equal
+    for (int k = 0; k < want; k++)
+    {
+        snprintf(list[k].slot, SLOT_NAME, "%s", r->slotName[k]);
+        SlotKey(list, k, r->slotName[k], list[k].key);
+        const SlotOverride *old = FindOverride(md, r->slotName[k]);
+        if (old) snprintf(list[k].path, OBJ_NAME, "%s", old->path);
+    }
+    memcpy(md->slotOverrides, list, sizeof(list));
+    md->slotOverrideCount = want;
+}
+
+// One row per slot: a material file for it
+static int ModelDataProps(void *data, PropDesc *out, int max)
+{
+    ModelData *md = (ModelData *)data;
+    SyncSlots(md);
+    int n = 0;
+    for (int i = 0; i < md->slotOverrideCount && n < max; i++)
+        out[n++] = (PropDesc){ md->slotOverrides[i].key, md->slotOverrides[i].slot, PT_FILE,
+                               (int)(offsetof(ModelData, slotOverrides) + i*sizeof(SlotOverride) + offsetof(SlotOverride, path)),
+                               0, 0, 0, Mat_Extensions, 1, PROP_PARAM };
+    return n;
+}
+
 static bool ModelSnaps(const void *d) { return ((const ModelData *)d)->snap; }
 static bool ModelCastsShadow(const void *d) { return ((const ModelData *)d)->castShadow; }
-static int ModelVersion(const void *d) { return Res_Model(((const ModelData *)d)->path)->version; }
+static int ModelVersion(const void *d)
+{
+    const ModelData *md = (const ModelData *)d;
+    return Res_Model(md->path)->version*7919 + Model_MaterialVersion(md);
+}
 
 static void ModelDescribe(const Object *o, const void *data, char *buf, int size)
 {
@@ -398,14 +523,23 @@ static void ModelDescribe(const Object *o, const void *data, char *buf, int size
         Vector3 s = Vector3Subtract(r->bounds.max, r->bounds.min);
         int n = snprintf(buf, size, "%d mesh%s, %d triangles\nSize %.2f x %.2f x %.2f m", r->meshCount, r->meshCount == 1 ? "" : "es", r->triangleCount, s.x, s.y, s.z);
         if (r->skin && n > 0 && n < size)
-            snprintf(buf + n, size - n, "\nSkeleton: %d bones, %d animation%s%s", r->skin->boneCount, r->skin->clipCount, r->skin->clipCount == 1 ? "" : "s",
+            n += snprintf(buf + n, size - n, "\nSkeleton: %d bones, %d animation%s%s", r->skin->boneCount, r->skin->clipCount, r->skin->clipCount == 1 ? "" : "s",
                      ANIMATOR_DATA(o) ? "" : " (add an Animator to play them)");
+        // Its material slots, so it is clear why there are slot rows, or none
+        if (r->slotCount == 1 && n > 0 && n < size)
+            n += snprintf(buf + n, size - n, "\nOne material slot, '%s': Material (all slots) sets it", r->slotName[0]);
+        else if (r->slotCount > 1 && n > 0 && n < size)
+        {
+            n += snprintf(buf + n, size - n, "\n%d material slots, each with its own row above%s:\n", r->slotCount,
+                          r->slotCount > MODEL_SLOT_OVERRIDES ? TextFormat(" (the first %d)", MODEL_SLOT_OVERRIDES) : "");
+            for (int k = 0; k < r->slotCount && n > 0 && n < size; k++) n += snprintf(buf + n, size - n, "%s%s", k ? ", " : "", r->slotName[k]);
+        }
     }
 }
 
 const ComponentInfo Engine_ModelComponent = {
-    .name = "Model", .desc = "Shows a model file (glTF or OBJ) from the data folder.",
+    .name = "Model", .desc = "Shows a model file (glTF or OBJ) from the data folder. A material file (.mat) can replace all of the file's materials, and each of its material slots can have its own (it wins over the one for all slots).",
     .size = sizeof(ModelData), .props = propsModel, .propCount = sizeof(propsModel)/sizeof(propsModel[0]), .addable = true,
     .defaults = ModelDefaults, .build = ModelBuild, .snapsToGround = ModelSnaps, .castsShadow = ModelCastsShadow,
-    .describe = ModelDescribe, .buildVersion = ModelVersion,
+    .describe = ModelDescribe, .buildVersion = ModelVersion, .dataProps = ModelDataProps,
 };

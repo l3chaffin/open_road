@@ -297,7 +297,7 @@ static int LReport(lua_State *S)
     int owner = lua_isinteger(S, 1) ? (int)lua_tointeger(S, 1) : -1;
     const char *err = luaL_checkstring(S, 2);
     const Object *o = Scene_Get(owner);
-    char msg[512];
+    char msg[1024];
     if (o) snprintf(msg, sizeof(msg), "%.400s (in a task of '%s'; the task stopped)", err, o->name);
     else snprintf(msg, sizeof(msg), "%.400s (in a task; the task stopped)", err);
     Script_ReportError(Script_InstanceFile(owner), msg);

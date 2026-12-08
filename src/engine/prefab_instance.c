@@ -21,7 +21,7 @@ static bool IsPartOf(int id, int root)
 // "A/B": the names from below the root down to id
 static void PartPath(int id, int root, char *out, int size)
 {
-    char tmp[256] = { 0 };
+    char tmp[PART_PATH_MAX] = { 0 };
     out[0] = 0;
     int guard = 0;
     for (int c = id; c >= 0 && c != root && guard++ < 64; c = Scene_Get(c) ? Scene_Get(c)->parent : -1)
@@ -49,7 +49,7 @@ static int InstanceDiff(Out *o, int root)
         if (n == 0) continue;
         if (o)
         {
-            char path[256];
+            char path[PART_PATH_MAX];
             PartPath(i, root, path, sizeof(path));
             Text_Outf(o, "[override path=\"%s\"]\n", path);
             Text_WriteClassProps(o, p, p->cls, tb, "name");
@@ -214,7 +214,7 @@ int Prefab_Instantiate(const char *path, int parent)
 {
     Template *t = Prefab_GetTemplate(path, 0);
     if (!t || !t->ok) return -1;
-    char text[256];
+    char text[OBJ_NAME*2 + 96];
     snprintf(text, sizeof(text), "[node id=0 class=\"%s\" parent=-1 order=0 prefab=\"%s\"]\n", Scene_Class(t->nodes[0].cls)->name, path);
     Doc d = { 0 };
     Text_Parse(&d, text);

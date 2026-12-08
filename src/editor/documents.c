@@ -15,7 +15,7 @@ bool DocDirty(int i) { return i == curDoc ? dirty : docs[i].dirty; }
 // ----------------------------------------------------------------------------
 static int nameAsk = NAME_NONE, nameAskId = -1;     // what is being named (the node, for a prefab)
 static bool nameAskClose = false;                   // close the tab once it is saved (Save and Close)
-static char nameBuf[OBJ_NAME], nameErr[128];
+static char nameBuf[OBJ_NAME], nameErr[OBJ_NAME + 128];
 static int FindDoc(const char *rel);
 static void RequestCloseNow(int i);
 

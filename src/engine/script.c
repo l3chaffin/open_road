@@ -252,7 +252,7 @@ static void CallHook(int id, const char *fn, int nargs)
     {
         in->failed = true;
         const Object *o = Scene_Get(id);
-        char msg[512];
+        char msg[1024];
         bool hasFile = strncmp(err, sf->path, strlen(sf->path)) == 0;
         snprintf(msg, sizeof(msg), "%.*s%s%.300s (in %s on '%s'; this node's script is paused until the file changes)",
                  OBJ_NAME, hasFile ? "" : sf->path, hasFile ? "" : ": ", err, fn, o ? o->name : "?");

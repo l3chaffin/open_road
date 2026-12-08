@@ -180,7 +180,7 @@ void Text_DocFree(Doc *d)
 // Reading
 // ----------------------------------------------------------------------------
 // field: the property's own address
-static void ReadProp(void *field, const PropDesc *p, const char *val)
+void Text_ReadProp(void *field, const PropDesc *p, const char *val)
 {
     char *base = (char *)field;
     switch (p->type)
@@ -321,7 +321,7 @@ static void ReadPropLine(Object *cur, int comp, char *line)
         if (p && data) field = data + p->offset;
     }
     else field = Obj_FindProp(cur, key, &p);
-    if (p && field) ReadProp(field, p, val);
+    if (p && field) Text_ReadProp(field, p, val);
 }
 
 void Text_Parse(Doc *d, char *text)
@@ -346,7 +346,7 @@ void Text_Parse(Doc *d, char *text)
         }
         else if (strncmp(line, "[override", 9) == 0)
         {
-            char path[256];
+            char path[PART_PATH_MAX];
             ReadQuoted(line, "path=\"", path, sizeof(path));
             cur = inst >= 0 ? FindPart(d, inst, path) : -1;
             if (inst >= 0 && cur < 0) TraceLog(LOG_WARNING, "SCENE: '%s' has no part '%s'; its overrides are dropped", d->n[inst].prefab, path);

@@ -468,7 +468,8 @@ void Play_Init(void)
 
 // ----------------------------------------------------------------------------
 // Sample world: a ground slab and a few of the prefabs in game_files/prefabs. Missing prefab
-// files are skipped.
+// files are skipped; a project without the sample's prefabs (a new project) gets a starting
+// scene instead: a WorldEnvironment and the ground slab.
 // ----------------------------------------------------------------------------
 static Object *Named(int cls, int parent, const char *name)
 {
@@ -500,6 +501,12 @@ void Play_DefaultScene(void)
     gs->color = (Color){ 96, 140, 70, 255 };
     ColliderData *gc = (ColliderData *)Obj_AddComp(g, COMP_COLLIDER);
     if (gc) gc->size = gs->size;
+    if (!Data_FileExists(Data_Path("prefabs/house.prefab")))     // not the sample project: a starting scene
+    {
+        Named(CLS_ENVIRONMENT, root, "Environment");
+        Scene_Sync();
+        return;
+    }
 
     int scenery = Named(CLS_NODE3D, root, "Scenery")->id;
     Place("prefabs/windmill.prefab", scenery, "Windmill", (Vector3){ 14, 0, -12 }, -40);

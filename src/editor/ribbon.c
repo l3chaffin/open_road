@@ -257,6 +257,7 @@ void DrawRibbon(void)
                  ((rbScroll > 0 && mp.x < 22) || (rbLevel == 2 && rbScroll < overflow && mp.x >= sw - 22));
 
     RibbonGroupBegin("File");
+    if (RibbonButton(43, IC_OPEN, "Projects", "Open a recent project or a project folder, or make a new project", false, !playing)) OpenProjectsDialog(false);
     if (RibbonButton(34, IC_FILE_NEW, "New", "New scene in a new tab (Ctrl+N)", false, !playing)) NewSceneDoc();
     float nx = rbX;
     if (RibbonButton(38, IC_ADD, "New UI", "New HUD or menu layout (.ui) in a new tab", false, !playing)) UiDoc_OpenNewMenu(0x9502, (Vector2){ fmaxf(nx, 0), TOP_H });

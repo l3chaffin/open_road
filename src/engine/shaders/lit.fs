@@ -27,6 +27,7 @@ uniform float occlusionStrength;
 uniform vec3 emissive;              // linear
 uniform int alphaMode;              // 0 opaque, 1 mask (cut at alphaCutoff), 2 blend (keeps alpha)
 uniform float alphaCutoff;
+uniform vec2 uvScale;               // the material's texture repeats (UVs times it)
 uniform vec2 drawSide;              // x: 1 when both sides are drawn; y: -1 when the transform mirrors
 
 // Scene
@@ -199,7 +200,7 @@ vec3 Direct(vec3 N, vec3 V, vec3 L, vec3 rad, vec3 diffColor, vec3 F0, float a)
 
 void main()
 {
-    vec2 uv = fragTexCoord;
+    vec2 uv = fragTexCoord*uvScale;
     vec4 base = texture(texture0, uv)*colDiffuse*fragColor;
     if (alphaMode == 1 && base.a < alphaCutoff) discard;
     vec3 albedo = toLin(base.rgb);

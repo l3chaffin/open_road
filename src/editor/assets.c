@@ -4,7 +4,7 @@
 //   Typing in the filter searches the whole project.
 #include "editor.h"
 
-enum { AK_DIR, AK_SCENE, AK_PREFAB, AK_UI, AK_MODEL, AK_SOUND, AK_SCRIPT, AK_IMAGE, AK_SEQ, AK_OTHER };
+enum { AK_DIR, AK_SCENE, AK_PREFAB, AK_UI, AK_MODEL, AK_SOUND, AK_SCRIPT, AK_IMAGE, AK_SEQ, AK_MAT, AK_OTHER };
 typedef struct Asset { char name[96]; char rel[DATA_PATH_MAX]; int kind; } Asset;
 #define MAX_ASSETS 1024
 #define THUMB_MAX 64
@@ -31,7 +31,7 @@ static int thumbCount;
 
 static const char *KindName(int k)
 {
-    static const char *names[] = { "Folder", "Scene", "Prefab", "UI layout", "Model", "Sound", "Script", "Image", "File" };
+    static const char *names[] = { "Folder", "Scene", "Prefab", "UI layout", "Model", "Sound", "Script", "Image", "Sequence", "Material", "File" };
     return names[k];
 }
 
@@ -48,6 +48,7 @@ static Color KindColor(int k)
         case AK_SCRIPT: return (Color){ 232, 120, 150, 255 };
         case AK_IMAGE:  return (Color){ 200, 140, 230, 255 };
         case AK_SEQ:    return (Color){ 240, 120, 90, 255 };
+        case AK_MAT:    return (Color){ 226, 196, 96, 255 };
         default:        return COL_DIM;
     }
 }
@@ -69,6 +70,7 @@ static int KindOf(const char *path)
     if (ExtIn(ext, Audio_Extensions, 4)) return AK_SOUND;
     if (ExtIn(ext, Script_Extensions, 1)) return AK_SCRIPT;
     if (ExtIn(ext, Seq_Extensions, 1)) return AK_SEQ;
+    if (ExtIn(ext, Mat_Extensions, 1)) return AK_MAT;
     static const char *const img[] = { ".png", ".jpg", ".jpeg", ".bmp", ".tga" };
     if (ExtIn(ext, img, 5)) return AK_IMAGE;
     return AK_OTHER;
@@ -219,11 +221,11 @@ static Vector2 ViewportMiddle(void) { return (Vector2){ vpRect.width*0.5f, vpRec
 
 static void AddToScene(const char *rel) { ImportFile(Data_Path(rel), ImportParent(), ViewportMiddle()); }
 
-// Double-click: folders open, scenes, prefabs and UI layouts open in a tab, models and sounds are
+// Double-click: folders open, scenes, prefabs and UI layouts open in a tab, materials in the Inspector, models and sounds are
 // placed in the middle of the viewport, other files open with the program Windows associates with them
 static void OpenAsset(const char *rel, int kind)
 {
-    bool doc = kind == AK_SCENE || kind == AK_PREFAB || kind == AK_UI || kind == AK_SEQ;
+    bool doc = kind == AK_SCENE || kind == AK_PREFAB || kind == AK_UI || kind == AK_SEQ || kind == AK_MAT;
     if (doc && strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the path is too long to open (at most %d characters).", rel, OBJ_NAME - 1); return; }
     switch (kind)
     {
@@ -232,6 +234,7 @@ static void OpenAsset(const char *rel, int kind)
         case AK_PREFAB: OpenDoc(rel, DOC_PREFAB); break;
         case AK_UI: OpenDoc(rel, DOC_UI); break;
         case AK_SEQ: Timeline_Open(rel); break;
+        case AK_MAT: MatEdit_Open(rel); break;
         case AK_MODEL: case AK_SOUND: AddToScene(rel); break;
         default: OpenDataFile(rel); break;
     }

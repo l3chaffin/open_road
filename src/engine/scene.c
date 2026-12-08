@@ -139,7 +139,7 @@ void Scene_UniqueName(int id)
         for (int i = 0; i < sceneObjCount; i++)
             if (i != id && sceneObjs[i].alive && sceneObjs[i].parent == o->parent && strcmp(sceneObjs[i].name, o->name) == 0) { clash = true; break; }
         if (!clash) return;
-        snprintf(o->name, OBJ_NAME, "%.40s%d", base, n + 1);
+        snprintf(o->name, OBJ_NAME, "%.*s%d", OBJ_NAME - 7, base, n + 1);     // room for the number
     }
 }
 

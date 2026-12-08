@@ -34,6 +34,9 @@ static inline const PropDesc *Props_Find(const PropDesc *props, int n, const cha
     return NULL;
 }
 
+// scene_text.c: a property's value from its text in a file ("1 2 3", "true", "\"path\"")
+void Text_ReadProp(void *field, const PropDesc *p, const char *val);
+
 // project.c: file paths
 bool Path_IsAbsolute(const char *path);         // "/x", "\x" or a drive letter ("C:...")
 // path made absolute (against the current folder), with '/' separators, no "." or ".." parts and

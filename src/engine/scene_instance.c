@@ -1,6 +1,6 @@
 // scene_instance.c: GPU instancing and levels of detail for repeated models.
 // Nodes whose only geometry is a Model (no Animator drawing it, no other building component) are grouped
-// by model file, tint, shadow setting and mirroring. A group with INSTANCE_MIN or more members keeps one
+// by model file, material overrides, tint, shadow setting and mirroring. A group with INSTANCE_MIN or more members keeps one
 // GPU copy of the model (and two simpler copies for the distance) and draws its members, still or moving,
 // with one instanced draw per material and level; its members stay out of the batched chunks.
 #include "scene_internal.h"
@@ -18,7 +18,8 @@ typedef struct InstLod { Mesh *mesh; int *mat; int parts, tris; } InstLod;
 typedef struct InstGroup {
     bool used;
     char path[OBJ_NAME];
-    int version;                // the model file's version the copies were made from
+    unsigned long long overrides;   // the Model's material overrides (Model_OverrideKey)
+    int version;                // the model file's and material's version the copies were made from
     Color tint;
     bool cast, mirror, lod;
     int count;                  // members found this sync
@@ -94,7 +95,8 @@ static bool SameColor(Color a, Color b) { return a.r == b.r && a.g == b.g && a.b
 static int FindGroup(const ModelData *md, bool cast, bool mirror, int hint)
 {
     bool lod = md->lod;
-    #define MATCHES(g) ((g)->used && (g)->cast == cast && (g)->mirror == mirror && (g)->lod == lod && SameColor((g)->tint, md->tint) && strcmp((g)->path, md->path) == 0)
+    unsigned long long key = Model_OverrideKey(md);
+    #define MATCHES(g) ((g)->used && (g)->cast == cast && (g)->mirror == mirror && (g)->lod == lod && SameColor((g)->tint, md->tint) && strcmp((g)->path, md->path) == 0 && (g)->overrides == key)
     if (hint >= 0 && hint < MAX_INST_GROUPS && MATCHES(&groups[hint])) return hint;
     int free_ = -1;
     for (int i = 0; i < MAX_INST_GROUPS; i++)
@@ -108,6 +110,7 @@ static int FindGroup(const ModelData *md, bool cast, bool mirror, int hint)
     memset(g, 0, sizeof(*g));
     g->used = true;
     snprintf(g->path, sizeof(g->path), "%s", md->path);
+    g->overrides = key;
     g->tint = md->tint; g->cast = cast; g->mirror = mirror; g->lod = lod;
     g->version = -1;
     return free_;
@@ -259,7 +262,8 @@ void Inst_Finish(void)
         ObjCache *c = &sceneCache[i];
         if (!c->instanced) continue;
         InstGroup *g = &groups[c->inst - 1];
-        int version = Res_Model(g->path)->version;
+        const ModelData *md = MODEL_DATA(&sceneObjs[i]);
+        int version = Res_Model(g->path)->version*7919 + (md ? Model_MaterialVersion(md) : 0);
         if (!g->built || g->version != version) Build(g, i, version);
         if (g->n < g->cap) g->xf[g->n++] = c->world;
     }

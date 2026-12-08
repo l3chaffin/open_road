@@ -54,7 +54,7 @@ int Mat_Find(const char *name);  const MaterialRes *Mat_Get(int id);
   does not expose (`alphaMode`, `doubleSided`, `normalScale`) are read with cgltf, which raylib already
   compiles in and exports. raylib splits glTF's combined metallic-roughness texture into two textures
   (`MATERIAL_MAP_METALNESS`, `MATERIAL_MAP_ROUGHNESS`), so materials keep two maps.
-- Later (not in this round): `.mat` files the editor can create and assign to Shapes and build scripts.
+- `.mat` files (done 2026-12-08): text files the editor creates and edits in the Inspector, assigned to Shapes (box-projected UVs, a meter a repeat) and as a Model's override; a packed ORM map is split by channel; tiling is a shader uniform. Build scripts do not take them yet.
 
 ### 2. MeshBuilder carries UVs, tangents and a material per triangle
 

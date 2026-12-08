@@ -14,6 +14,7 @@ static int fileMenuCount = 0, fileMenuPid = -1, fileMenuObj = -1;
 static int fileMenuActions = 0, fileMenuNew = -1, fileMenuOpen = -1;   // entries before the file list
 static char fileMenuOpenLabel[OBJ_NAME + 8];
 static bool fileMenuNewBuild;           // "New script..." writes a build script (ProceduralMesh)
+static bool fileMenuMat;                // a material property: "New material...", and Edit opens the material in the Inspector
 #define MAX_CHOICE_MENU 64
 static char choiceMenuValues[MAX_CHOICE_MENU][OBJ_NAME];    // a PT_STRING row's choices, this frame
 static char choiceMenuShown[MAX_CHOICE_MENU][OBJ_NAME];     // the choices of the open menu
@@ -110,7 +111,7 @@ static float DrawDescription(const ClassInfo *sc, const Object *o, Rectangle are
 
 // data: the Object for class props, the component data for component props
 // overridden: the value differs from the prefab the node comes from (shown in the prefab color)
-static float PropRow(const PropDesc *p, void *data, float x, float y, float w, int pid, bool overridden, const ComponentInfo *ki)
+float Insp_PropRow(const PropDesc *p, void *data, float x, float y, float w, int pid, bool overridden, const ComponentInfo *ki)
 {
     float labelW = fminf(w*0.42f, 150);
     float h = 26;
@@ -151,32 +152,57 @@ static float PropRow(const PropDesc *p, void *data, float x, float y, float w, i
         } break;
         case PT_FILE:
         {
+            // A material's texture map: "..." opens a file window, x clears the map
+            if (p->enumNames == Mat_TextureExtensions)
+            {
+                bool set = base[0] != 0;
+                Rectangle tf = { f.x, f.y, f.width - (set ? 58 : 30), f.height }, xb = { f.x + f.width - 57, f.y, 27, f.height }, bt = { f.x + f.width - 27, f.y, 27, f.height };
+                UI_TextField(UID(pid, 0), tf, base, OBJ_NAME, "(none)");
+                if (set && UI_Button(UID(pid, 2), xb, "x", false)) base[0] = 0;
+                if (set && UI_Hover(xb)) Tooltip("No map", GetMousePosition());
+                if (UI_Button(UID(pid, 1), bt, "...", false))
+                {
+                    char rel[OBJ_NAME];
+                    if (MatEdit_PickTexture(base, rel)) snprintf(base, OBJ_NAME, "%s", rel);
+                }
+                if (UI_Hover(bt)) Tooltip("Choose an image", GetMousePosition());
+                break;
+            }
             // Path field plus a "..." button listing the matching files in the data folder
             Rectangle tf = { f.x, f.y, f.width - 30, f.height }, bt = { f.x + f.width - 27, f.y, 27, f.height };
             UI_TextField(UID(pid, 0), tf, base, OBJ_NAME, "(none)");
             bool isBuild = p->enumNames == ProcMesh_Extensions;
             bool isScript = p->enumNames == Script_Extensions || isBuild;
+            bool isMat = p->enumNames == Mat_Extensions;
             if (UI_Button(UID(pid, 1), bt, "...", false))
             {
                 // Menu: (none), [New script...], [Open <file>], then the matching files
                 fileMenuActions = 0;
                 fileMenuNames[fileMenuActions++] = "(none)";
-                fileMenuNew = isScript ? fileMenuActions : -1;
+                fileMenuNew = isScript || isMat ? fileMenuActions : -1;
                 fileMenuNewBuild = isBuild;
-                if (isScript) fileMenuNames[fileMenuActions++] = isBuild ? "New build script..." : "New script...";
+                fileMenuMat = isMat;
+                if (isScript || isMat) fileMenuNames[fileMenuActions++] = isMat ? "New material..." : isBuild ? "New build script..." : "New script...";
                 fileMenuOpen = base[0] ? fileMenuActions : -1;
-                if (base[0]) { snprintf(fileMenuOpenLabel, sizeof(fileMenuOpenLabel), "Open %s", GetFileName(base)); fileMenuNames[fileMenuActions++] = fileMenuOpenLabel; }
+                if (base[0]) { snprintf(fileMenuOpenLabel, sizeof(fileMenuOpenLabel), "%s %s", isMat ? "Edit" : "Open", GetFileName(base)); fileMenuNames[fileMenuActions++] = fileMenuOpenLabel; }
                 fileMenuCount = Res_ListFiles(p->enumNames, p->enumCount, fileMenuPaths, MAX_FILE_MENU);
                 for (int i = 0; i < fileMenuCount; i++) fileMenuNames[fileMenuActions + i] = fileMenuPaths[i];
                 fileMenuPid = pid; fileMenuObj = sel;
                 UI_OpenMenu(0x6300, (Vector2){ f.x, f.y + f.height }, fileMenuNames, fileMenuActions + fileMenuCount);
-                if (fileMenuCount == 0 && !isScript) Log(LOG_WARN_C, "No matching files in %s (drop a model file on the viewport to import one).", Data_Dir());
+                if (fileMenuCount == 0 && !isScript && !isMat) Log(LOG_WARN_C, "No matching files in %s (drop a file on the viewport or copy it into the project folder).", Data_Dir());
             }
             if (fileMenuPid == pid && fileMenuObj == sel)
             {
                 int r = UI_MenuResult(0x6300);
                 if (r == 0) base[0] = 0;
+                else if (r >= 0 && r == fileMenuNew && fileMenuMat)
+                {
+                    const Object *so = Scene_Get(sel);
+                    char rel[OBJ_NAME];
+                    if (MatEdit_New(so ? so->name : NULL, rel)) { snprintf(base, OBJ_NAME, "%s", rel); MatEdit_Open(rel); }
+                }
                 else if (r >= 0 && r == fileMenuNew) NewScriptFor(base, fileMenuNewBuild);
+                else if (r >= 0 && r == fileMenuOpen && fileMenuMat) MatEdit_Open(base);
                 else if (r >= 0 && r == fileMenuOpen) OpenDataFile(base);
                 else if (r >= fileMenuActions && r < fileMenuActions + fileMenuCount) snprintf(base, OBJ_NAME, "%s", fileMenuPaths[r - fileMenuActions]);
                 if (r >= 0) fileMenuPid = -1;
@@ -309,6 +335,7 @@ static float DrawAnimationTools(const Object *o, AnimatorData *ad, Rectangle are
 
 void DrawInspector(Rectangle r)
 {
+    if (MatEdit_Active()) { DrawMaterialInspector(r); return; }
     Object *o = Scene_Get(sel);
     if (!o)
     {
@@ -363,7 +390,7 @@ void DrawInspector(Rectangle r)
         for (int i = 0; i < sc->propCount; i++)
         {
             if (sc->props[i].type == PT_STRING) continue;
-            cy += PropRow(&sc->props[i], o, area.x, cy, area.width, c*64 + i + 1, Prefab_IsOverridden(sel, -1, &sc->props[i]), NULL) + 2;
+            cy += Insp_PropRow(&sc->props[i], o, area.x, cy, area.width, c*64 + i + 1, Prefab_IsOverridden(sel, -1, &sc->props[i]), NULL) + 2;
         }
         if (c == CLS_NODE)
         {
@@ -414,7 +441,7 @@ void DrawInspector(Rectangle r)
         for (int i = 0; i < np; i++)
         {
             if (props[i].flags & PROP_RUNTIME) continue;        // set by scripts while playing
-            cy += PropRow(&props[i], o->comps[k].data, area.x, cy, area.width, (MAX_CLASSES + type)*64 + i + 1,
+            cy += Insp_PropRow(&props[i], o->comps[k].data, area.x, cy, area.width, (MAX_CLASSES + type)*64 + i + 1,
                           Prefab_IsOverridden(sel, type, &props[i]), ki) + 2;
         }
         if (type == COMP_ANIMATOR) cy = DrawAnimationTools(o, (AnimatorData *)o->comps[k].data, area, cy);

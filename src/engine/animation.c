@@ -785,7 +785,10 @@ static void AnimatorDraw(const Object *o, const void *data, Matrix world)
     AnimState *st = State(o->id);
     if (!st) return;
     UpdateMesh(st);
-    for (int k = 0; k < st->partCount; k++) DrawPartMat(st->parts[k].mesh, world, md->tint, st->parts[k].mat);
+    const ModelRes *r = Res_Model(md->path);
+    bool over = md->material[0] || md->slotOverrideCount;      // the Model's material overrides, per slot or for all
+    for (int k = 0; k < st->partCount; k++)
+        DrawPartMat(st->parts[k].mesh, world, md->tint, over ? Model_MaterialFor(md, r, st->parts[k].mat) : st->parts[k].mat);
 }
 
 static int AnimatorChoices(const Object *o, const void *data, const char *key, char out[][OBJ_NAME], int max)

@@ -32,7 +32,7 @@ static OpenUi *FindOpen(const char *path)
 
 static void Report(int level, const char *fmt, const char *a, const char *b)
 {
-    char m[400];
+    char m[640];
     snprintf(m, sizeof(m), fmt, a, b);
     if (level == LOG_ERROR) Script_ReportError(-1, m);
     else Script_Log(level, m);

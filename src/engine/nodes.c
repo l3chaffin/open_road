@@ -14,6 +14,7 @@ static const PropDesc propsShape[] = {
     { "glow", "Glow", PT_FLOAT, PROP_OFFSET(ShapeData, glow), 0, 20, 0.05f, NULL, 0, 0 },
     { "glow_color", "Glow Color", PT_COLOR, PROP_OFFSET(ShapeData, glowColor), 0, 0, 0, NULL, 0, 0 },
     { "cast_shadow", "Cast Shadow", PT_BOOL, PROP_OFFSET(ShapeData, castShadow), 0, 0, 0, NULL, 0, 0 },
+    { "material", "Material", PT_FILE, PROP_OFFSET(ShapeData, material), 0, 0, 0, Mat_Extensions, 1, 0 },
 };
 
 static void ShapeDefaults(void *d)
@@ -40,6 +41,38 @@ Mesh Shape_Mesh(int kind, Vector3 s, Matrix *xf)
     }
 }
 
+// Box-projected UVs for b's vertices from first on, in meters: each triangle takes the axis its face
+// points along most and maps the other two (seen from outside, the image upright on the sides). The
+// tangent follows u and its handedness makes the bitangent follow v, as the lit shader expects.
+static void BoxUVs(MeshBuilder *b, int first)
+{
+    if (!b->uv) return;
+    for (int t = first; t + 2 < b->count; t += 3)
+    {
+        const float *p0 = &b->pos[t*3], *p1 = &b->pos[(t + 1)*3], *p2 = &b->pos[(t + 2)*3];
+        Vector3 e1 = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] }, e2 = { p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+        Vector3 fn = Vector3CrossProduct(e1, e2);
+        float ax = fabsf(fn.x), ay = fabsf(fn.y), az = fabsf(fn.z);
+        Vector3 right, up;              // the image's right and up on this face
+        if (ay >= ax && ay >= az) { right = (Vector3){ 1, 0, 0 }; up = (Vector3){ 0, 0, fn.y > 0 ? -1.0f : 1.0f }; }
+        else if (ax >= az) { right = (Vector3){ 0, 0, fn.x > 0 ? -1.0f : 1.0f }; up = (Vector3){ 0, 1, 0 }; }
+        else { right = (Vector3){ fn.z > 0 ? 1.0f : -1.0f, 0, 0 }; up = (Vector3){ 0, 1, 0 }; }
+        for (int v = t; v < t + 3; v++)
+        {
+            Vector3 p = { b->pos[v*3], b->pos[v*3 + 1], b->pos[v*3 + 2] };
+            b->uv[v*2] = Vector3DotProduct(p, right);
+            b->uv[v*2 + 1] = -Vector3DotProduct(p, up);         // v grows down the image
+            if (!b->tan) continue;
+            Vector3 n = { b->nrm[v*3], b->nrm[v*3 + 1], b->nrm[v*3 + 2] };
+            Vector3 tg = Vector3Subtract(right, Vector3Scale(n, Vector3DotProduct(n, right)));
+            if (Vector3LengthSqr(tg) < 1e-8f) tg = right;
+            tg = Vector3Normalize(tg);
+            float w = Vector3DotProduct(Vector3CrossProduct(n, tg), up) > 0 ? -1.0f : 1.0f;     // bitangent along -up (growing v)
+            b->tan[v*4] = tg.x; b->tan[v*4 + 1] = tg.y; b->tan[v*4 + 2] = tg.z; b->tan[v*4 + 3] = w;
+        }
+    }
+}
+
 static void ShapeBuild(const Object *o, const void *data, ObjGeometry *g)
 {
     (void)o;
@@ -50,16 +83,23 @@ static void ShapeBuild(const Object *o, const void *data, ObjGeometry *g)
     {
         Vector3 e = { sd->glowColor.r/255.0f*sd->glow, sd->glowColor.g/255.0f*sd->glow, sd->glowColor.b/255.0f*sd->glow };
         Geo_AddGlowMesh(g, m, xf, sd->color, e, 0.8f, 100.0f, 0.25f);
+        return;
     }
-    else MB_Append(&g->mesh, m, xf, sd->color);
+    int mat = Mat_Load(sd->material), first = g->mesh.count;
+    MB_SetMaterial(&g->mesh, mat);
+    MB_Append(&g->mesh, m, xf, sd->color);
+    MB_SetMaterial(&g->mesh, 0);
+    if (mat) BoxUVs(&g->mesh, first);
 }
+
+static int ShapeVersion(const void *d) { return Mat_FileVersion(((const ShapeData *)d)->material); }
 
 static bool ShapeCastsShadow(const void *d) { return ((const ShapeData *)d)->castShadow; }
 
 const ComponentInfo Engine_ShapeComponent = {
-    .name = "Shape", .desc = "A box, sphere, cylinder, cone or pyramid of the given size, centered on the node. Set Glow above 0 for a part that lights up at night.",
+    .name = "Shape", .desc = "A box, sphere, cylinder, cone or pyramid of the given size, centered on the node. Set Glow above 0 for a part that lights up at night. A Material file (.mat) gives it textures, repeated once a meter; Color tints it.",
     .size = sizeof(ShapeData), .props = propsShape, .propCount = sizeof(propsShape)/sizeof(propsShape[0]), .addable = true,
-    .defaults = ShapeDefaults, .build = ShapeBuild, .castsShadow = ShapeCastsShadow,
+    .defaults = ShapeDefaults, .build = ShapeBuild, .castsShadow = ShapeCastsShadow, .buildVersion = ShapeVersion,
 };
 
 // ----------------------------------------------------------------------------

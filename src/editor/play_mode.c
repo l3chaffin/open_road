@@ -20,10 +20,11 @@ void PlayInWindow(void)
     Timeline_StopPreview();     // play the scene as it is saved
     TrackCommit();
     if (Mixer_Dirty()) Log(LOG_WARN_C, "The audio buses have unsaved changes: the game uses project.ini as saved (Save in the Audio tab).");
-    if (!FileExists(gm->exeName)) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
+    const char *exe = PlayerExe();
+    if (!exe) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
     if (!Scene_Save(PLAY_PATH)) { Log(LOG_ERR_C, "Could not write %s", PLAY_PATH); return; }
-    system(TextFormat("start \"%s\" %s --project \"%s\" --scene editor_play.scene", GameName(), gm->exeName, Data_Dir()));
-    Log(LOG_OK_C, "Launched %s in a new window (current scene, including unsaved changes).", gm->exeName);
+    if (!Os_Launch(exe, TextFormat("--project \"%s\" --scene editor_play.scene", Data_Dir()))) { Log(LOG_ERR_C, "Could not start %s.", exe); return; }
+    Log(LOG_OK_C, "Launched %s in a new window (current scene, including unsaved changes).", GetFileName(exe));
 }
 
 // Play Here runs scripts that change the scene; a copy taken before play puts everything back

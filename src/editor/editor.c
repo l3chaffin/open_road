@@ -89,7 +89,7 @@ static void Shortcuts(void)
         if (IsKeyPressed(KEY_F5)) PlayInWindow();
         return;
     }
-    if (UI_IsTyping() || freelook || gd.mode != GZ_NONE || quitRequested || ExportDialogOpen()) return;
+    if (UI_IsTyping() || freelook || gd.mode != GZ_NONE || quitRequested || ExportDialogOpen() || ProjectsDialogOpen()) return;
     if (ctrl && IsKeyPressed(KEY_S)) { if (shift) SaveAllDocs(); else if (Timeline_HasMouse()) Timeline_Save(); else SaveScene(); }
     if (ctrl && IsKeyPressed(KEY_TAB) && docCount > 1) ActivateDoc((curDoc + (shift ? docCount - 1 : 1)) % docCount);
     if (ctrl && IsKeyPressed(KEY_W)) RequestCloseDoc(curDoc);
@@ -187,7 +187,26 @@ static int ShotFind(const char *name)
 int main(int argc, char **argv)
 {
     bool projectOk = Project_LoadFromArgs(argc, argv);   // also makes the executable's folder current
+    bool newProject = false;        // made by the Projects dialog: its main scene is saved at once
+    for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--new-project") == 0) newProject = true;
     gm = GameModule_Get();
+    // HIGHDPI: all layout is in DPI-independent units, so the UI keeps its size at 150%/200% scaling
+    SetConfigFlags(Window_MsaaFlag() | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+    InitWindow(1600, 940, projectOk ? TextFormat("%s Editor", GameName()) : "Open Road Editor");
+    Window_FitToMonitor();
+    SetExitKey(KEY_NULL);
+    SetTargetFPS(144);
+    UI_Init();
+
+    // No project folder (the editor on its own, or a --project folder that is gone): pick one first
+    if (!projectOk)
+    {
+        if (!Projects_PickAtStartup()) { UI_Shutdown(); CloseWindow(); return 0; }
+        newProject = Projects_ChosenIsNew();
+        projectOk = Project_Load(Projects_Chosen());
+        SetWindowTitle(TextFormat("%s Editor", GameName()));
+    }
+    Projects_Remember(Data_Dir());
     {   // the first tab: the game's scene
         const char *rel = gm->sceneFile ? gm->sceneFile : Project_Get()->mainScene;
         docs[0].kind = DOC_SCENE;
@@ -195,12 +214,6 @@ int main(int argc, char **argv)
         snprintf(docs[0].path, sizeof(docs[0].path), "%s", Data_Path(rel));
     }
     snprintf(playPath, sizeof(playPath), "%s", Data_Path("editor_play.scene"));
-    // HIGHDPI: all layout is in DPI-independent units, so the UI keeps its size at 150%/200% scaling
-    SetConfigFlags(Window_MsaaFlag() | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
-    InitWindow(1600, 940, TextFormat("%s Editor", GameName()));
-    Window_FitToMonitor();
-    SetExitKey(KEY_NULL);
-    SetTargetFPS(144);
     Audio_Init();
 
     BeginDrawing();
@@ -208,15 +221,15 @@ int main(int argc, char **argv)
     DrawText("Loading editor...", 40, 40, 30, RAYWHITE);
     EndDrawing();
 
-    UI_Init();
     Render_Init();
     gm->init();
     LoadScene();
+    if (newProject && dirty && IsMainScene(&docs[0])) SaveScene();     // the new project's starting scene
     Scene_Sync();
     BuildChildren();
     Script_SetLogFunc(ScriptLog);
     Log(LOG_INFO_C, "Welcome to the %s Editor. See the Shortcuts tab for the controls.", GameName());
-    if (!projectOk) Log(LOG_WARN_C, "Project folder %s not found: start the editor with --project <folder>.", Data_Dir());
+    if (!projectOk) Log(LOG_WARN_C, "Project folder %s not found: open another one with Projects.", Data_Dir());
     else Log(LOG_INFO_C, "Project: %s (%s)", Project_Get()->name, Data_Dir());
 
     // Start the camera looking at the game's focus object (the car), else the scene root
@@ -237,7 +250,9 @@ int main(int argc, char **argv)
 
     while (!quitNow)
     {
-        if (WindowShouldClose())
+        bool closeAsked = WindowShouldClose();
+        if (switchAsk) { switchAsk = false; closeAsked = true; }     // another project picked: quit, then restart on it
+        if (closeAsked)
         {
             bool anyDirty = AnyDocDirty();
             if (anyDirty && !quitRequested)
@@ -321,9 +336,11 @@ int main(int argc, char **argv)
         }
         DrawNameDialog();
         DrawExportDialog();
+        DrawProjectsDialog();
         UI_EndFrame();
         EndDrawing();
         DocRequests();
+        if (!quitRequested && !quitNow && !switchAsk) switchProject[0] = 0;   // the quit was cancelled (or saving failed)
 
         if (sel >= 0 && !Scene_Get(sel)) { sel = -1; TrackReset(); }
         if (!playing && !UI_MouseCaptured() && !UI_IsTyping() && gd.mode == GZ_NONE && !UI_PopupOpen()) TrackCommit();
@@ -578,6 +595,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < docCount; i++) { UiDoc_Free(docs[i].ui); docs[i].ui = NULL; }
     UiDoc_Shutdown();
     Timeline_Shutdown();
+    MatEdit_Close();
     Ui_ClearCache();
     gm->shutdown();
     Audio_Shutdown();
@@ -585,5 +603,6 @@ int main(int argc, char **argv)
     Render_Shutdown();
     UI_Shutdown();
     CloseWindow();
+    Projects_LaunchSwitch();        // after the window and audio device are released
     return 0;
 }

@@ -137,7 +137,7 @@ void TrackCommit(void)
     if (!it) return;
     it->had0 = true;
     Obj_CopyInto(&it->s0, &trackSnap);
-    char label[160]; snprintf(label, sizeof(label), "%s: %s", trackLabel, o->name);
+    char label[OBJ_NAME + 128]; snprintf(label, sizeof(label), "%s: %s", trackLabel, o->name);
     UCommit(label);
     Obj_CopyInto(&trackSnap, o);
     snprintf(trackLabel, sizeof(trackLabel), "Edit Property");

@@ -168,9 +168,9 @@ static int locLightVP[SHADOW_CASCADES], locShadowRect[SHADOW_CASCADES], locShado
 static int locIsWater, locTime, locOutputLinear, locPhysicalFalloff;
 static int locLightCount, locLPos, locLCol, locLDir, locLCone, locLRange;
 // material uniforms, set per draw (lit; depth: alphaMode and alphaCutoff)
-static int locMetallic, locRoughness, locSpecular, locNormalScale, locOcclusion, locEmissive, locAlphaMode, locAlphaCutoff, locDrawSide;
-static int locDepthAlphaMode, locDepthAlphaCutoff;
-static int locDepthInstAlphaMode, locDepthInstAlphaCutoff;
+static int locMetallic, locRoughness, locSpecular, locNormalScale, locOcclusion, locEmissive, locAlphaMode, locAlphaCutoff, locDrawSide, locUvScale;
+static int locDepthAlphaMode, locDepthAlphaCutoff, locDepthUvScale;
+static int locDepthInstAlphaMode, locDepthInstAlphaCutoff, locDepthInstUvScale;
 static int locExposure, locUseAo, locUseBloom, locBloomIntensity, locAoTex, locBloomTex;
 static int locSsaoTexel, locSsaoTanHalf, locSsaoNearFar, locSsaoRadius, locSsaoIntensity, locSsaoSamples, locSsaoFade;
 static int locBlurTexel, locBlurNearFar, locBlurDepth;
@@ -1092,7 +1092,7 @@ static void FetchLocations(int i)
         progs[i].sh.locs[SHADER_LOC_MAP_HEIGHT] = L("skySpec");
         progs[i].sh.locs[SHADER_LOC_MAP_BRDF] = L("brdfLut");
         break;
-    case PR_DEPTH_INST: locDepthInstAlphaMode = L("alphaMode"); locDepthInstAlphaCutoff = L("alphaCutoff"); break;
+    case PR_DEPTH_INST: locDepthInstAlphaMode = L("alphaMode"); locDepthInstAlphaCutoff = L("alphaCutoff"); locDepthInstUvScale = L("uvScale"); break;
     case PR_LIT:
         locViewPos = L("viewPos"); locSunDir = L("sunDir"); locSunColor = L("sunColor");
         locAmbSky = L("ambSky"); locAmbGround = L("ambGround");
@@ -1110,7 +1110,7 @@ static void FetchLocations(int i)
         locLCone = L("lCone"); locLRange = L("lRange");
         locMetallic = L("metallic"); locRoughness = L("roughness"); locSpecular = L("specular");
         locNormalScale = L("normalScale"); locOcclusion = L("occlusionStrength"); locEmissive = L("emissive");
-        locAlphaMode = L("alphaMode"); locAlphaCutoff = L("alphaCutoff"); locDrawSide = L("drawSide");
+        locAlphaMode = L("alphaMode"); locAlphaCutoff = L("alphaCutoff"); locDrawSide = L("drawSide"); locUvScale = L("uvScale");
         // raylib's DrawMesh binds material map k to texture unit k where the shader has a location for it
         // (not the cubemap slots): base color, metallic, normal, roughness, occlusion, emissive, and the
         // sky (the height slot) and BRDF tables
@@ -1126,7 +1126,7 @@ static void FetchLocations(int i)
         locProbeOrigin = L("probeOrigin"); locProbeStep = L("probeStep"); locProbeDims = L("probeDims");
         locProbeScale = L("probeScale"); locProbeBias = L("probeBias");
         break;
-    case PR_DEPTH: locDepthAlphaMode = L("alphaMode"); locDepthAlphaCutoff = L("alphaCutoff"); break;
+    case PR_DEPTH: locDepthAlphaMode = L("alphaMode"); locDepthAlphaCutoff = L("alphaCutoff"); locDepthUvScale = L("uvScale"); break;
     case PR_POST:
         locExposure = L("exposure"); locUseAo = L("useAo"); locUseBloom = L("useBloom");
         locBloomIntensity = L("bloomIntensity"); locAoTex = L("aoTex"); locBloomTex = L("bloomTex");
@@ -1728,6 +1728,7 @@ static Material PrepareMaterial(Mesh m, Color c, const MaterialRes *mr, bool mir
 {
     int alphaMode = mr ? mr->alphaMode : MAT_BLEND;
     float cutoff = mr ? mr->alphaCutoff : 0.5f;
+    Vector2 uvScale = (mr && mr->uvScale.x != 0 && mr->uvScale.y != 0) ? mr->uvScale : (Vector2){ 1, 1 };
     Material mat;
     if (inShadow)
     {
@@ -1735,6 +1736,7 @@ static Material PrepareMaterial(Mesh m, Color c, const MaterialRes *mr, bool mir
         mat.shader = instanced ? depthInstShader : depthShader;
         SetShaderValue(mat.shader, instanced ? locDepthInstAlphaMode : locDepthAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
         SetShaderValue(mat.shader, instanced ? locDepthInstAlphaCutoff : locDepthAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat.shader, instanced ? locDepthInstUvScale : locDepthUvScale, &uvScale, SHADER_UNIFORM_VEC2);
         mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
         mat.maps[MATERIAL_MAP_DIFFUSE].texture = OrDefault(mr ? mr->baseTex : (Texture2D){ 0 });
     }
@@ -1756,6 +1758,7 @@ static Material PrepareMaterial(Mesh m, Color c, const MaterialRes *mr, bool mir
         MATSET(locAlphaMode, &alphaMode, SHADER_UNIFORM_INT);
         MATSET(locAlphaCutoff, &cutoff, SHADER_UNIFORM_FLOAT);
         MATSET(locDrawSide, &side, SHADER_UNIFORM_VEC2);
+        MATSET(locUvScale, &uvScale, SHADER_UNIFORM_VEC2);
         #undef MATSET
         MaterialMap *mp = mat.maps;
         mp[MATERIAL_MAP_DIFFUSE].color = c;

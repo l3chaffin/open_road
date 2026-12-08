@@ -53,7 +53,7 @@ static void CloseExportDialog(void)
 
 static void DoExport(void)
 {
-    PackExport x = { .playerExe = gm->exeName, .outDir = outDir, .exeName = exeName, .embed = embed, .hideConsole = hideConsole };
+    PackExport x = { .playerExe = PlayerExe(), .outDir = outDir, .exeName = exeName, .embed = embed, .hideConsole = hideConsole };
     PackStats st;
     char err[256];
     exported = false;

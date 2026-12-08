@@ -124,7 +124,7 @@ bool ImportFile(const char *path, int parent, Vector2 at)
 // Files dropped on the window, placed under the mouse (side by side), or the viewport's middle
 void ImportDroppedFiles(void)
 {
-    if (!IsFileDropped()) return;
+    if (!IsFileDropped() || ProjectsDialogOpen()) return;     // the Projects dialog opens a dropped folder
     FilePathList files = LoadDroppedFiles();
     Vector2 m = GetMousePosition();
     bool overView = CheckCollisionPointRec(m, vpRect) && !playing;

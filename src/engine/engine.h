@@ -32,11 +32,11 @@
 //   [input]                             (named actions: see Input_Bind)
 //   jump = key:space, pad:a
 // ----------------------------------------------------------------------------
-#define OBJ_NAME            48     // longest node name or data path, terminator included
+#define OBJ_NAME            260    // longest node name or data path (relative to the project folder), terminator included
 #define DEFAULT_PROJECT_DIR "game_files"
 #define PROJECT_FILE        "project.ini"
 #define PROJECT_DIR_MAX     400
-#define DATA_PATH_MAX       (PROJECT_DIR_MAX + 128)  // room for the folder plus a data path
+#define DATA_PATH_MAX       (PROJECT_DIR_MAX + OBJ_NAME + 16)  // room for the folder plus a data path
 
 typedef struct Project {
     char dir[PROJECT_DIR_MAX];  // the data folder, '/' separators, no trailing '/'
@@ -275,9 +275,8 @@ Mesh MB_Build(MeshBuilder *b);      // uploads (materials are dropped: one Mesh 
 //
 // Every triangle of a MeshBuilder names a material. Material 0 is the default: no textures, white,
 // so the vertex colors alone give the color (Shapes, build scripts, terrain, roads). Imported models
-// define one material per material of their file, named "<file>#<index>". The registry owns the
-// textures. The current renderer uses the base color (factor and texture) and doubleSided; the
-// other values wait for the PBR shader.
+// define one material per material of their file, named "<file>#<index>". Material files (.mat,
+// below) define one each, named by their path. The registry owns the textures.
 // ----------------------------------------------------------------------------
 #define MAX_MATERIALS 1024
 enum { MAT_OPAQUE, MAT_MASK, MAT_BLEND };
@@ -289,10 +288,11 @@ typedef struct MaterialRes {
     float normalScale, occlusionStrength, alphaCutoff;
     int alphaMode;              // MAT_OPAQUE, MAT_MASK, MAT_BLEND
     bool doubleSided;           // both sides drawn (back faces are not culled)
+    Vector2 uvScale;            // texture repeats: UVs are multiplied by it (0: 1)
     Texture2D baseTex, metallicTex, roughnessTex, normalTex, occlusionTex, emissiveTex;   // id 0: none
 } MaterialRes;
 
-MaterialRes Mat_DefaultValues(void);             // white, metallic 0, roughness 0.6, opaque, no textures
+MaterialRes Mat_DefaultValues(void);             // white, metallic 0, roughness 0.6, opaque, no textures, UV scale 1
 // Defines the material called name (replacing one of that name, which keeps its id) and returns its id;
 // the registry takes ownership of m's textures. 0 if the registry is full.
 int Mat_Define(const char *name, const MaterialRes *m);
@@ -300,6 +300,53 @@ int Mat_Find(const char *name);                  // -1 if none
 const MaterialRes *Mat_Get(int id);              // never NULL: the default material for an unknown id
 int Mat_Count(void);
 void Mat_Shutdown(void);                         // frees every material's textures (Render_Shutdown)
+
+// Material files (.mat): a material saved as text, "key = value" lines (# starts a comment), keys as in
+// Mat_FileProps. Texture paths are relative to the data folder; a missing map is left out. Shapes and
+// Models name one in their Material property. The material is registered under the file's path the
+// first time it is used, and reloaded when the file or one of its textures changes on disk.
+//   base_color = 255 255 255 255      base_map = "textures/brick.png"
+//   metallic = 0   roughness = 1      metallic_map, roughness_map (grayscale, red channel)
+//   orm_map: one packed texture: occlusion in red, roughness in green, metallic in blue
+//   normal_map, normal_scale          occlusion_map, occlusion_strength
+//   emissive_color, emissive_strength, emissive_map
+//   tiling = 1 (texture repeats; Shapes repeat once a meter)    pixelated (nearest filtering)
+//   alpha_mode = 0 (0 opaque, 1 mask, 2 blend), alpha_cutoff, double_sided
+typedef struct MaterialFile {
+    Color baseColor;
+    char baseMap[OBJ_NAME];
+    float metallic, roughness;
+    char metallicMap[OBJ_NAME], roughnessMap[OBJ_NAME], ormMap[OBJ_NAME];
+    char normalMap[OBJ_NAME];
+    float normalScale;
+    char occlusionMap[OBJ_NAME];
+    float occlusionStrength;
+    Color emissiveColor;
+    float emissiveStrength;     // 0: no glow
+    char emissiveMap[OBJ_NAME];
+    float tiling;
+    bool pixelated;
+    int alphaMode;              // MAT_OPAQUE, MAT_MASK, MAT_BLEND
+    float alphaCutoff;
+    bool doubleSided;
+} MaterialFile;
+extern const char *const Mat_Extensions[1];          // ".mat"
+extern const char *const Mat_TextureExtensions[5];   // ".png", ".jpg", ".jpeg", ".tga", ".bmp"
+void Mat_FileDefaults(MaterialFile *f);          // white, metallic 0, roughness 0.6, no maps
+bool Mat_ReadFile(const char *rel, MaterialFile *f);         // false (and defaults) if missing
+bool Mat_WriteFile(const char *rel, const MaterialFile *f);  // makes the folder; false if it cannot write
+// The material of a .mat file (rel relative to the data folder), loaded on first use; 0 (the default
+// material) for "". A missing file gives a default material that fills in when the file appears.
+int Mat_Load(const char *rel);
+// Defines (or updates) the material of file rel from f without reading the file, e.g. while an editor
+// changes it; the file's next change on disk is still picked up. Returns its id.
+int Mat_ApplyFile(const char *rel, const MaterialFile *f);
+// Goes up when a reload or apply changes what geometry built with the material depends on (normal
+// map or not, alpha mode, double-sided); the other values are read when drawing. 0 for ""
+int Mat_FileVersion(const char *rel);
+// Why a map of the file's material is missing ("Could not load textures/x.jpg: ..."), NULL if every map loaded
+const char *Mat_FileProblem(const char *rel);
+int Mat_PollChanges(void);                       // reloads changed .mat files and their textures (Res_PollChanges calls it); returns how many
 
 typedef struct Prims {
     Mesh cube, sphere, sphereLo, cyl, cylHi, cone, cone4, torus, sphereTiny, cylTiny;
@@ -495,6 +542,10 @@ typedef struct PropDesc {
 
 // Property for field f of component data struct T. PT_STRING fields are char[OBJ_NAME].
 #define PROP_OFFSET(T, f) (int)offsetof(T, f)
+
+// The properties of a material file (MaterialFile, see Materials above), its keys in the file
+extern const PropDesc Mat_FileProps[];
+extern const int Mat_FilePropCount;
 
 // Glowing part of an object's geometry (drawn separately with an emissive material)
 #define MAX_GLOW 6
@@ -724,6 +775,9 @@ typedef struct ModelSkin {
     Matrix xf;                  // the file's model transform, applied after skinning
 } ModelSkin;
 
+#define MODEL_MAX_SLOTS 32      // material slots a model keeps names for
+#define SLOT_NAME       64      // longest slot name, terminator included
+
 typedef struct ModelRes {
     char path[OBJ_NAME];        // as requested, relative to the data folder
     bool ok;                    // false: missing or unreadable file (mesh is a placeholder box)
@@ -733,7 +787,13 @@ typedef struct ModelRes {
     int version;                // goes up each time the file is reloaded
     long modTime;
     ModelSkin *skin;            // NULL: no skeleton
+    // Material slots: the file's materials its triangles use, in the order its meshes first use them. A slot's name is the
+    // material's name in the file ("Material <n>" when it has none; made unique with " (<n>)").
+    int slotCount;
+    int slotMat[MODEL_MAX_SLOTS];               // each slot's material id (Mat_Get)
+    char slotName[MODEL_MAX_SLOTS][SLOT_NAME];
 } ModelRes;
+int Res_ModelSlot(const ModelRes *r, const char *name);     // the slot with this name, -1 if none
 
 const ModelRes *Res_Model(const char *path);     // loads on first use; never NULL
 int Res_PollChanges(void);                       // reload files changed on disk (checks once per second); returns how many
@@ -745,13 +805,33 @@ int Res_ListFiles(const char *const *exts, int extCount, char out[][OBJ_NAME], i
 extern const char *const Res_ModelExtensions[3];    // ".glb", ".gltf", ".obj"
 
 // The engine's Model component (COMP_MODEL) and class (CLS_MODEL): a node that shows a model file
+#define MODEL_SLOT_OVERRIDES 8  // slots of one model that can each have their own material
+#define SLOT_KEY             64 // longest per-slot property key, terminator included
+typedef struct SlotOverride {
+    char key[SLOT_KEY];         // its property key, "material.<slot name>"
+    char slot[SLOT_NAME];       // the slot's name (ModelRes.slotName), also the Inspector row's label
+    char path[OBJ_NAME];        // the .mat file, "" for none
+} SlotOverride;
+
 typedef struct ModelData {
     char path[OBJ_NAME];        // relative to the data folder
     Color tint;                 // multiplies the model's colors
     bool snap, castShadow;
     bool lod;                   // simpler copies far away, and not drawn when tiny on screen (instanced models)
+    char material[OBJ_NAME];    // a .mat file used instead of all of the model file's materials ("": the file's own)
+    // Per slot: a .mat file for one of the file's materials, which wins over material. The list follows
+    // the model's slots (the first MODEL_SLOT_OVERRIDES of a file with two or more), one Inspector row
+    // each, saved under key "material.<slot name>" (letters, digits and '_'); a slot the file no longer
+    // has is dropped when the list next follows it.
+    int slotOverrideCount;
+    SlotOverride slotOverrides[MODEL_SLOT_OVERRIDES];
 } ModelData;
 #define MODEL_DATA(o) OBJ_COMP(o, COMP_MODEL, ModelData)
+// The material a triangle of model r with the file's material fileMat draws with on a node with md:
+// its slot's override, else md's material for all slots, else fileMat
+int Model_MaterialFor(const ModelData *md, const ModelRes *r, int fileMat);
+int Model_MaterialVersion(const ModelData *md);  // goes up when a material md names changes what geometry depends on
+unsigned long long Model_OverrideKey(const ModelData *md);  // the same for nodes whose overrides are the same (instancing)
 
 // ----------------------------------------------------------------------------
 // Skeletal animation (animation.c): the Animator and BoneAttach components
@@ -858,6 +938,8 @@ int Anim_InstanceCount(void);                    // nodes with a playback state
 // Shape: a primitive mesh of the given size, centered on the node. Shapes are batched like other
 // static geometry, unless they glow: a glowing shape is drawn on its own with an emissive
 // material, glow_color*glow at full glow (the glow level passed to Scene_Draw, e.g. at night).
+// With a material file, a shape gets box-projected UVs: textures repeat once a meter (times the
+// material's tiling), on each face from the axis it faces most.
 typedef enum {
     SHAPE_BOX, SHAPE_SPHERE, SHAPE_LOW_SPHERE, SHAPE_CYLINDER, SHAPE_CONE, SHAPE_PYRAMID, SHAPE_KIND_COUNT,
     // Only for Shape_Mesh and build scripts: very low-poly meshes for small details (flower heads, stems)
@@ -872,6 +954,7 @@ typedef struct ShapeData {
     Color glowColor;
     float glow;                 // 0: no glow
     bool castShadow;
+    char material[OBJ_NAME];    // a .mat file ("": the default material); Color tints it. Not used while glowing
 } ShapeData;
 #define SHAPE_DATA(o) OBJ_COMP(o, COMP_SHAPE, ShapeData)
 
