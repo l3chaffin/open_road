@@ -568,7 +568,7 @@ static bool ApplyItem(int b, char *item, char *err, int errSize)
         {
             char names[128] = "";
             for (int p = 0; p < AUDIO_EFFECT_PARAMS && fxParams[type][p].name; p++) { strncat(names, " ", sizeof(names) - strlen(names) - 1); strncat(names, fxParams[type][p].name, sizeof(names) - strlen(names) - 1); }
-            snprintf(err, (size_t)errSize, "%s has no '%s' (it has:%s)", word, tok, names);
+            snprintf(err, (size_t)errSize, "%.32s has no '%.32s' (it has:%.70s)", word, tok, names);
             return false;
         }
     }

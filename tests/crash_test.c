@@ -1,10 +1,11 @@
 // Log file and crash report test: runs itself as a child process that logs a line and then crashes
-// (a null write), aborts, or logs LOG_FATAL, and checks the reports it leaves in logs/ next to
+// (a write to a bad address), aborts, or logs LOG_FATAL, and checks the reports it leaves in logs/ next to
 // the executable: the reason, a stack, the last log lines, a minidump for a crash; the log file
 // and its .prev copy from the run before; and Log_Recent keeping whole lines.
 #include "test.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #define CHILD "crashchild"
 
@@ -13,7 +14,11 @@ static int Child(const char *mode)
     Log_Start(CHILD);
     Crash_Install(false);           // no message box: nobody is there to close it
     TraceLog(LOG_WARNING, "about to %s", mode);
-    if (strcmp(mode, "crash") == 0) { volatile int *p = NULL; *p = 1; }
+    if (strcmp(mode, "crash") == 0)     // a bad address, not NULL: sanitizer builds catch NULL first
+    {
+        volatile uintptr_t bad = 16;    // volatile: the compiler cannot see the address and warn
+        *(volatile int *)bad = 1;
+    }
     else if (strcmp(mode, "abort") == 0) abort();
     else if (strcmp(mode, "fatal") == 0) TraceLog(LOG_FATAL, "something is badly wrong");
     return 0;
@@ -90,7 +95,7 @@ int main(int argc, char **argv)
     char dir[1024];
     snprintf(dir, sizeof(dir), "%slogs", GetApplicationDirectory());
 
-    TestMode(dir, "crash", "Access violation (0xC0000005) writing address 0x0", true);
+    TestMode(dir, "crash", "Access violation (0xC0000005) writing address 0x10", true);
     TestMode(dir, "abort", "abort() was called", true);
     TestMode(dir, "fatal", "fatal error: something is badly wrong", false);
     ClearReports(dir);

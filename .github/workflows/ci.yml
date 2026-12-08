@@ -1,0 +1,117 @@
+# Builds the engine, player and editor and runs the tests on Windows, twice:
+#   tests      a normal build (make, make test)
+#   sanitizers make test SAN=address: AddressSanitizer + undefined behaviour checks (clang)
+# GitHub's runners have no GPU: the tests draw with Mesa's software OpenGL (llvmpipe), whose
+# opengl32.dll is copied next to the test programs (Windows would load System32's first).
+#
+# A fresh checkout lacks the sample files that are not in git (game_files/ is ignored), so the
+# tests that need them are left out here; run them locally with make test. robot.glb is made by
+# `make models`. The docs/ folder is not in git either, so the docs tests are left out too.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RAYLIB_VERSION: "6.2"
+  # Tests that need sample files git does not have (robot.lua, robot.prefab, the marble bust; the
+  # world script places robots), and the docs tests (docs/ is not in git)
+  CI_SKIP: anim material sequence world docs
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tests
+            san: ""
+          - name: sanitizers
+            san: address
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            make
+            git
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-compiler-rt
+            mingw-w64-clang-x86_64-mesa
+
+      - name: Cache raylib
+        id: raylib-cache
+        uses: actions/cache@v4
+        with:
+          path: raylib/src/libraylib.a
+          key: raylib-${{ env.RAYLIB_VERSION }}-clang64-v1
+
+      - name: Get raylib headers
+        run: |
+          if [ -d raylib ]; then
+            # the cache restored only libraylib.a: add the sources around it
+            mv raylib/src/libraylib.a /tmp/libraylib.a
+            rm -rf raylib
+          fi
+          git clone --depth 1 --branch "$RAYLIB_VERSION" https://github.com/raysan5/raylib.git raylib
+          if [ -f /tmp/libraylib.a ]; then mv /tmp/libraylib.a raylib/src/; fi
+
+      - name: Build raylib
+        if: steps.raylib-cache.outputs.cache-hit != 'true'
+        run: make -C raylib/src PLATFORM=PLATFORM_DESKTOP CC=clang -j4
+
+      - name: Settings
+        run: |
+          echo "RAYLIB=$(cygpath -m "$PWD/raylib/src")" >> "$GITHUB_ENV"
+          echo "GALLIUM_DRIVER=llvmpipe" >> "$GITHUB_ENV"
+          echo "ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" >> "$GITHUB_ENV"
+          echo "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1" >> "$GITHUB_ENV"
+          # every test in the Makefile's list, minus the ones that need files git does not have
+          all=$(make -s list-tests)
+          tests=""
+          for t in $all; do case " $CI_SKIP " in *" $t "*) ;; *) tests="$tests $t";; esac; done
+          echo "CI_TESTS=$tests" >> "$GITHUB_ENV"
+          echo "Tests:$tests"
+
+      - name: Sample models
+        run: make models CC=clang RAYLIB_PATH="$RAYLIB" -j4
+
+      - name: Build player and editor
+        if: matrix.san == ''
+        run: make CC=clang RAYLIB_PATH="$RAYLIB" -j4
+
+      - name: Software OpenGL for the tests
+        run: |
+          dir=build/tests
+          if [ -n "${{ matrix.san }}" ]; then dir=build/san-${{ matrix.san }}/tests; fi
+          mkdir -p "$dir"
+          cp /clang64/bin/opengl32.dll "$dir/"
+
+      - name: Test
+        run: make test CC=clang RAYLIB_PATH="$RAYLIB" SAN="${{ matrix.san }}" TESTS="$CI_TESTS" -j4
+
+      - name: Keep the test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.name }}
+          path: |
+            build/**/tests/*.log
+            build/**/tests/logs/
+          if-no-files-found: ignore
