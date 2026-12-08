@@ -29,8 +29,14 @@ void MatEdit_Open(const char *rel)
 {
     if (strlen(rel) >= OBJ_NAME) { Log(LOG_WARN_C, "%s: the path is too long (at most %d characters).", rel, OBJ_NAME - 1); return; }
     MatEdit_Close();
+    bool exists = Data_FileExists(Data_Path(rel));
+    if (!Mat_ReadFile(rel, &cur) && exists)
+    {
+        Log(LOG_ERR_C, "%s could not be read (see the log): not opened, so it is not saved over.", rel);
+        return;
+    }
     snprintf(editRel, sizeof(editRel), "%s", rel);
-    if (!Mat_ReadFile(rel, &cur)) Log(LOG_WARN_C, "%s/%s not found: editing a new material (saved on the first change).", Data_Dir(), rel);
+    if (!exists) Log(LOG_WARN_C, "%s/%s not found: editing a new material (saved on the first change).", Data_Dir(), rel);
     applied = original = cur;
     unsaved = false;
     shownProblem[0] = 0;

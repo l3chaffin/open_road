@@ -12,7 +12,7 @@ const char *const Seq_TrackNames[SEQ_TRACK_TYPES] = { "transform", "animation", 
 const char *const Seq_TrackLabels[SEQ_TRACK_TYPES] = { "Transform", "Animation", "Camera", "Sound", "Event", "Visible", "Property" };
 const char *const Seq_EaseNames[SEQ_EASES] = { "linear", "in", "out", "in_out", "step" };
 
-#define SEQ_HEADER "open-road sequence 1"
+#define SEQ_HEADER "open-road sequence"   // then the format version
 
 // ----------------------------------------------------------------------------
 // Data
@@ -331,7 +331,7 @@ static void PutVec(TextBuf *b, const char *name, Vector3 v) { Put(b, " %s=%.6g,%
 char *Seq_ToText(const Sequence *s)
 {
     TextBuf b = { 0 };
-    Put(&b, "%s\nlength %.6g\n", SEQ_HEADER, s->length);
+    Put(&b, "%s %d\nlength %.6g\n", SEQ_HEADER, Format_Version(FORMAT_SEQUENCE), s->length);
     for (int i = 0; i < s->trackCount; i++)
     {
         const SeqTrack *t = &s->tracks[i];
@@ -421,9 +421,12 @@ Sequence *Seq_Parse(const char *text, char *err, int errSize)
     if (err && errSize) err[0] = 0;
     if (!text || strncmp(text, "open-road sequence", 18) != 0)
     {
-        if (err) snprintf(err, (size_t)errSize, "not a sequence file (the first line should be '%s')", SEQ_HEADER);
+        if (err) snprintf(err, (size_t)errSize, "not a sequence file (the first line should be '%s %d')", SEQ_HEADER, Format_Version(FORMAT_SEQUENCE));
         return NULL;
     }
+    int version = 1;                                        // "open-road sequence" alone: the first format
+    if (text[18] == ' ' || text[18] == '\t') version = atoi(text + 19);
+    if (!Format_Readable(FORMAT_SEQUENCE, version, NULL, err, errSize)) return NULL;
     Sequence *s = Seq_New();
     if (!s) { if (err) snprintf(err, (size_t)errSize, "out of memory"); return NULL; }
     SeqTrack *t = NULL;

@@ -352,6 +352,12 @@ void Text_Parse(Doc *d, char *text)
             if (inst >= 0 && cur < 0) TraceLog(LOG_WARNING, "SCENE: '%s' has no part '%s'; its overrides are dropped", d->n[inst].prefab, path);
             comp = -1; skip = false;
         }
+        else if (strncmp(line, "[scene", 6) == 0)
+        {
+            const char *f = strstr(line, "format=");
+            d->format = f ? atoi(f + 7) : 1;
+            if (!Format_Readable(FORMAT_SCENE, d->format, NULL, NULL, 0)) return;     // the caller reports it
+        }
         else if (strncmp(line, "[component", 10) == 0) { if (cur >= 0) { comp = ReadComponentHeader(&d->n[cur], line); skip = comp < 0; } }
         else if (cur >= 0 && !skip && *line && *line != ';' && *line != '[') ReadPropLine(&d->n[cur], comp, line);
         line = next;

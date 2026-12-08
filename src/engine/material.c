@@ -148,7 +148,8 @@ bool Mat_ReadFile(const char *rel, MaterialFile *f)
     if (!rel[0] || !Data_FileExists(full)) return false;
     char *text = LoadFileText(full);
     if (!text) return false;
-    for (char *line = text; line && *line; )
+    bool ok = true;
+    for (char *line = text; ok && line && *line; )
     {
         char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
@@ -159,13 +160,20 @@ bool Mat_ReadFile(const char *rel, MaterialFile *f)
             *eq = 0;
             char *key = Trim(t), *val = Trim(eq + 1);
             const PropDesc *p = Props_Find(Mat_FileProps, Mat_FilePropCount, key);
-            if (p) Text_ReadProp((char *)f + p->offset, p, val);
+            if (strcmp(key, "format") == 0)
+            {
+                char err[DATA_PATH_MAX + 128];
+                ok = Format_Readable(FORMAT_MATERIAL, atoi(val), rel, err, sizeof(err));
+                if (!ok) TraceLog(LOG_WARNING, "MATERIAL: %s", err);
+            }
+            else if (p) Text_ReadProp((char *)f + p->offset, p, val);
             else TraceLog(LOG_WARNING, "MATERIAL: %s: unknown key '%s'", rel, key);
         }
         line = nl ? nl + 1 : NULL;
     }
     UnloadFileText(text);
-    return true;
+    if (!ok) Mat_FileDefaults(f);
+    return ok;
 }
 
 bool Mat_WriteFile(const char *rel, const MaterialFile *f)
@@ -177,6 +185,7 @@ bool Mat_WriteFile(const char *rel, const MaterialFile *f)
     FILE *out = fopen(full, "w");
     if (!out) { TraceLog(LOG_WARNING, "MATERIAL: could not write '%s'", full); return false; }
     fprintf(out, "# Material. Texture paths are relative to the project folder; leave a map empty for none.\n");
+    fprintf(out, "format = %d\n", Format_Version(FORMAT_MATERIAL));
     for (int i = 0; i < Mat_FilePropCount; i++)
     {
         const PropDesc *p = &Mat_FileProps[i];

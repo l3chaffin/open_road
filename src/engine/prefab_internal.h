@@ -15,6 +15,7 @@ typedef struct Doc {
     int *owner;         // parts: index of their instance root; -1 otherwise
     bool *parIsFile;
     int count, cap, depth;
+    int format;         // from the "[scene format=N]" line (0: none); a newer format than the engine's stops the parse
 } Doc;
 // A part's path in its prefab: node names from the instance root down, joined by '/'
 #define PART_PATH_MAX (OBJ_NAME*8)

@@ -474,7 +474,7 @@ char *UiLayout_ToText(const UiLayout *l)
 {
     Buf b = { 0 };
     Put(&b, "# UI layout (made with the open-road editor)\n");
-    Put(&b, "layout\n");
+    Put(&b, "layout\nformat = %d\n", Format_Version(FORMAT_UI));
     Put(&b, "size = %d %d\n", l->width, l->height);
     Put(&b, "scale = %s\n", scaleNames[l->scaleMode >= 0 && l->scaleMode < 4 ? l->scaleMode : 0]);
     Put(&b, "theme = %s\n", themeNames[l->theme >= 0 && l->theme < UI_THEME_COUNT ? l->theme : 0]);
@@ -609,7 +609,11 @@ bool UiLayout_FromText(UiLayout *l, const char *text, char *err, int errSize)
         if (cur == -3) continue;        // inside a widget that was skipped
         if (cur == -1 || cur == -2)
         {
-            if (!strcmp(key, "size")) { sscanf(val, "%d %d", &l->width, &l->height); if (l->width < 16) l->width = 16; if (l->height < 16) l->height = 16; }
+            if (!strcmp(key, "format"))
+            {
+                if (!Format_Readable(FORMAT_UI, atoi(val), NULL, err, errSize)) { UiLayout_Init(l); return false; }
+            }
+            else if (!strcmp(key, "size")) { sscanf(val, "%d %d", &l->width, &l->height); if (l->width < 16) l->width = 16; if (l->height < 16) l->height = 16; }
             else if (!strcmp(key, "scale")) l->scaleMode = Pick(val, scaleNames, 4, UI_SCALE_FIT);
             else if (!strcmp(key, "theme")) l->theme = Pick(val, themeNames, UI_THEME_COUNT, UI_THEME_DARK);
             else if (!strcmp(key, "text_size")) l->textSize = atoi(val);
@@ -681,7 +685,7 @@ bool UiLayout_Load(UiLayout *l, const char *path, char *err, int errSize)
         if (err) snprintf(err, errSize, "cannot read %s", path);
         return false;
     }
-    UiLayout_FromText(l, t, err, errSize);
+    bool ok = UiLayout_FromText(l, t, err, errSize);
     UnloadFileText(t);
-    return true;
+    return ok;
 }

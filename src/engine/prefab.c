@@ -67,6 +67,13 @@ Template *Prefab_GetTemplate(const char *path, int depth)
     d.depth = depth;
     Text_Parse(&d, text);
     UnloadFileText(text);
+    char err[DATA_PATH_MAX + 128];
+    if (!Format_Readable(FORMAT_SCENE, d.format, path, err, sizeof(err)))
+    {
+        TraceLog(LOG_WARNING, "PREFAB: %s", err);
+        Text_DocFree(&d);
+        return t;
+    }
     Text_DocResolve(&d);
     int root = -1;
     for (int i = 0; i < d.count && root < 0; i++) if (d.n[i].alive && d.par[i] < 0) root = i;
@@ -148,7 +155,7 @@ static bool SavePrefab(int id, const char *path, const char *rootName)
         if (write) fileOf[sub[k]] = next++;
     }
     Out out = { 0 };
-    Text_Outf(&out, "; prefab file\n[scene format=2]\n\n");
+    Text_Outf(&out, "; prefab file\n[scene format=%d]\n\n", Format_Version(FORMAT_SCENE));
     for (int k = 0; k < n; k++)
     {
         int i = sub[k];
@@ -230,7 +237,7 @@ bool Prefab_MakeInstance(int id, const char *path)
 bool Scene_Save(const char *path)
 {
     Out out = { 0 };
-    Text_Outf(&out, "; scene file\n[scene format=2]\n\n");
+    Text_Outf(&out, "; scene file\n[scene format=%d]\n\n", Format_Version(FORMAT_SCENE));
     for (int i = 0; i < Scene_Capacity(); i++)
     {
         Object *o = Scene_Get(i);
@@ -254,6 +261,13 @@ bool Scene_Load(const char *path)
     Doc d = { 0 };
     Text_Parse(&d, text);
     UnloadFileText(text);
+    char err[DATA_PATH_MAX + 128];
+    if (!Format_Readable(FORMAT_SCENE, d.format, path, err, sizeof(err)))
+    {
+        TraceLog(LOG_WARNING, "SCENE: %s", err);
+        Text_DocFree(&d);
+        return false;
+    }
     Text_DocResolve(&d);
     bool hasRoot = false;
     for (int i = 0; i < d.count && !hasRoot; i++) hasRoot = d.n[i].alive && d.par[i] < 0 && d.fileId[i] >= 0;

@@ -73,6 +73,25 @@ const char *Data_Path(const char *rel);
 bool Data_RelativePath(const char *file, char *out, int size);
 
 // ----------------------------------------------------------------------------
+// File format versions (format.c)
+//   Every text file the engine writes names its format version near the top:
+//     scene / prefab   [scene format=2]          material   format = 1
+//     sequence         open-road sequence 1      UI layout  format = 1 (in the layout section)
+//     save             -- open-road save 1
+//   A file without one is treated as version 1. Readers accept every version up to the one this
+//   engine writes (older ones are upgraded as they are read) and refuse newer ones with a message,
+//   so an older editor never opens a newer project's file and saves it back with data missing.
+//   Baked binary files (navmesh, light probes, packs) keep a version in their magic and are rebaked.
+// ----------------------------------------------------------------------------
+typedef enum FileFormat { FORMAT_SCENE, FORMAT_MATERIAL, FORMAT_SEQUENCE, FORMAT_UI, FORMAT_SAVE, FORMAT_COUNT } FileFormat;
+int Format_Version(FileFormat f);                // the version this engine writes
+const char *Format_Name(FileFormat f);           // "scene", "material", ...
+// version: what the file says (0 when it says nothing). True if this engine can read it; otherwise
+// false with "<path> is a <name> file of format N, newer than this engine reads (M)..." in err.
+// path may be NULL; err may be NULL.
+bool Format_Readable(FileFormat f, int version, const char *path, char *err, int errSize);
+
+// ----------------------------------------------------------------------------
 // Data packs (pack.c): a project's data files in one file, for publishing a game
 //   An exported game is the player executable with the project's files packed, either appended to the
 //   executable or in PACK_FILE next to it. While a pack is mounted, everything raylib loads through
@@ -333,7 +352,7 @@ typedef struct MaterialFile {
 extern const char *const Mat_Extensions[1];          // ".mat"
 extern const char *const Mat_TextureExtensions[5];   // ".png", ".jpg", ".jpeg", ".tga", ".bmp"
 void Mat_FileDefaults(MaterialFile *f);          // white, metallic 0, roughness 0.6, no maps
-bool Mat_ReadFile(const char *rel, MaterialFile *f);         // false (and defaults) if missing
+bool Mat_ReadFile(const char *rel, MaterialFile *f);         // false (and defaults) if missing, or of a newer format
 bool Mat_WriteFile(const char *rel, const MaterialFile *f);  // makes the folder; false if it cannot write
 // The material of a .mat file (rel relative to the data folder), loaded on first use; 0 (the default
 // material) for "". A missing file gives a default material that fills in when the file appears.
@@ -1936,7 +1955,7 @@ void UiWidget_Init(UiWidget *w, int type);       // defaults for the type: size,
 bool UiLayout_Load(UiLayout *l, const char *path, char *err, int errSize);   // path relative to the data folder
 bool UiLayout_Save(const UiLayout *l, const char *path);
 char *UiLayout_ToText(const UiLayout *l);        // the file's text, malloc'd (free it)
-bool UiLayout_FromText(UiLayout *l, const char *text, char *err, int errSize);   // unknown keys are skipped with a warning in err
+bool UiLayout_FromText(UiLayout *l, const char *text, char *err, int errSize);   // unknown keys are skipped with a warning in err; false (an empty layout) for a newer format
 int UiLayout_Find(const UiLayout *l, const char *name);         // -1 if none
 int UiLayout_Add(UiLayout *l, int type, int parent);            // last child of parent (-1: the screen); returns the index, -1 if full
 void UiLayout_Remove(UiLayout *l, int i);                       // with its children

@@ -22,7 +22,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 
-#define SAVE_HEADER    "-- open-road save 1\n"
+#define SAVE_HEADER    "-- open-road save"      // then the format version (text without it is read as version 1)
 #define SAVE_MAX_DEPTH 64
 
 // ----------------------------------------------------------------------------
@@ -251,7 +251,9 @@ char *Save_Encode(lua_State *S, int idx, char *err, int errSize)
 {
     idx = lua_absindex(S, idx);
     Buf b = { 0 };
-    PutS(&b, SAVE_HEADER);
+    char header[48];
+    snprintf(header, sizeof(header), "%s %d\n", SAVE_HEADER, Format_Version(FORMAT_SAVE));
+    PutS(&b, header);
     err[0] = 0;
     bool ok = Encode(&b, S, idx, 0, err, errSize);
     PutS(&b, "\n");
@@ -443,6 +445,11 @@ bool Save_Decode(lua_State *S, const char *text, char *err, int errSize)
     int top = lua_gettop(S);
     Parser ps = { text, text, S, err, errSize, false };
     err[0] = 0;
+    const char *h = text;
+    while (isspace((unsigned char)*h)) h++;
+    size_t hn = strlen(SAVE_HEADER);
+    if (strncmp(h, SAVE_HEADER, hn) == 0 && (h[hn] == ' ' || h[hn] == '\t') &&
+        !Format_Readable(FORMAT_SAVE, atoi(h + hn + 1), NULL, err, errSize)) return false;
     bool ok = ParseValue(&ps, 0);
     if (ok) { SkipSpace(&ps); if (*ps.p) ok = Fail(&ps, "text after the value"); }
     if (!ok) { lua_settop(S, top); return false; }

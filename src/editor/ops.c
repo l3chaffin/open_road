@@ -94,7 +94,7 @@ void LoadScene(void)
     bool exists = FileExists(SCENE_PATH);
     if (exists && Scene_Load(SCENE_PATH))
         Log(LOG_OK_C, "Loaded %s", SCENE_PATH);
-    else if (IsMainScene(d))
+    else if (!exists && IsMainScene(d))     // a main scene that exists but cannot be read (say a newer format) is not replaced
     {
         gm->generateDefaultScene();
         Log(LOG_WARN_C, "%s not found - generated the default world (Ctrl+S to save it).", SCENE_PATH);
