@@ -1,13 +1,16 @@
 // Animation test: skinned glTF import (skeleton, clips), the Animator (playback, looping, clips that
-// end, crossfades, the skinned draw), BoneAttach, saving and loading, play sessions and the anim Lua table.
+// end, crossfades, the skinned draw), BoneAttach, saving and loading, play sessions, the anim Lua table,
+// clip events, layers, root motion and anim.machine.
 #include "test.h"
 
-static char lastLog[512];
+static char lastLog[512], allLog[16384];
 static int errors = 0;
 static void LogCb(int level, const char *t)
 {
     printf("  [%s] %s\n", level == LOG_ERROR ? "ERR" : level == LOG_WARNING ? "WRN" : "inf", t);
     snprintf(lastLog, sizeof(lastLog), "%s", t);
+    size_t n = strlen(allLog);
+    snprintf(allLog + n, sizeof(allLog) - n, "%s\n", t);
     if (level == LOG_ERROR) errors++;
 }
 
@@ -42,7 +45,7 @@ int main(void)
     CHECK(r->ok && r->skin, "robot.glb loads with a skeleton");
     if (!r->skin) return Test_Close("anim_test");
     CHECK(r->skin->boneCount == 11, "11 bones (%d)", r->skin->boneCount);
-    CHECK(r->skin->clipCount == 3, "3 clips (%d)", r->skin->clipCount);
+    CHECK(r->skin->clipCount == 4, "4 clips (%d)", r->skin->clipCount);
     CHECK(Anim_ClipIndex(r, "walk") == 1 && Anim_ClipIndex(r, "nope") == -1, "clips by name");
     CHECK(Near(r->skin->clips[Anim_ClipIndex(r, "idle")].duration, 2.0f, 0.02f), "idle lasts 2 s (%.3f)", r->skin->clips[0].duration);
     CHECK(Near(r->skin->clips[Anim_ClipIndex(r, "wave")].duration, 1.6f, 0.02f), "wave lasts 1.6 s");
@@ -135,7 +138,7 @@ int main(void)
     int nc = Comp_Info(COMP_BONE_ATTACH)->choices(Scene_Get(box), ba, "bone", choices, 16);
     CHECK(nc == 11 && strcmp(choices[0], "hips") == 0, "bone choices from the parent's model (%d)", nc);
     nc = Comp_Info(COMP_ANIMATOR)->choices(o, ad, "clip", choices, 16);
-    CHECK(nc == 3 && strcmp(choices[2], "wave") == 0, "clip choices (%d)", nc);
+    CHECK(nc == 4 && strcmp(choices[2], "wave") == 0, "clip choices (%d)", nc);
     snprintf(ba->bone, OBJ_NAME, "nope");
     Scene_Sync();
     bp = Scene_WorldPos(box);
@@ -169,7 +172,7 @@ int main(void)
         "  local n = self.node\n"
         "  assert(anim.is_playing(n), 'autoplay')\n"
         "  assert(anim.clip(n) == 'walk', 'clip ' .. tostring(anim.clip(n)))\n"
-        "  assert(#anim.clips(n) == 3 and #anim.bones(n) == 11, 'lists')\n"
+        "  assert(#anim.clips(n) == 4 and #anim.bones(n) == 11, 'lists')\n"
         "  assert(math.abs(anim.length(n, 'wave') - 1.6) < 0.02, 'length')\n"
         "  assert(anim.length(n, 'nope') == nil, 'length of an unknown clip')\n"
         "  assert(anim.bone_position(n, 'head').y > 1.4, 'bone position')\n"
@@ -229,6 +232,117 @@ int main(void)
     if (Anim_Clip(rob) == Anim_ClipIndex(r, "walk"))
         CHECK(Vector3Distance(start, Scene_WorldPos(rob)) > 1, "the robot moved (%.2f m)", Vector3Distance(start, Scene_WorldPos(rob)));
     Script_End();
+
+    // ---- Clip events, layers, root motion and the state machine ----
+    Scene_Clear();
+    root = Scene_Create(CLS_NODE3D, -1);
+    Scene_SetGroundFunc(NULL);
+    int bots[7];
+    const char *startClip[7] = { "walk", "walk", "walk", "lunge", "lunge", "lunge", "idle" };
+    for (int i = 0; i < 7; i++)
+    {
+        bots[i] = Scene_Create(CLS_MODEL, root);
+        Object *b = Scene_Get(bots[i]);
+        snprintf(b->name, OBJ_NAME, "Bot%d", i);
+        snprintf(MODEL_DATA(b)->path, OBJ_NAME, "models/robot.glb");
+        MODEL_DATA(b)->snap = false;
+        b->pos = (Vector3){ i*4.0f, 0, 0 };
+        AnimatorData *a = (AnimatorData *)Obj_AddComp(b, COMP_ANIMATOR);
+        snprintf(a->clip, OBJ_NAME, "%s", startClip[i]);
+        a->loop = strcmp(startClip[i], "lunge") != 0;
+        a->fade = 0;
+    }
+    int evBot = bots[0], plain = bots[1], layered = bots[2], rmApply = bots[3], rmChar = bots[4], rmScript = bots[5], fsm = bots[6];
+    ANIMATOR_DATA(Scene_Get(rmApply))->rootMotion = ROOT_MOTION_APPLY;
+    ANIMATOR_DATA(Scene_Get(rmChar))->rootMotion = ROOT_MOTION_APPLY;
+    ANIMATOR_DATA(Scene_Get(rmScript))->rootMotion = ROOT_MOTION_SCRIPT;
+    Obj_AddComp(Scene_Get(rmChar), COMP_CHARACTER);
+    int wall = Scene_Create(CLS_NODE3D, root);           // in front of rmChar: the lunge stops at it
+    Scene_Get(wall)->pos = (Vector3){ 16, 1, 0.5f };
+    ColliderData *wc = (ColliderData *)Obj_AddComp(Scene_Get(wall), COMP_COLLIDER);
+    wc->kind = COLLIDER_BOX; wc->size = (Vector3){ 2, 2, 0.1f };
+    SaveFileText(Data_Path("scripts/_anim_ev.lua"), (char *)
+        "function on_start(self)\n"
+        "  anim.add_event(self.node, 'walk', 0.25, 'step_l')\n"
+        "  anim.add_event('models/robot.glb', 'walk', 0.75, 'step_r')\n"
+        "  anim.add_event(self.node, 'walk', 0, 'begin')\n"
+        "  anim.add_event(self.node, 'wave', 0.5, 'other_clip')\n"
+        "  self.count = {}\n"
+        "end\n"
+        "function on_anim_event(self, name, clip)\n"
+        "  assert(clip == 'walk', 'clip ' .. clip)\n"
+        "  self.count[name] = (self.count[name] or 0) + 1\n"
+        "end\n"
+        "function on_stop(self)\n"
+        "  local c = self.count\n"
+        "  log(string.format('EVENTS l=%d r=%d b=%d o=%d', c.step_l or 0, c.step_r or 0, c.begin or 0, c.other_clip or 0))\n"
+        "end\n");
+    snprintf(((ScriptData *)Obj_AddComp(Scene_Get(evBot), COMP_SCRIPT))->path, OBJ_NAME, "scripts/_anim_ev.lua");
+    SaveFileText(Data_Path("scripts/_anim_fsm.lua"), (char *)
+        "function on_start(self)\n"
+        "  self.m = anim.machine(self.node, { start = 'idle', fade = 0, params = { speed = 0 },\n"
+        "    states = { idle = { clip = 'idle' }, walk = { clip = 'walk', speed = function(p) return p.speed end },\n"
+        "               wave = { clip = 'wave', loop = false, next = 'idle' } },\n"
+        "    transitions = { { from = 'idle', to = 'walk', when = function(p) return p.speed > 0.1 end },\n"
+        "                    { from = 'walk', to = 'idle', when = function(p) return p.speed <= 0.1 end },\n"
+        "                    { from = 'any', to = 'wave', trigger = 'wave' } } })\n"
+        "  self.n, self.s = 0, ''\n"
+        "end\n"
+        "function on_update(self, dt)\n"
+        "  self.n = self.n + 1\n"
+        "  local n, m = self.n, self.m\n"
+        "  if n == 5 then self.s = m.state end\n"
+        "  if n == 10 then m:set('speed', 1.5) end\n"
+        "  if n == 20 then self.s = self.s .. ' ' .. m.state .. ' ' .. self.node.anim_speed .. ' ' .. anim.clip(self.node) end\n"
+        "  if n == 30 then m:trigger('wave') end\n"
+        "  if n == 35 then self.s = self.s .. ' ' .. m.state end\n"
+        "  if n == 40 then m:set('speed', 0) end\n"
+        "  if n == 150 then self.s = self.s .. ' ' .. m.state .. ' ' .. anim.clip(self.node) end\n"
+        "end\n"
+        "function on_stop(self) log('MACHINE ' .. self.s) end\n");
+    snprintf(((ScriptData *)Obj_AddComp(Scene_Get(fsm), COMP_SCRIPT))->path, OBJ_NAME, "scripts/_anim_fsm.lua");
+    Scene_Sync();
+    errors = 0;
+    Script_Begin();
+    // a masked layer: wave on the spine and below (arms, head) over walk; the legs keep walking
+    CHECK(!Anim_PlayLayer(layered, 1, "wave", "nope", 1, 0, true, 1) && !Anim_PlayLayer(layered, 0, "wave", NULL, 1, 0, true, 1), "bad layer or bone");
+    CHECK(Anim_PlayLayer(layered, 1, "wave", "spine", 1, 0, true, 1) && Anim_LayerClip(layered, 1) == Anim_ClipIndex(r, "wave"), "play a layer");
+    for (int f = 0; f < 24; f++) { Script_Update(1.0f/60, false); Scene_Sync(); }
+    Vector3 off = { 8, 0, 0 };
+    Vector3 shinPlain = BonePos(plain, "shin_l"), shinLayer = Vector3Subtract(BonePos(layered, "shin_l"), off);
+    Vector3 armPlain = BonePos(plain, "forearm_r"), armLayer = Vector3Subtract(BonePos(layered, "forearm_r"), off);
+    shinPlain.x -= 4; armPlain.x -= 4;
+    CHECK(Vector3Distance(shinPlain, shinLayer) < 1e-3f, "legs untouched by the layer (%.4f)", Vector3Distance(shinPlain, shinLayer));
+    CHECK(armLayer.y > armPlain.y + 0.3f, "the arm waves (%.2f vs %.2f)", armLayer.y, armPlain.y);
+    Anim_SetLayerWeight(layered, 1, 0.5f, 0);
+    Anim_Update(0);
+    float half = Vector3Subtract(BonePos(layered, "forearm_r"), off).y;
+    CHECK(half > armPlain.y + 0.05f && half < armLayer.y - 0.05f, "half weight is between (%.2f)", half);
+    Anim_StopLayer(layered, 1, 0.2f);
+    for (int f = 0; f < 18; f++) { Script_Update(1.0f/60, false); Scene_Sync(); }
+    CHECK(Anim_LayerClip(layered, 1) == -1 && Anim_LayerWeight(layered, 1) == 0, "the layer faded out");
+    armPlain = BonePos(plain, "forearm_r"); armPlain.x -= 4;
+    armLayer = Vector3Subtract(BonePos(layered, "forearm_r"), off);
+    CHECK(Vector3Distance(armPlain, armLayer) < 1e-3f, "back to the base clip");
+    // root motion: 0.8 s of lunge travels 0.8 forward
+    for (int f = 0; f < 18; f++) { Script_Update(1.0f/60, false); Scene_Sync(); }     // 1 s in all
+    Vector3 pa = Scene_WorldPos(rmApply);
+    CHECK(Near(pa.z, 0.8f, 0.02f) && Near(pa.x, 12, 0.001f), "apply moves the node (%.3f)", pa.z);
+    CHECK(Near(BonePos(rmApply, "hips").z, pa.z, 0.02f), "the hips stay over the node (%.3f)", BonePos(rmApply, "hips").z);
+    Vector3 pc = Scene_WorldPos(rmChar);
+    CHECK(pc.z < 0.12f && pc.z > 0.02f, "a CharacterController stops it at the wall (%.3f)", pc.z);
+    CHECK(Near(Scene_WorldPos(rmScript).z, 0, 1e-4f) && Near(BonePos(rmScript, "hips").z, 0, 0.02f), "script only: the node and the hips stay");
+    Anim_Play(rmScript, "lunge", 0, false);
+    Script_Update(1.0f/60, false);
+    CHECK(Anim_RootMotion(rmScript).z > 0.005f, "script only reports it (%.4f)", Anim_RootMotion(rmScript).z);
+    for (int f = 0; f < 90; f++) { Script_Update(1.0f/60, false); Scene_Sync(); }     // 2.5 s in all
+    Script_End();
+    CHECK(errors == 0, "no script errors (%s)", lastLog);
+    CHECK(Anim_EventCount() == 0, "the session's end clears the events");
+    CHECK(strstr(allLog, "EVENTS l=3 r=2 b=3 o=0") != NULL, "clip events fire once each time they pass");
+    CHECK(strstr(allLog, "MACHINE idle walk 1.5 walk wave idle idle") != NULL, "the state machine");
+    remove(Data_Path("scripts/_anim_ev.lua"));
+    remove(Data_Path("scripts/_anim_fsm.lua"));
     remove(Data_Path("_anim.scene"));
     return Test_Close("anim_test");
 }

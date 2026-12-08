@@ -66,6 +66,12 @@ void World_Clear(void);         // Scene_Clear: frees every cached terrain and p
 void Script_CallContactHook(int id, const char *hook, int other, const Vector3 *point, const Vector3 *normal, float speed);
 // script.c: calls hook (e.g. "on_animation_end") on the script of node id with one string argument
 void Script_CallHookString(int id, const char *hook, const char *arg);
+// the same with two string arguments (b may be NULL: one argument)
+void Script_CallHookStrings(int id, const char *hook, const char *a, const char *b);
+// script_build.c: the build state (build scripts, params) stays between sessions
+void Script_CollectBuildGarbage(void);           // a full GC of it (Script_End)
+size_t Script_BuildStateBytes(void);             // its size after a full GC, 0 without one
+void Script_FreeBuildState(void);                // closes it; files run again in a new one when needed
 
 // script_build.c: Lua files with a params table, used by components other than ProceduralMesh
 void Script_SyncParams(const char *path, ProcParam *params, int *count);
@@ -117,6 +123,8 @@ void Render_CaptureEnd(void);
 
 // probes.c: the "probes" table of a play session's Lua state
 void Probes_OpenLua(struct lua_State *S);
+void Character_OpenLua(struct lua_State *S);    // character.c
+void Camera_OpenLua(struct lua_State *S);       // camera.c
 
 // ui_draw.c, ui_layout.c: a widget's text size in pixels (before UI scaling): its own, else the layout's, else 20
 static inline float UiWidget_TextSize(const UiLayout *l, const UiWidget *w)

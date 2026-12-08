@@ -81,6 +81,11 @@ float Time_Advance(float realDt);                   // once per update: the sess
 // script_api.c
 Color Script_ToColor(lua_State *S, int idx);
 float Script_CheckPositive(lua_State *S, int idx, const char *what);   // a number > 0, or a Lua error naming what
+// A layers mask: a number (the mask itself), a layer name or names ("enemy player"), or a list of
+// names and layer numbers ({ "enemy", 3 }); a Lua error for an unknown name
+unsigned Script_CheckLayers(lua_State *S, int idx);
+// A query's options table at idx (may be absent): layers (as above), ignore (a node), rotation (vec3)
+void Script_QueryOpts(lua_State *S, int idx, unsigned *layers, int *ignore, Vector3 *rotation);
 void Script_OpenNodeApi(lua_State *S, bool build);  // vec3, color, the node type, log/print/warn, hash, noise, fbm
 void Script_OpenSceneApi(lua_State *S);             // scene, collision
 

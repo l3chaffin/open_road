@@ -157,6 +157,30 @@ static bool ReadDecls(int f, char *err, int errSize)
     return true;
 }
 
+// A full garbage collection of the build state: what build scripts left behind while a session ran
+void Script_CollectBuildGarbage(void) { if (B) lua_gc(B, LUA_GCCOLLECT); }
+
+// Bytes the build state holds after a full collection (0 when there is none)
+size_t Script_BuildStateBytes(void)
+{
+    if (!B) return 0;
+    lua_gc(B, LUA_GCCOLLECT);
+    return (size_t)lua_gc(B, LUA_GCCOUNT)*1024 + (size_t)lua_gc(B, LUA_GCCOUNTB);
+}
+
+// Closes the build state; files are run in a new one when next needed
+void Script_FreeBuildState(void)
+{
+    if (!B) return;
+    for (int i = 0; i < MAX_SCRIPT_FILES; i++)
+    {
+        scriptFiles[i].buildEnv = LUA_NOREF;
+        scriptFiles[i].buildTried = scriptFiles[i].hasBuild = false;
+    }
+    lua_close(B);
+    B = NULL;
+}
+
 // The file's index, after running it in the build state if it is new or changed on disk
 // (checked at most once a second). -1 for an empty path or too many files.
 // quiet (node scripts, run only to read their params): a file that never mentions params is not

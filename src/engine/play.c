@@ -299,6 +299,7 @@ void Play_Update(PlaySession *s, float dt, bool input)
     {
         Vector3 desired = Vector3Add(Scene_WorldPos(s->follow), (Vector3){ 0, 1.5f, 0 });
         s->camTarget = Vector3Lerp(s->camTarget, desired, 1.0f - expf(-18.0f*dt));
+        Camera_LockOnAngles(s->camTarget, &s->camYaw, &s->camPitch, dt*Time_Scale());     // camera.lock_on
     }
     else if (keys && s->cursorLocked && !paused)
     {
@@ -317,9 +318,18 @@ void Play_Update(PlaySession *s, float dt, bool input)
     Vector3 cpos = Vector3Subtract(s->camTarget, Vector3Scale(fwd, s->camDist));
     float ch = Scene_GroundHeight(cpos.x, cpos.z) + 0.4f;
     if (cpos.y < ch) cpos.y = ch;
+    if (s->follow >= 0 && Physics_Running())        // in front of walls between the camera and the followed node
+    {
+        CollisionHit h;
+        QueryShape q = { .kind = QSHAPE_SPHERE, .radius = 0.2f };
+        float len = Vector3Distance(s->camTarget, cpos);
+        if (len > 0.5f && Physics_ShapeCast(&q, s->camTarget, cpos, 0, s->follow, &h))
+            cpos = Vector3Lerp(s->camTarget, cpos, fmaxf(h.distance - 0.1f, 0.5f)/len);
+    }
     s->cam.position = cpos;
     s->cam.target = s->camTarget;
     s->cam.fovy += (s->fovTarget - s->cam.fovy)*(1.0f - expf(-3.0f*dt));
+    Camera_Update(dt, md, &s->cam);                 // a Camera node, blends and shakes (camera.c)
 }
 
 // The built-in help and clock (when the game shows no UI layouts of its own)
@@ -400,7 +410,13 @@ static int LuaFollow(lua_State *L)               // game.follow(node[, distance]
     }
     return 0;
 }
-static int LuaCameraYaw(lua_State *L) { lua_pushnumber(L, active ? active->camYaw : 0); return 1; }
+static int LuaCameraYaw(lua_State *L)           // the Camera node's when one shows
+{
+    float yaw = active ? active->camYaw : 0;
+    if (active && Camera_Active() >= 0) { Vector3 f = Vector3Subtract(active->cam.target, active->cam.position); yaw = atan2f(f.x, f.z); }
+    lua_pushnumber(L, yaw);
+    return 1;
+}
 static int LuaSetCameraYaw(lua_State *L) { float y = (float)luaL_checknumber(L, 1); if (active) active->camYaw = y; return 0; }
 static int LuaCameraPitch(lua_State *L) { lua_pushnumber(L, active ? active->camPitch : 0); return 1; }
 static int LuaSetCameraPitch(lua_State *L) { float p = (float)luaL_checknumber(L, 1); if (active) active->camPitch = Clamp(p, -0.35f, 1.3f); return 0; }

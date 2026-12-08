@@ -388,6 +388,67 @@ void DrawProbeVolume(int id)
             }
 }
 
+static void Line3(Vector3 a, Vector3 b, float w, Color c)
+{
+    Vector2 sa, sb;
+    if (W2S(a, &sa) && W2S(b, &sb)) DrawLineEx(sa, sb, w, c);
+}
+
+// Every Camera node as a small view pyramid along its +Z axis (the selected one brighter)
+void DrawCameraRigs(int sel)
+{
+    for (int i = 0; i < Scene_Capacity(); i++)
+    {
+        const Object *o = Scene_Get(i);
+        const CameraRigData *cd = o ? CAMERA_RIG_DATA(o) : NULL;
+        if (!cd || !Scene_EffectiveVisible(i)) continue;
+        Matrix w = Scene_World(i);
+        Vector3 p = { w.m12, w.m13, w.m14 };
+        Vector3 f = Vector3Normalize((Vector3){ w.m8, w.m9, w.m10 }), u = Vector3Normalize((Vector3){ w.m4, w.m5, w.m6 }), r = Vector3Normalize((Vector3){ w.m0, w.m1, w.m2 });
+        float d = 0.8f, h = tanf(cd->fov*0.5f*DEG2RAD)*d, wd = h*16.0f/9.0f;
+        Color c = i == sel ? (Color){ 150, 210, 255, 255 } : (Color){ 120, 160, 200, 150 };
+        Vector3 k[4];
+        for (int j = 0; j < 4; j++)
+            k[j] = Vector3Add(Vector3Add(p, Vector3Scale(f, d)), Vector3Add(Vector3Scale(r, (j & 1) ? wd : -wd), Vector3Scale(u, (j & 2) ? h : -h)));
+        for (int j = 0; j < 4; j++) Line3(p, k[j], 1.5f, c);
+        Line3(k[0], k[1], 1.5f, c); Line3(k[1], k[3], 1.5f, c); Line3(k[3], k[2], 1.5f, c); Line3(k[2], k[0], 1.5f, c);
+        Line3(Vector3Add(Vector3Add(p, Vector3Scale(f, d)), Vector3Scale(u, h*1.2f)), Vector3Add(Vector3Add(p, Vector3Scale(f, d)), Vector3Scale(u, h*1.7f)), 2.0f, c);  // which way is up
+    }
+}
+
+// The selected node's CharacterController capsule: rings at the feet, the middle and the head, joined
+void DrawCharacterCapsule(int id)
+{
+    const Object *o = Scene_Get(id);
+    const CharacterData *cd = o ? CHARACTER_DATA(o) : NULL;
+    if (!cd) return;
+    Vector3 feet = Scene_WorldPos(id);
+    float r = fmaxf(cd->radius, 0.01f), h = fmaxf(cd->height, 2*r);
+    Color c = { 120, 230, 160, 255 };
+    float ys[2] = { r, h - r };
+    for (int ring = 0; ring < 2; ring++)
+        for (int k = 0; k < 24; k++)
+        {
+            float a0 = k*2*PI/24, a1 = (k + 1)*2*PI/24;
+            Line3((Vector3){ feet.x + cosf(a0)*r, feet.y + ys[ring], feet.z + sinf(a0)*r }, (Vector3){ feet.x + cosf(a1)*r, feet.y + ys[ring], feet.z + sinf(a1)*r }, 1.5f, c);
+        }
+    for (int k = 0; k < 4; k++)
+    {
+        float a = k*PI/2;
+        Vector3 side = { cosf(a)*r, 0, sinf(a)*r };
+        Line3(Vector3Add(feet, (Vector3){ side.x, r, side.z }), Vector3Add(feet, (Vector3){ side.x, h - r, side.z }), 1.5f, c);
+        for (int j = 0; j < 8; j++)         // the end caps: quarter arcs to the top and bottom
+        {
+            float b0 = j*PI/16, b1 = (j + 1)*PI/16;
+            for (int e = 0; e < 2; e++)
+            {
+                float y0 = e ? h - r + sinf(b0)*r : r - sinf(b0)*r, y1 = e ? h - r + sinf(b1)*r : r - sinf(b1)*r;
+                Line3(Vector3Add(feet, (Vector3){ side.x*cosf(b0), y0, side.z*cosf(b0) }), Vector3Add(feet, (Vector3){ side.x*cosf(b1), y1, side.z*cosf(b1) }), 1.5f, c);
+            }
+        }
+    }
+}
+
 // The skeletons of the animated models in a node's subtree: a line from each bone to its parent,
 // a dot on each joint (the bones of the selected node brighter)
 void DrawSkeletons(int id)

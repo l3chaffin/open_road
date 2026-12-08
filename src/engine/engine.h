@@ -46,6 +46,8 @@ typedef struct Project {
     int windowWidth, windowHeight;
     Vector3 gravity;            // m/s^2, default 0 -9.81 0
     char hud[OBJ_NAME], startMenu[OBJ_NAME], pauseMenu[OBJ_NAME];   // UI layouts (.ui), "" = none
+    char layerNames[32][24];    // collision layer names ([layers]); "" = unnamed (layer 0: "default")
+    unsigned layerMask[32];     // the layers each layer collides with (bit n = layer n); default: all
     bool hasFile;               // project.ini was found and read
 } Project;
 
@@ -57,6 +59,12 @@ bool Project_Load(const char *dir);
 // False if the folder does not exist.
 bool Project_LoadFromArgs(int argc, char **argv);
 const Project *Project_Get(void);
+// Collision layers, from the [layers] section of project.ini, one line per named layer:
+//   <index> = <name> [: <layers it collides with>]      e.g.  3 = hitbox : enemy player
+// Without a list a layer collides with every layer. Two layers collide only if each one's list
+// has the other (physics bodies, the character controller and shape queries all follow this).
+int Project_LayerIndex(const char *name);        // a layer by name or number ("3"); -1 if none
+unsigned Project_LayerMask(int layer);           // the layers it collides with (all for a bad index)
 const char *Data_Dir(void);                      // Project_Get()->dir
 // Data_Dir()/rel. The result lives in one of 16 rotating buffers: copy it to keep it.
 const char *Data_Path(const char *rel);
@@ -427,8 +435,8 @@ void DrawPartMat(Mesh m, Matrix xf, Color tint, int matId);
 #define MAX_COMPONENT_TYPES  64
 #define MAX_COMPONENTS       8      // per object
 
-enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -755,15 +763,36 @@ typedef struct ModelData {
 //   anim.length(node [, clip])     seconds (default: the current clip); nil if no such clip
 //   anim.clips(node), anim.bones(node)         lists of names
 //   anim.bone_position(node, bone) the bone's world position, nil if there is no such bone
+// Events: named moments of a clip (a footstep, the frame a swing can hit). When the clip's time
+// passes one, the node's script gets on_anim_event(self, name, clip). They belong to a model file
+// and last for the play session:
+//   anim.add_event(node_or_model_path, clip, time, name)     time in seconds into the clip
+//   anim.clear_events([node_or_model_path [, clip]])         all of them with no arguments
+// Layers 1..3 play other clips over the base clip, on the bones below one bone (an upper-body
+// attack while the legs walk) or on all of them, blended by a weight (in each bone's parent space):
+//   anim.play_layer(node, layer, clip [, opts])   opts: bone (default: every bone), weight (1),
+//                                  fade (0.2 s, in and out), loop (false), speed (1). A clip that does
+//                                  not loop fades out at its end and on_animation_end(self, clip) runs.
+//   anim.stop_layer(node, layer [, fade])
+//   anim.set_layer_weight(node, layer, weight [, seconds])
+//   anim.layer_clip(node, layer), anim.layer_time(node, layer)
+// Root motion (the Animator's root_motion): the root bone's travel on the ground plane is taken
+// out of the pose (the model stays over the node) and, with Apply, moves the node instead (through
+// its CharacterController when it has one, so walls stop it); with Script only, scripts read it:
+//   anim.root_motion(node)         world-space motion of the last update (vec3)
+// anim.machine(node, def) builds a state machine over these (see the script docs): states with a
+// clip, transitions on conditions, triggers or the clip's end; it runs as a task of the script.
 // The Animator's properties are node.clip, node.anim_speed (read every frame), node.anim_loop,
-// node.anim_autoplay and node.crossfade.
+// node.anim_autoplay, node.crossfade and node.root_motion.
 // ----------------------------------------------------------------------------
+typedef enum { ROOT_MOTION_OFF, ROOT_MOTION_APPLY, ROOT_MOTION_SCRIPT, ROOT_MOTION_COUNT } RootMotionMode;
 typedef struct AnimatorData {
     char clip[OBJ_NAME];        // clip to start with ("" = the file's first clip)
     float speed;                // 1 = as made; 0 freezes it
     bool loop;                  // the starting clip (and anim.play's default) loops
     bool autoplay;              // starts when play starts (or when the node is created while playing)
     float fade;                 // seconds anim.play crossfades over by default
+    int rootMotion;             // RootMotionMode
 } AnimatorData;
 #define ANIMATOR_DATA(o) OBJ_COMP(o, COMP_ANIMATOR, AnimatorData)
 
@@ -784,6 +813,20 @@ bool Anim_IsPlaying(int id);
 int Anim_Clip(int id);                           // the current clip's index in the skin, -1 if none
 float Anim_Time(int id);
 void Anim_SetTime(int id, float t);              // clamped to the clip (wrapped if it loops)
+#define ANIM_LAYERS 3            // layers 1..ANIM_LAYERS over the base clip
+// Plays clip on layer (1..ANIM_LAYERS) over the bones from bone down (NULL or "": every bone),
+// fading its weight in to weight over fade seconds. False if no such layer, clip or bone.
+bool Anim_PlayLayer(int id, int layer, const char *clip, const char *bone, float weight, float fade, bool loop, float speed);
+void Anim_StopLayer(int id, int layer, float fade);              // fades out, then the layer is off
+void Anim_SetLayerWeight(int id, int layer, float weight, float seconds);
+int Anim_LayerClip(int id, int layer);           // -1: off
+float Anim_LayerTime(int id, int layer);
+float Anim_LayerWeight(int id, int layer);
+// Clip events (on_anim_event): for the model file at path (relative to the data folder)
+bool Anim_AddEvent(const char *modelPath, const char *clip, float time, const char *name);
+void Anim_ClearEvents(const char *modelPath, const char *clip);  // NULL: every model / every clip
+int Anim_EventCount(void);
+Vector3 Anim_RootMotion(int id);                 // world-space root motion of the last update
 // Bone b of the node's current pose in world space, scale removed; false if no such bone.
 // A skinned Model without an Animator gives its rest pose.
 bool Anim_BoneWorld(int id, int bone, Matrix *out);
@@ -949,6 +992,63 @@ void Physics_Explode(Vector3 center, float radius, float impulse);
 // The first solid shape the ray hits within maxDist (layers as for collision queries; 0: every layer).
 // Unlike Collision_Raycast this sees the ground too (hit->id is the Terrain node, or -1 for the ground).
 bool Physics_Raycast(Ray ray, float maxDist, unsigned layers, CollisionHit *hit);
+// The same, skipping the node ignore and everything below it (-1: none)
+bool Physics_RaycastEx(Ray ray, float maxDist, unsigned layers, int ignore, CollisionHit *hit);
+
+// Shape queries against the physics world (bodies, static colliders and the ground; triggers are
+// not found). For hitboxes, sweeps and line-of-sight checks with thickness. A capsule stands along
+// its local Y axis with height its full length (at least 2*radius); a box has full extents size.
+// rotation: degrees, applied like a node's (Y, then X, then Z).
+typedef enum { QSHAPE_SPHERE, QSHAPE_CAPSULE, QSHAPE_BOX } QueryShapeKind;
+typedef struct QueryShape {
+    int kind;                   // QueryShapeKind
+    float radius, height;       // sphere, capsule
+    Vector3 size;               // box
+    Vector3 rotation;           // capsule, box
+} QueryShape;
+// The first solid shape the shape hits moving from from to to. hit->distance is along the way
+// (0 when it starts overlapping something); hit->id -1: the ground.
+bool Physics_ShapeCast(const QueryShape *shape, Vector3 from, Vector3 to, unsigned layers, int ignore, CollisionHit *hit);
+// Nodes whose solid shapes overlap the shape centered at center (each once; -1 for the ground);
+// returns how many (up to max in out)
+int Physics_Overlap(const QueryShape *shape, Vector3 center, unsigned layers, int ignore, int *out, int max);
+
+// ----------------------------------------------------------------------------
+// Character controller (character.c): the CharacterController component
+//
+// An upright capsule standing on the node's origin that scripts move with Character_Move (Lua
+// character.move): it slides along walls, walks up and down slopes up to max_slope, climbs ledges
+// up to step_height, stays on the ground over small drops (ground_snap), rides moving platforms
+// (the node it stands on: its motion and turning carry the character) and shoves dynamic bodies.
+// It collides with what its layer's list in project.ini allows; scripts own its velocity and
+// gravity (while standing, downward motion is ignored and ground_snap keeps it on the ground).
+// While playing it is also a kinematic capsule in the physics world, so raycasts, shape queries
+// and hitboxes find it and dynamic bodies bump into it. Outside a play session (or with no
+// physics), Character_Move just moves the node.
+//
+// Lua functions, in the table "character" (play sessions):
+//   character.move(node, delta)    move by delta (a vec3, world units); returns the motion made
+//   character.grounded(node)       standing on walkable ground after the last move
+//   character.ground_normal(node)  the ground's normal (0,1,0 in the air)
+//   character.ground(node)         the node stood on, nil for none or the terrain/ground
+//   character.hit_wall(node), character.hit_ceiling(node)     during the last move
+// ----------------------------------------------------------------------------
+typedef struct CharacterData {
+    float radius, height;       // the capsule; height is its full length
+    float stepHeight;           // ledges up to this high are climbed
+    float maxSlope;             // degrees: steeper ground is a wall
+    float snap;                 // follows the ground down drops up to this far while standing
+    float push;                 // how hard it shoves dynamic bodies (kg/s: impulse per metre moved into them)
+    int layer;                  // its collision layer, 0..31
+} CharacterData;
+#define CHARACTER_DATA(o) OBJ_COMP(o, COMP_CHARACTER, CharacterData)
+
+Vector3 Character_Move(int id, Vector3 delta);   // returns the motion made
+bool Character_Grounded(int id);
+Vector3 Character_GroundNormal(int id);
+int Character_Ground(int id);                    // node id, -1: none (or the ground)
+bool Character_HitWall(int id);
+bool Character_HitCeiling(int id);
 
 // ----------------------------------------------------------------------------
 // Audio (audio.c): the AudioSource component and sound playback
@@ -1556,6 +1656,68 @@ typedef struct UiCanvasData {
     bool openOnStart;
 } UiCanvasData;
 #define UI_CANVAS_DATA(o) OBJ_COMP(o, COMP_UI_CANVAS, UiCanvasData)
+
+// ----------------------------------------------------------------------------
+// Camera rigs (camera.c): the Camera class (component CameraRig), blending, shake and lock-on
+//
+// A Camera node is a viewpoint the game switches to. Modes:
+//   Fixed: at the node, looking along its +Z axis (or at its target, like a security camera).
+//   Follow: behind its target: offset is in the target's frame (x right, y up, z forward, so
+//           0 2.5 -5 is above and behind), looking at the target lifted by look_height.
+//   Orbit: around its target (or itself) at distance, turned by the mouse like the play camera.
+// lag smooths its motion (seconds; 0 is rigid); collide pulls it in front of walls between it and
+// what it looks at. Switching cameras blends over the given seconds (eased); with no Camera
+// active the host's own camera (the play session's orbit camera) shows. Shakes add up and fade.
+// Lock-on (Camera_LockOn): follow and orbit cameras (and the play camera) turn to keep the locked
+// node in view beyond their target, and look between the two.
+// Play_Update runs Camera_Update after its own camera; the session runs Camera_Begin / Camera_End
+// (Script_Begin / Script_End): a Camera with start_active set becomes active when play starts.
+//
+// Lua functions, in the table "camera" (play sessions):
+//   camera.activate(node [, blend [, ease]])    switch to a Camera node (nil: back to the play
+//                                  camera), blending over blend seconds (default 0); ease names a
+//                                  curve: linear, in_quad, out_quad, in_out_quad (default), in_cubic,
+//                                  out_cubic, in_out_cubic, smooth
+//   camera.active()                the active Camera node, nil for the play camera
+//   camera.blending()              a blend is in progress
+//   camera.shake(strength [, duration [, frequency]])   degrees of wobble fading over duration
+//                                  (default 0.4 s) at frequency (default 15 Hz)
+//   camera.lock_on(node), camera.lock_target()          nil unlocks
+//   camera.set_target(cam, node)   the node a Camera follows or looks at (overrides its target name)
+//   camera.position(), camera.look_point(), camera.forward(), camera.fov()   what is shown now
+//   camera.yaw()                   radians, 0 looks along +Z (the same as game.camera_yaw)
+// ----------------------------------------------------------------------------
+typedef enum { CAMRIG_FIXED, CAMRIG_FOLLOW, CAMRIG_ORBIT, CAMRIG_MODE_COUNT } CameraRigMode;
+typedef struct CameraRigData {
+    int mode;                   // CameraRigMode
+    char target[OBJ_NAME];      // name of the node it follows or looks at ("" = none)
+    Vector3 offset;             // follow: from the target, in its frame
+    float distance;             // orbit
+    float lookHeight;           // looks at the target's origin raised this much
+    float fov;                  // vertical, degrees
+    float lag;                  // seconds of smoothing (0: rigid)
+    bool collide;               // kept in front of walls
+    bool startActive;           // active when play starts
+} CameraRigData;
+#define CAMERA_RIG_DATA(o) OBJ_COMP(o, COMP_CAMERA_RIG, CameraRigData)
+
+void Camera_Begin(void);                         // a session starts: no shakes, no lock, start_active Camera
+void Camera_End(void);
+// The host's camera in, the camera to show out. dt: real seconds (blends, lag and orbit use game
+// time, shakes real time); look: the mouse's turn this frame (pixels), for orbit cameras.
+void Camera_Update(float dt, Vector2 look, Camera3D *cam);
+// Switch to Camera node id (-1: the host's camera) over blend seconds with ease (NULL: in-out quad)
+bool Camera_Activate(int id, float blend, float (*ease)(float));
+int Camera_Active(void);                         // -1: the host's camera
+bool Camera_Blending(void);
+void Camera_Shake(float strength, float duration, float frequency);
+void Camera_LockOn(int id);                      // -1 unlocks
+int Camera_LockTarget(void);
+void Camera_SetTarget(int cam, int target);      // -1: back to the target name
+Camera3D Camera_Current(void);                   // what the last Camera_Update returned
+// For a host's own orbit camera: turns yaw and pitch (radians) to keep the locked node in view
+// past focus; false (and nothing changes) without a lock.
+bool Camera_LockOnAngles(Vector3 focus, float *yaw, float *pitch, float dt);
 
 // ----------------------------------------------------------------------------
 // Play (play.c): a ready-made way to run a scene - a daylight sky, an orbit camera, the scene's

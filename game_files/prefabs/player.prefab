@@ -15,6 +15,9 @@ script = "scripts/player.lua"
 walk_speed = 4.5
 run_speed = 9
 jump_velocity = 7.5
+[component type="CharacterController"]
+char_radius = 0.35
+char_height = 1.8
 
 [node id=1 class="Node3D" parent=0 order=2]
 name = "Body"

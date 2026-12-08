@@ -3,6 +3,8 @@
 -- On the Player node of prefabs/player.prefab. The body is made of Shape nodes under pivots
 -- (HipL, KneeL, ShoulderL, ElbowL, Spine, Head...) that this script turns to animate the walk.
 -- A car is any scripted node with a `driven` property (see car.lua).
+-- With a CharacterController on the node it walks with character.move (slopes, steps, platforms,
+-- pushing crates); without one it follows the ground and pushes out of colliders itself.
 
 params = {
     { "walk_speed", 4.5, min = 1, max = 20 },
@@ -103,26 +105,34 @@ local function walk(self, dt)
         self.grounded = false
     end
     self.vel.y = self.vel.y - GRAVITY * dt
-    self.pos = self.pos + self.vel * dt
-
-    -- Follow the ground, down slopes too
-    local gh = scene.ground_height(self.pos.x, self.pos.z)
-    if self.pos.y <= gh or (self.grounded and self.vel.y <= 0 and self.pos.y - gh < 0.35) then
-        self.pos.y = gh
-        if self.vel.y < 0 then self.vel.y = 0 end
-        self.grounded = true
+    if n:has("CharacterController") then
+        character.move(n, self.vel * dt)
+        self.grounded = character.grounded(n)
+        if self.grounded and self.vel.y < 0 then self.vel.y = 0 end
+        if character.hit_ceiling(n) and self.vel.y > 0 then self.vel.y = 0 end   -- bumped our head
+        self.pos = n:world_position()
     else
-        self.grounded = false
+        self.pos = self.pos + self.vel * dt
+        -- Follow the ground, down slopes too
+        local gh = scene.ground_height(self.pos.x, self.pos.z)
+        if self.pos.y <= gh or (self.grounded and self.vel.y <= 0 and self.pos.y - gh < 0.35) then
+            self.pos.y = gh
+            if self.vel.y < 0 then self.vel.y = 0 end
+            self.grounded = true
+        else
+            self.grounded = false
+        end
+        -- Trees, rocks, houses, cars, crates: the scene's colliders. Standing on top of one is ground too.
+        local pushed, hit, normal = collision.push_capsule(self.pos, 0.35, 1.8, { ignore = n })
+        if hit and normal.y > 0.7 then
+            if self.vel.y < 0 then self.vel.y = 0 end
+            self.grounded = true
+        elseif hit and normal.y < -0.7 and self.vel.y > 0 then
+            self.vel.y = 0                                      -- bumped our head
+        end
+        self.pos = pushed
+        n:set_world_position(self.pos)
     end
-    -- Trees, rocks, houses, cars, crates: the scene's colliders. Standing on top of one is ground too.
-    local pushed, hit, normal = collision.push_capsule(self.pos, 0.35, 1.8, { ignore = n })
-    if hit and normal.y > 0.7 then
-        if self.vel.y < 0 then self.vel.y = 0 end
-        self.grounded = true
-    elseif hit and normal.y < -0.7 and self.vel.y > 0 then
-        self.vel.y = 0                                      -- bumped our head
-    end
-    self.pos = pushed
 
     -- Face the way we move
     local hs = math.sqrt(self.vel.x * self.vel.x + self.vel.z * self.vel.z)
@@ -130,7 +140,6 @@ local function walk(self, dt)
         self.yaw = self.yaw + wrap(math.atan(self.vel.x, self.vel.z) - self.yaw) * smooth(12, dt)
     end
 
-    n:set_world_position(self.pos)
     n.rotation = vec3(0, math.deg(self.yaw), 0)
     n.airborne = not self.grounded
     animate(self, dt)

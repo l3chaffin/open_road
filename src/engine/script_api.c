@@ -375,15 +375,91 @@ static int LuaFbm(lua_State *S)
 // ----------------------------------------------------------------------------
 // Lua API: collision (collision.c). Options table: { ignore = node, layers = mask }
 // ----------------------------------------------------------------------------
-static void CollisionOpts(lua_State *S, int idx, unsigned *layers, int *ignore)
+static unsigned LayerBit(lua_State *S, const char *name)
+{
+    int l = Project_LayerIndex(name);
+    if (l < 0) luaL_error(S, "no collision layer named '%s' (see [layers] in project.ini)", name);
+    return 1u << l;
+}
+
+static unsigned LayerNames(lua_State *S, const char *text)
+{
+    unsigned mask = 0;
+    char w[64];
+    for (const char *p = text; *p; )
+    {
+        while (*p == ' ' || *p == ',') p++;
+        int n = 0;
+        while (*p && *p != ' ' && *p != ',') { if (n < 63) w[n++] = *p; p++; }
+        w[n] = 0;
+        if (n) mask |= LayerBit(S, w);
+    }
+    return mask;
+}
+
+unsigned Script_CheckLayers(lua_State *S, int idx)
+{
+    if (lua_type(S, idx) == LUA_TNUMBER) return (unsigned)luaL_checkinteger(S, idx);
+    if (lua_type(S, idx) == LUA_TSTRING) return LayerNames(S, lua_tostring(S, idx));
+    luaL_checktype(S, idx, LUA_TTABLE);
+    unsigned mask = 0;
+    int n = (int)luaL_len(S, idx);
+    for (int i = 1; i <= n; i++)
+    {
+        int t = lua_geti(S, idx, i);
+        if (t == LUA_TNUMBER) { lua_Integer l = lua_tointeger(S, -1); if (l < 0 || l > 31) luaL_error(S, "layer %d is not 0..31", (int)l); mask |= 1u << l; }
+        else if (t == LUA_TSTRING) mask |= LayerNames(S, lua_tostring(S, -1));
+        else luaL_error(S, "a layer list holds names and numbers");
+        lua_pop(S, 1);
+    }
+    return mask;
+}
+
+void Script_QueryOpts(lua_State *S, int idx, unsigned *layers, int *ignore, Vector3 *rotation)
 {
     *layers = 0; *ignore = -1;
+    if (rotation) *rotation = (Vector3){ 0 };
     if (lua_isnoneornil(S, idx)) return;
+    if (idx < 0) idx = lua_gettop(S) + idx + 1;
     luaL_checktype(S, idx, LUA_TTABLE);
-    if (lua_getfield(S, idx, "layers") != LUA_TNIL) *layers = (unsigned)luaL_checkinteger(S, -1);
+    if (lua_getfield(S, idx, "layers") != LUA_TNIL) *layers = Script_CheckLayers(S, -1);
     lua_pop(S, 1);
     if (lua_getfield(S, idx, "ignore") != LUA_TNIL) *ignore = Script_ToNode(S, -1);
     lua_pop(S, 1);
+    if (rotation && lua_getfield(S, idx, "rotation") != LUA_TNIL) *rotation = Script_ToVec3(S, -1);
+    if (rotation) lua_pop(S, 1);
+}
+
+static void CollisionOpts(lua_State *S, int idx, unsigned *layers, int *ignore) { Script_QueryOpts(S, idx, layers, ignore, NULL); }
+
+// Lua API: layers. layers.index(name) -> number or nil, layers.name(i) -> name or nil,
+// layers.mask(...) -> the mask of the named layers (as for a query's layers option)
+static int LayersIndex(lua_State *S)
+{
+    int l = Project_LayerIndex(luaL_checkstring(S, 1));
+    if (l < 0) lua_pushnil(S); else lua_pushinteger(S, l);
+    return 1;
+}
+static int LayersName(lua_State *S)
+{
+    lua_Integer i = luaL_checkinteger(S, 1);
+    if (i < 0 || i > 31 || !Project_Get()->layerNames[i][0]) lua_pushnil(S); else lua_pushstring(S, Project_Get()->layerNames[i]);
+    return 1;
+}
+static int LayersMask(lua_State *S)
+{
+    unsigned mask = 0;
+    for (int i = 1; i <= lua_gettop(S); i++) mask |= Script_CheckLayers(S, i);
+    lua_pushinteger(S, mask);
+    return 1;
+}
+static int LayersCollides(lua_State *S)         // layers.collides(a, b): whether the two layers collide
+{
+    int a = lua_type(S, 1) == LUA_TNUMBER ? (int)lua_tointeger(S, 1) : Project_LayerIndex(luaL_checkstring(S, 1));
+    int b = lua_type(S, 2) == LUA_TNUMBER ? (int)lua_tointeger(S, 2) : Project_LayerIndex(luaL_checkstring(S, 2));
+    if (a < 0 || a > 31 || b < 0 || b > 31) return luaL_error(S, "unknown layer");
+    lua_pushboolean(S, (Project_LayerMask(a) >> b & 1) && (Project_LayerMask(b) >> a & 1));
+    return 1;
 }
 
 float Script_CheckPositive(lua_State *S, int idx, const char *what)
@@ -528,5 +604,7 @@ void Script_OpenSceneApi(lua_State *S)
     static const luaL_Reg collisionFns[] = { { "raycast", CollisionRaycast }, { "overlap_sphere", CollisionOverlap },
         { "push_sphere", CollisionPushSphere }, { "push_capsule", CollisionPushCapsule }, { NULL, NULL } };
     Script_SetFuncs(S, "scene", sceneFns);
+    static const luaL_Reg layersFns[] = { { "index", LayersIndex }, { "name", LayersName }, { "mask", LayersMask }, { "collides", LayersCollides }, { NULL, NULL } };
     Script_SetFuncs(S, "collision", collisionFns);
+    Script_SetFuncs(S, "layers", layersFns);
 }

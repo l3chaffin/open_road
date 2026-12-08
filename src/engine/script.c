@@ -274,6 +274,15 @@ void Script_CallHookString(int id, const char *hook, const char *arg)
     lua_settop(L, 0);
 }
 
+void Script_CallHookStrings(int id, const char *hook, const char *a, const char *b)
+{
+    if (!L || id < 0 || id >= MAX_OBJECTS || !inst[id].used || !inst[id].started || inst[id].failed || !Scene_Get(id)) return;
+    lua_pushstring(L, a);
+    if (b) lua_pushstring(L, b);
+    CallHook(id, hook, b ? 2 : 1);
+    lua_settop(L, 0);
+}
+
 void Script_BroadcastUi(const char *event, const char *widget, const char *layout)
 {
     if (!L) return;
@@ -335,6 +344,8 @@ void Script_OpenApi(lua_State *S, bool build)
     Anim_OpenLua(S);
     Particles_OpenLua(S);
     Probes_OpenLua(S);
+    Character_OpenLua(S);
+    Camera_OpenLua(S);
     UiRun_OpenLua(S);
     Script_OpenTaskApi(S);
     DebugDraw_OpenLua(S);
@@ -370,6 +381,7 @@ void Script_Begin(void)
     Input_Update();
     Audio_Begin();                  // the session's sounds
     Physics_Begin();                // bodies for the scene as it is now (synced)
+    Camera_Begin();                 // a Camera with Active On Start shows
     Anim_Begin();                   // autoplay Animators start
     Particles_Begin();              // emitters with Play On Start start on their first update
     UiRun_Begin();                  // UICanvas layouts open (they may run their scripts)
@@ -495,11 +507,13 @@ void Script_End(void)
     UiRun_End();                    // on_close of layout scripts, while the state is still open
     Audio_End();
     Physics_End();
+    Camera_End();
     Anim_End();
     Particles_End();
     Script_TasksEnd();
     lua_close(L);
     L = NULL;
+    Script_CollectBuildGarbage();   // what build scripts (procedural meshes) left while playing
     memset(inst, 0, sizeof(inst));
     instCount = 0;
     for (int i = 0; i < fileCount; i++) scriptFiles[i].env = LUA_NOREF;

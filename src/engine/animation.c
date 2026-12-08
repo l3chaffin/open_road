@@ -10,7 +10,17 @@
 // ----------------------------------------------------------------------------
 typedef struct SkinPart { int mat; Mesh mesh; int *src; } SkinPart;   // src: the rest-mesh vertex of each vertex
 
+// A layer over the base clip (anim.play_layer)
+typedef struct AnimLayer {
+    int clip;                   // -1: off
+    float time, speed;
+    bool loop, playing, fresh;  // fresh: events at the clip's first moment still fire
+    float weight, target, rate; // the weight moves to target at rate per second
+    unsigned char *mask;        // per bone: 1 if the layer drives it
+} AnimLayer;
+
 typedef struct AnimState {
+    int id;                     // the node
     int gen;                    // Scene_Generation it was made in
     const ModelRes *res;        // the model it was made for, at this version
     int resVersion;
@@ -28,6 +38,12 @@ typedef struct AnimState {
     SkinPart *parts;            // skinned copy of res->mesh, one dynamic mesh per material; NULL until drawn
     int partCount;
     float *skP, *skN, *skT;     // the skinned rest-mesh vertices (positions, normals, tangents xyz) the parts copy
+    bool fresh;                 // the clip just started: events at its first moment fire
+    AnimLayer layers[ANIM_LAYERS];
+    int *order;                 // bone indices, parents before children
+    Transform *work;            // 3*boneCount: model-space pose, local pose, a layer's model-space pose
+    int root;                   // the root bone (root motion), -1: none
+    Vector3 rootDelta;          // world space, the last update's root motion
 } AnimState;
 
 static AnimState *states[MAX_OBJECTS];
@@ -42,6 +58,8 @@ static void FreeState(int id)
     for (int k = 0; k < st->partCount; k++) { UnloadMesh(st->parts[k].mesh); free(st->parts[k].src); }
     free(st->parts); free(st->skP); free(st->skN); free(st->skT);
     free(st->pose); free(st->skinMat);
+    free(st->order); free(st->work);
+    for (int l = 0; l < ANIM_LAYERS; l++) free(st->layers[l].mask);
     free(st);
     states[id] = NULL;
     stateCount--;
@@ -91,6 +109,22 @@ static float WrapTime(float t, float len, bool loop)
     return t < 0 ? t + len : t;
 }
 
+// The bones in an order where each comes after its parent
+static void BoneOrder(const ModelSkin *s, int *order)
+{
+    int nb = s->boneCount, n = 0;
+    unsigned char *done = (unsigned char *)calloc(nb > 0 ? nb : 1, 1);
+    if (!done) { for (int b = 0; b < nb; b++) order[b] = b; return; }
+    for (int pass = 0; pass < nb && n < nb; pass++)
+        for (int b = 0; b < nb; b++)
+        {
+            int p = s->bones[b].parent;
+            if (!done[b] && (p < 0 || p >= nb || done[p])) { done[b] = 1; order[n++] = b; }
+        }
+    for (int b = 0; b < nb && n < nb; b++) if (!done[b]) order[n++] = b;     // a broken hierarchy
+    free(done);
+}
+
 // The node's playback state, made (or remade after the model changed) as needed; NULL if the node
 // has no Animator on a skinned model
 static AnimState *State(int id)
@@ -132,8 +166,15 @@ static AnimState *State(int id)
     int nb = r->skin->boneCount;
     st->pose = (Matrix *)calloc(nb, sizeof(Matrix));
     st->skinMat = (Matrix *)calloc(nb, sizeof(Matrix));
-    if (!st->pose || !st->skinMat) { free(st->pose); free(st->skinMat); free(st); return NULL; }
+    st->order = (int *)calloc(nb > 0 ? nb : 1, sizeof(int));
+    st->work = (Transform *)calloc(3*(nb > 0 ? nb : 1), sizeof(Transform));
+    if (!st->pose || !st->skinMat || !st->order || !st->work) { free(st->pose); free(st->skinMat); free(st->order); free(st->work); free(st); return NULL; }
+    BoneOrder(r->skin, st->order);
+    st->root = -1;
+    for (int b = 0; b < nb && st->root < 0; b++) if (r->skin->bones[b].parent < 0) st->root = b;
+    for (int l = 0; l < ANIM_LAYERS; l++) st->layers[l].clip = -1;
     states[id] = st;
+    st->id = id;
     stateCount++;
     if (id + 1 > stateMax) stateMax = id + 1;
     st->gen = Scene_Generation();
@@ -145,6 +186,7 @@ static AnimState *State(int id)
     if (st->clip >= 0) { st->time = WrapTime(keepTime, ClipLength(r, st->clip), keepLoop); st->playing = keepPlaying; st->loop = keepLoop; }
     else { st->clip = StartClip(r, ad); st->loop = ad->loop; st->playing = session && ad->autoplay && st->clip >= 0; }
     if (st->clip >= 0) snprintf(st->clipName, ANIM_NAME, "%s", r->skin->clips[st->clip].name);
+    st->fresh = st->playing;
     st->poseDirty = st->meshDirty = true;
     return st;
 }
@@ -161,6 +203,44 @@ static Transform SampleBone(const AnimClip *c, int nb, int b, float t)
     return (Transform){ Vector3Lerp(p0->translation, p1->translation, a), QuaternionSlerp(p0->rotation, p1->rotation, a), Vector3Lerp(p0->scale, p1->scale, a) };
 }
 
+static Transform Mix(Transform a, Transform b, float w)
+{
+    return (Transform){ Vector3Lerp(a.translation, b.translation, w), QuaternionSlerp(a.rotation, b.rotation, w), Vector3Lerp(a.scale, b.scale, w) };
+}
+static float SafeDiv(float a, float b) { return fabsf(b) > 1e-8f ? a/b : a; }
+// c (model space) relative to its parent p (model space), and back
+static Transform ToLocal(Transform p, Transform c)
+{
+    Quaternion inv = QuaternionInvert(p.rotation);
+    Vector3 t = Vector3RotateByQuaternion(Vector3Subtract(c.translation, p.translation), inv);
+    return (Transform){ { SafeDiv(t.x, p.scale.x), SafeDiv(t.y, p.scale.y), SafeDiv(t.z, p.scale.z) }, QuaternionMultiply(inv, c.rotation),
+                        { SafeDiv(c.scale.x, p.scale.x), SafeDiv(c.scale.y, p.scale.y), SafeDiv(c.scale.z, p.scale.z) } };
+}
+static Transform FromLocal(Transform p, Transform l)
+{
+    return (Transform){ Vector3Add(p.translation, Vector3RotateByQuaternion(Vector3Multiply(l.translation, p.scale), p.rotation)),
+                        QuaternionMultiply(p.rotation, l.rotation), Vector3Multiply(p.scale, l.scale) };
+}
+static Transform Decompose(Matrix m)
+{
+    Transform t;
+    MatrixDecompose(m, &t.translation, &t.rotation, &t.scale);
+    return t;
+}
+
+static bool LayersOn(const AnimState *st)
+{
+    for (int l = 0; l < ANIM_LAYERS; l++) if (st->layers[l].clip >= 0 && st->layers[l].weight > 0 && st->layers[l].mask) return true;
+    return false;
+}
+
+static int RootMode(int id)
+{
+    const Object *o = Scene_Get(id);
+    const AnimatorData *ad = o ? ANIMATOR_DATA(o) : NULL;
+    return ad ? ad->rootMotion % ROOT_MOTION_COUNT : ROOT_MOTION_OFF;
+}
+
 static void UpdatePose(AnimState *st)
 {
     if (!st->poseDirty) return;
@@ -168,19 +248,55 @@ static void UpdatePose(AnimState *st)
     int nb = s->boneCount;
     bool fade = st->prevClip >= 0 && st->fadeLeft > 0 && st->fadeTotal > 0;
     float w = fade ? 1 - st->fadeLeft/st->fadeTotal : 1;
+    bool layered = LayersOn(st);
+    Transform *model = st->work, *local = st->work + nb, *lay = st->work + 2*nb;
+    if (st->clip < 0 && !layered)
+    {
+        for (int b = 0; b < nb; b++) { st->pose[b] = s->bind[b]; st->skinMat[b] = MatrixMultiply(MatrixMultiply(s->invBind[b], st->pose[b]), s->xf); }
+        st->poseDirty = false;
+        st->meshDirty = true;
+        return;
+    }
     for (int b = 0; b < nb; b++)
     {
-        if (st->clip < 0) st->pose[b] = s->bind[b];
-        else
+        if (st->clip < 0) { model[b] = Decompose(s->bind[b]); continue; }
+        Transform t = SampleBone(&s->clips[st->clip], nb, b, st->time);
+        if (fade) t = Mix(SampleBone(&s->clips[st->prevClip], nb, b, st->prevTime), t, w);
+        model[b] = t;
+    }
+    // Root motion: the root bone stays over the node on the ground plane (its travel moves the node)
+    if (st->root >= 0 && st->clip >= 0 && RootMode(st->id) != ROOT_MOTION_OFF)
+    {
+        Transform r0 = SampleBone(&s->clips[st->clip], nb, st->root, 0);
+        model[st->root].translation.x = r0.translation.x;
+        model[st->root].translation.z = r0.translation.z;
+    }
+    // Layers blend in each bone's parent space, then the model-space pose is put back together
+    if (layered)
+    {
+        for (int b = 0; b < nb; b++) { int p = s->bones[b].parent; local[b] = p < 0 || p >= nb ? model[b] : ToLocal(model[p], model[b]); }
+        for (int l = 0; l < ANIM_LAYERS; l++)
         {
-            Transform t = SampleBone(&s->clips[st->clip], nb, b, st->time);
-            if (fade)
+            const AnimLayer *L = &st->layers[l];
+            if (L->clip < 0 || L->weight <= 0 || !L->mask) continue;
+            for (int b = 0; b < nb; b++) lay[b] = SampleBone(&s->clips[L->clip], nb, b, L->time);
+            for (int b = 0; b < nb; b++)
             {
-                Transform p = SampleBone(&s->clips[st->prevClip], nb, b, st->prevTime);
-                t = (Transform){ Vector3Lerp(p.translation, t.translation, w), QuaternionSlerp(p.rotation, t.rotation, w), Vector3Lerp(p.scale, t.scale, w) };
+                if (!L->mask[b]) continue;
+                int p = s->bones[b].parent;
+                Transform lb = p < 0 || p >= nb ? lay[b] : ToLocal(lay[p], lay[b]);
+                local[b] = Mix(local[b], lb, Clamp(L->weight, 0, 1));
             }
-            st->pose[b] = Transform_ToMatrix(t);
         }
+        for (int k = 0; k < nb; k++)
+        {
+            int b = st->order[k], p = s->bones[b].parent;
+            model[b] = p < 0 || p >= nb ? local[b] : FromLocal(model[p], local[b]);
+        }
+    }
+    for (int b = 0; b < nb; b++)
+    {
+        st->pose[b] = Transform_ToMatrix(model[b]);
         st->skinMat[b] = MatrixMultiply(MatrixMultiply(s->invBind[b], st->pose[b]), s->xf);
     }
     st->poseDirty = false;
@@ -344,6 +460,7 @@ bool Anim_Play(int id, const char *clip, float fade, bool loop)
     st->time = 0;
     st->loop = loop;
     st->playing = true;
+    st->fresh = true;
     st->poseDirty = true;
     return true;
 }
@@ -379,11 +496,172 @@ void Anim_SetTime(int id, float t)
     st->poseDirty = true;
 }
 
+// ----------------------------------------------------------------------------
+// Layers
+// ----------------------------------------------------------------------------
+static AnimLayer *Layer(int id, int layer, AnimState **stOut)
+{
+    AnimState *st = State(id);
+    if (stOut) *stOut = st;
+    return st && layer >= 1 && layer <= ANIM_LAYERS ? &st->layers[layer - 1] : NULL;
+}
+
+bool Anim_PlayLayer(int id, int layer, const char *clip, const char *bone, float weight, float fade, bool loop, float speed)
+{
+    AnimState *st;
+    AnimLayer *L = Layer(id, layer, &st);
+    if (!L) return false;
+    const ModelSkin *s = st->res->skin;
+    int c = Anim_ClipIndex(st->res, clip), top = bone && bone[0] ? Anim_BoneIndex(st->res, bone) : -1;
+    if (c < 0 || (bone && bone[0] && top < 0)) return false;
+    if (!L->mask) L->mask = (unsigned char *)calloc(s->boneCount > 0 ? s->boneCount : 1, 1);
+    if (!L->mask) return false;
+    for (int b = 0; b < s->boneCount; b++)             // the bone and every bone below it
+    {
+        int k = b, depth = 0;
+        while (k >= 0 && k != top && depth++ < 256) k = s->bones[k].parent;
+        L->mask[b] = top < 0 || k == top;
+    }
+    bool wasOn = L->clip >= 0 && L->weight > 0;
+    L->clip = c;
+    L->time = 0;
+    L->speed = speed;
+    L->loop = loop;
+    L->playing = true;
+    L->fresh = true;
+    L->target = Clamp(weight, 0, 1);
+    if (fade > 0) { L->rate = 1.0f/fade; if (!wasOn) L->weight = 0; }
+    else { L->rate = 0; L->weight = L->target; }
+    st->poseDirty = true;
+    return true;
+}
+
+void Anim_StopLayer(int id, int layer, float fade)
+{
+    AnimState *st;
+    AnimLayer *L = Layer(id, layer, &st);
+    if (!L || L->clip < 0) return;
+    L->target = 0;
+    if (fade > 0) L->rate = 1.0f/fade;
+    else { L->weight = 0; L->clip = -1; L->playing = false; }
+    st->poseDirty = true;
+}
+
+void Anim_SetLayerWeight(int id, int layer, float weight, float seconds)
+{
+    AnimState *st;
+    AnimLayer *L = Layer(id, layer, &st);
+    if (!L || L->clip < 0) return;
+    L->target = Clamp(weight, 0, 1);
+    if (seconds > 0) L->rate = fabsf(L->target - L->weight)/seconds;
+    else { L->weight = L->target; L->rate = 0; }
+    st->poseDirty = true;
+}
+
+int Anim_LayerClip(int id, int layer) { AnimLayer *L = Layer(id, layer, NULL); return L ? L->clip : -1; }
+float Anim_LayerTime(int id, int layer) { AnimLayer *L = Layer(id, layer, NULL); return L && L->clip >= 0 ? L->time : 0; }
+float Anim_LayerWeight(int id, int layer) { AnimLayer *L = Layer(id, layer, NULL); return L && L->clip >= 0 ? L->weight : 0; }
+Vector3 Anim_RootMotion(int id) { AnimState *st = id >= 0 && id < MAX_OBJECTS ? states[id] : NULL; return st ? st->rootDelta : (Vector3){ 0 }; }
+
+// ----------------------------------------------------------------------------
+// Clip events
+// ----------------------------------------------------------------------------
+#define MAX_ANIM_EVENTS 1024
+typedef struct AnimEvent { char model[OBJ_NAME]; char clip[ANIM_NAME]; float time; char name[32]; } AnimEvent;
+static AnimEvent events[MAX_ANIM_EVENTS];
+static int eventCount;
+
+bool Anim_AddEvent(const char *modelPath, const char *clip, float time, const char *name)
+{
+    if (!modelPath || !clip || !name || eventCount >= MAX_ANIM_EVENTS) return false;
+    AnimEvent *e = &events[eventCount++];
+    snprintf(e->model, sizeof(e->model), "%s", modelPath);
+    snprintf(e->clip, sizeof(e->clip), "%s", clip);
+    snprintf(e->name, sizeof(e->name), "%s", name);
+    e->time = time;
+    return true;
+}
+
+void Anim_ClearEvents(const char *modelPath, const char *clip)
+{
+    int n = 0;
+    for (int i = 0; i < eventCount; i++)
+    {
+        bool drop = (!modelPath || strcmp(events[i].model, modelPath) == 0) && (!clip || strcmp(events[i].clip, clip) == 0);
+        if (!drop) events[n++] = events[i];
+    }
+    eventCount = n;
+}
+
+int Anim_EventCount(void) { return eventCount; }
+
+// Events met between t0 and t0 + step (raw: not wrapped) are queued for the node's script
+#define MAX_FIRED 128
+typedef struct Fired { int id; char name[32]; char clip[ANIM_NAME]; bool end; } Fired;
+static Fired fired[MAX_FIRED];
+static int firedCount;
+
+static bool Passed(float te, float t0, float raw, float len, bool loop, bool fresh)
+{
+    if (raw >= t0)
+    {
+        if (loop && raw > len) return te > t0 || (fresh && te == t0) || te <= raw - len;
+        return (te > t0 || (fresh && te == t0)) && te <= raw;
+    }
+    if (loop && raw < 0) return te < t0 || (fresh && te == t0) || te >= raw + len;
+    return (te < t0 || (fresh && te == t0)) && te >= raw;
+}
+
+static void QueueFired(int id, const char *name, const char *clip, bool end)
+{
+    if (firedCount >= MAX_FIRED) return;
+    Fired *f = &fired[firedCount++];
+    f->id = id; f->end = end;
+    snprintf(f->name, sizeof(f->name), "%s", name);
+    snprintf(f->clip, sizeof(f->clip), "%s", clip);
+}
+
+static void FireEvents(AnimState *st, int clip, float t0, float raw, bool loop, bool fresh)
+{
+    if (!eventCount || clip < 0) return;
+    const AnimClip *c = &st->res->skin->clips[clip];
+    for (int i = 0; i < eventCount; i++)
+    {
+        const AnimEvent *e = &events[i];
+        if (strcmp(e->clip, c->name) != 0 || strcmp(e->model, st->res->path) != 0) continue;
+        if (Passed(e->time, t0, raw, c->duration, loop, fresh)) QueueFired(st->id, e->name, c->name, false);
+    }
+}
+
+// The root bone's position in the clip at t (pose space)
+static Vector3 RootAt(const AnimState *st, int clip, float t)
+{
+    const ModelSkin *s = st->res->skin;
+    return SampleBone(&s->clips[clip], s->boneCount, st->root, Clamp(t, 0, s->clips[clip].duration)).translation;
+}
+
+// How far the root bone travelled on the ground plane from t0 to t0 + step (raw), in world space
+static Vector3 RootTravel(const AnimState *st, int id, float t0, float raw, bool loop)
+{
+    int c = st->clip;
+    float len = ClipLength(st->res, c);
+    Vector3 d;
+    if (loop && raw > len && len > 0) d = Vector3Add(Vector3Subtract(RootAt(st, c, len), RootAt(st, c, t0)), Vector3Subtract(RootAt(st, c, raw - len), RootAt(st, c, 0)));
+    else if (loop && raw < 0 && len > 0) d = Vector3Add(Vector3Subtract(RootAt(st, c, 0), RootAt(st, c, t0)), Vector3Subtract(RootAt(st, c, raw + len), RootAt(st, c, len)));
+    else d = Vector3Subtract(RootAt(st, c, raw), RootAt(st, c, t0));
+    d.y = 0;
+    const Matrix *x = &st->res->skin->xf;          // pose space -> the node's space -> the world (directions)
+    Vector3 v = { d.x*x->m0 + d.y*x->m4 + d.z*x->m8, d.x*x->m1 + d.y*x->m5 + d.z*x->m9, d.x*x->m2 + d.y*x->m6 + d.z*x->m10 };
+    Matrix w = Scene_World(id);
+    return (Vector3){ v.x*w.m0 + v.y*w.m4 + v.z*w.m8, v.x*w.m1 + v.y*w.m5 + v.z*w.m9, v.x*w.m2 + v.y*w.m6 + v.z*w.m10 };
+}
+
 void Anim_Begin(void)
 {
     for (int i = 0; i < stateMax; i++) FreeState(i);
     stateMax = 0;
     session = true;
+    eventCount = 0;
 }
 
 void Anim_End(void)
@@ -391,16 +669,47 @@ void Anim_End(void)
     for (int i = 0; i < stateMax; i++) FreeState(i);
     stateMax = 0;
     session = false;
+    eventCount = 0;
 }
 
 bool Anim_SessionRunning(void) { return session; }
 int Anim_InstanceCount(void) { return stateCount; }
+
+// Advances node id's layers by its time ndt
+static void UpdateLayers(AnimState *st, float ndt, float speed)
+{
+    for (int l = 0; l < ANIM_LAYERS; l++)
+    {
+        AnimLayer *L = &st->layers[l];
+        if (L->clip < 0) continue;
+        if (L->weight != L->target)
+        {
+            float step = L->rate > 0 ? L->rate*fabsf(ndt) : 1e9f;
+            L->weight = L->weight < L->target ? fminf(L->weight + step, L->target) : fmaxf(L->weight - step, L->target);
+            st->poseDirty = true;
+        }
+        if (L->target <= 0 && L->weight <= 0) { L->clip = -1; L->playing = false; st->poseDirty = true; continue; }
+        if (!L->playing || ndt*speed == 0) continue;
+        float len = ClipLength(st->res, L->clip), t0 = L->time, raw = t0 + ndt*speed*L->speed;
+        FireEvents(st, L->clip, t0, raw, L->loop, L->fresh);
+        L->fresh = false;
+        st->poseDirty = true;
+        if (L->loop || len <= 0) { L->time = WrapTime(raw, len, true); continue; }
+        if (raw < len && raw > 0) { L->time = raw; continue; }
+        L->time = Clamp(raw, 0, len);           // the layer's clip ended: it fades out
+        L->playing = false;
+        L->target = 0;
+        if (L->rate <= 0) L->rate = 1.0f/0.2f;
+        QueueFired(st->id, st->res->skin->clips[L->clip].name, "", true);
+    }
+}
 
 void Anim_Update(float dt)
 {
     int cap = Scene_Capacity();
     for (int id = cap; id < stateMax; id++) FreeState(id);      // the scene got smaller (cleared)
     if (stateMax > cap) stateMax = cap;
+    firedCount = 0;
     for (int id = 0; id < cap; id++)
     {
         const Object *o = Scene_Get(id);
@@ -411,6 +720,8 @@ void Anim_Update(float dt)
         if (!st) continue;
         float ndt = dt*Time_NodeScale(id);          // the node's own time (slow motion, frozen nodes)
         float step = ndt*ad->speed;
+        st->rootDelta = (Vector3){ 0 };
+        UpdateLayers(st, ndt, ad->speed);
         if (st->prevClip >= 0 && st->fadeLeft > 0)
         {
             st->fadeLeft -= ndt;
@@ -419,28 +730,47 @@ void Anim_Update(float dt)
             st->poseDirty = true;
         }
         if (!st->playing || st->clip < 0 || step == 0) continue;
-        float len = ClipLength(st->res, st->clip);
-        float t = st->time + step;
+        float len = ClipLength(st->res, st->clip), t0 = st->time, t = t0 + step;
+        FireEvents(st, st->clip, t0, t, st->loop, st->fresh);
+        st->fresh = false;
+        int rm = ad->rootMotion % ROOT_MOTION_COUNT;
+        if (rm != ROOT_MOTION_OFF && st->root >= 0)
+        {
+            st->rootDelta = RootTravel(st, id, t0, t, st->loop);
+            if (rm == ROOT_MOTION_APPLY && Vector3LengthSqr(st->rootDelta) > 0)
+            {
+                if (CHARACTER_DATA(o) && Physics_HasBody(id)) Character_Move(id, st->rootDelta);
+                else Scene_SetWorldPos(id, Vector3Add(Scene_WorldPos(id), st->rootDelta));
+            }
+        }
         st->poseDirty = true;
         if (st->loop || len <= 0) { st->time = WrapTime(t, len, true); continue; }
         if ((step > 0 && t < len) || (step < 0 && t > 0)) { st->time = t; continue; }
         st->time = step > 0 ? len : 0;          // a clip that does not loop ended
         st->playing = false;
-        char name[ANIM_NAME];
-        snprintf(name, sizeof(name), "%s", st->res->skin->clips[st->clip].name);
-        if (Script_Running()) Script_CallHookString(id, "on_animation_end", name);     // may change or delete the node
+        QueueFired(id, st->res->skin->clips[st->clip].name, "", true);
     }
+    // The scripts hear about it once every node has moved on (a hook may change or delete nodes)
+    for (int i = 0; i < firedCount && Script_Running(); i++)
+    {
+        if (fired[i].end) Script_CallHookString(fired[i].id, "on_animation_end", fired[i].name);
+        else Script_CallHookStrings(fired[i].id, "on_anim_event", fired[i].name, fired[i].clip);
+    }
+    firedCount = 0;
 }
 
 // ----------------------------------------------------------------------------
 // The Animator component
 // ----------------------------------------------------------------------------
+static const char *const rootMotionModes[ROOT_MOTION_COUNT] = { "Off", "Apply", "Script Only" };
+
 static const PropDesc propsAnimator[] = {
     { "clip", "Clip", PT_STRING, PROP_OFFSET(AnimatorData, clip), 0, 0, 0, NULL, 0, 0 },
     { "anim_speed", "Speed", PT_FLOAT, PROP_OFFSET(AnimatorData, speed), -10, 10, 0.05f, NULL, 0, 0 },
     { "anim_loop", "Loop", PT_BOOL, PROP_OFFSET(AnimatorData, loop), 0, 0, 0, NULL, 0, 0 },
     { "anim_autoplay", "Play On Start", PT_BOOL, PROP_OFFSET(AnimatorData, autoplay), 0, 0, 0, NULL, 0, 0 },
     { "crossfade", "Crossfade (s)", PT_FLOAT, PROP_OFFSET(AnimatorData, fade), 0, 5, 0.05f, NULL, 0, 0 },
+    { "root_motion", "Root Motion", PT_ENUM, PROP_OFFSET(AnimatorData, rootMotion), 0, 0, 0, rootMotionModes, ROOT_MOTION_COUNT, 0 },
 };
 
 static void AnimatorDefaults(void *d) { *(AnimatorData *)d = (AnimatorData){ .speed = 1, .loop = true, .autoplay = true, .fade = 0.2f }; }
@@ -586,11 +916,163 @@ static int LAnimBonePosition(lua_State *S)  // anim.bone_position(node, bone)
     return 1;
 }
 
+// The model path an events function means: a string, or a node's skinned model
+static const char *EventModel(lua_State *S, int idx)
+{
+    if (lua_type(S, idx) == LUA_TSTRING) return lua_tostring(S, idx);
+    const ModelRes *r = Anim_Model(Script_ToNode(S, idx));
+    if (!r) luaL_error(S, "the node has no skinned model");
+    return r->path;
+}
+static int LAnimAddEvent(lua_State *S)      // anim.add_event(node_or_path, clip, time, name)
+{
+    const char *model = EventModel(S, 1), *clip = luaL_checkstring(S, 2), *name = luaL_checkstring(S, 4);
+    if (!Anim_AddEvent(model, clip, (float)luaL_checknumber(S, 3), name)) return luaL_error(S, "too many animation events (%d)", MAX_ANIM_EVENTS);
+    return 0;
+}
+static int LAnimClearEvents(lua_State *S)   // anim.clear_events([node_or_path [, clip]])
+{
+    Anim_ClearEvents(lua_isnoneornil(S, 1) ? NULL : EventModel(S, 1), luaL_optstring(S, 2, NULL));
+    return 0;
+}
+static int LayerArg(lua_State *S, int idx)
+{
+    lua_Integer l = luaL_checkinteger(S, idx);
+    if (l < 1 || l > ANIM_LAYERS) luaL_error(S, "layer %d is not 1..%d", (int)l, ANIM_LAYERS);
+    return (int)l;
+}
+static float OptField(lua_State *S, int idx, const char *key, float def)
+{
+    float v = def;
+    if (lua_istable(S, idx) && lua_getfield(S, idx, key) != LUA_TNIL) v = (float)luaL_checknumber(S, -1);
+    if (lua_istable(S, idx)) lua_pop(S, 1);
+    return v;
+}
+static int LAnimPlayLayer(lua_State *S)     // anim.play_layer(node, layer, clip [, { bone, weight, fade, loop, speed }])
+{
+    int id = Script_ToNode(S, 1), layer = LayerArg(S, 2);
+    const char *clip = luaL_checkstring(S, 3);
+    if (!lua_isnoneornil(S, 4)) luaL_checktype(S, 4, LUA_TTABLE);
+    char bone[ANIM_NAME] = "";
+    bool loop = false;
+    if (lua_istable(S, 4))
+    {
+        if (lua_getfield(S, 4, "bone") != LUA_TNIL) snprintf(bone, sizeof(bone), "%s", luaL_checkstring(S, -1));
+        lua_pop(S, 1);
+        lua_getfield(S, 4, "loop"); loop = lua_toboolean(S, -1); lua_pop(S, 1);
+    }
+    lua_pushboolean(S, Anim_PlayLayer(id, layer, clip, bone, OptField(S, 4, "weight", 1), OptField(S, 4, "fade", 0.2f), loop, OptField(S, 4, "speed", 1)));
+    return 1;
+}
+static int LAnimStopLayer(lua_State *S) { Anim_StopLayer(Script_ToNode(S, 1), LayerArg(S, 2), (float)luaL_optnumber(S, 3, 0.2)); return 0; }
+static int LAnimSetLayerWeight(lua_State *S)
+{
+    Anim_SetLayerWeight(Script_ToNode(S, 1), LayerArg(S, 2), (float)luaL_checknumber(S, 3), (float)luaL_optnumber(S, 4, 0));
+    return 0;
+}
+static int LAnimLayerClip(lua_State *S)
+{
+    int id = Script_ToNode(S, 1), c = Anim_LayerClip(id, LayerArg(S, 2));
+    if (c < 0) lua_pushnil(S); else lua_pushstring(S, Anim_Model(id)->skin->clips[c].name);
+    return 1;
+}
+static int LAnimLayerTime(lua_State *S) { lua_pushnumber(S, Anim_LayerTime(Script_ToNode(S, 1), LayerArg(S, 2))); return 1; }
+static int LAnimLayerWeight(lua_State *S) { lua_pushnumber(S, Anim_LayerWeight(Script_ToNode(S, 1), LayerArg(S, 2))); return 1; }
+static int LAnimRootMotion(lua_State *S) { Script_PushVec3(S, Anim_RootMotion(Script_ToNode(S, 1))); return 1; }
+
+// anim.machine(node, def): a state machine over anim.play, run by a task of the calling script.
+//   def.start: the first state; def.fade: default crossfade; def.params: the values conditions read
+//   def.states = { name = { clip, loop (default true), fade, speed (number or function(params, m)),
+//                           next (state when the clip ends), on_enter(m, prev), on_update(m, dt) } }
+//   def.transitions = { { from (a state, a list of them or "any"), to, when = function(params, m),
+//                         trigger = name, exit = 0..1 (the clip's progress), fade, reenter } }
+//     A transition with no when, trigger or exit goes when the clip ends. The first one that holds wins.
+//   def.on_enter(m, state, prev); def.auto = false: no task, call m:update(dt) yourself.
+//   m:set(key, value), m.params, m:trigger(name) (lasts until the next update), m:go(state [, fade]),
+//   m:is(state), m.state, m.time (seconds in the state)
+static const char *const machineLua =
+    "local anim = ...\n"
+    "local M = {}\n"
+    "M.__index = M\n"
+    "local function holds(m, tr)\n"
+    "  if tr.trigger and not m.triggers[tr.trigger] then return false end\n"
+    "  if tr.when and not tr.when(m.params, m) then return false end\n"
+    "  if tr.exit then\n"
+    "    local len = anim.length(m.node)\n"
+    "    if not len or len <= 0 or anim.time(m.node) / len < tr.exit then return false end\n"
+    "  end\n"
+    "  if not tr.trigger and not tr.when and not tr.exit then return not anim.is_playing(m.node) end\n"
+    "  return true\n"
+    "end\n"
+    "local function from(tr, state)\n"
+    "  local f = tr.from\n"
+    "  if f == nil or f == 'any' or f == '*' then return true end\n"
+    "  if type(f) == 'table' then for _, s in ipairs(f) do if s == state then return true end end return false end\n"
+    "  return f == state\n"
+    "end\n"
+    "function M:go(name, fade)\n"
+    "  local st = self.states[name]\n"
+    "  if not st then error(\"anim.machine: no state '\" .. tostring(name) .. \"'\", 2) end\n"
+    "  local prev = self.state\n"
+    "  self.state, self.time = name, 0\n"
+    "  if st.clip then\n"
+    "    local loop = st.loop\n"
+    "    if loop == nil then loop = true end\n"
+    "    if not anim.play(self.node, st.clip, fade or st.fade or self.fade, loop) then\n"
+    "      warn(\"anim.machine: cannot play clip '\" .. tostring(st.clip) .. \"' (state '\" .. name .. \"')\")\n"
+    "    end\n"
+    "  end\n"
+    "  if type(st.speed) == 'number' then self.node.anim_speed = st.speed end\n"
+    "  if st.on_enter then st.on_enter(self, prev) end\n"
+    "  if self.on_enter then self.on_enter(self, name, prev) end\n"
+    "end\n"
+    "function M:set(k, v) self.params[k] = v end\n"
+    "function M:trigger(name) self.triggers[name] = true end\n"
+    "function M:is(name) return self.state == name end\n"
+    "function M:update(dt)\n"
+    "  dt = dt or 0\n"
+    "  self.time = self.time + dt\n"
+    "  local st = self.states[self.state]\n"
+    "  if type(st.speed) == 'function' then self.node.anim_speed = st.speed(self.params, self) end\n"
+    "  if st.on_update then st.on_update(self, dt) end\n"
+    "  if st == self.states[self.state] then\n"
+    "    for _, tr in ipairs(self.transitions) do\n"
+    "      if from(tr, self.state) and (tr.to ~= self.state or tr.reenter) and holds(self, tr) then\n"
+    "        if tr.trigger then self.triggers[tr.trigger] = nil end\n"
+    "        self:go(tr.to, tr.fade)\n"
+    "        break\n"
+    "      end\n"
+    "    end\n"
+    "  end\n"
+    "  if st == self.states[self.state] and st.next and not anim.is_playing(self.node) then self:go(st.next) end\n"
+    "  self.triggers = {}\n"
+    "end\n"
+    "function anim.machine(node, def)\n"
+    "  if type(def) ~= 'table' or type(def.states) ~= 'table' then error('anim.machine(node, def): def.states is a table of states', 2) end\n"
+    "  if not def.start or not def.states[def.start] then error('anim.machine: def.start names the first state', 2) end\n"
+    "  local m = setmetatable({ node = node, states = def.states, transitions = def.transitions or {}, params = def.params or {},\n"
+    "                           fade = def.fade, on_enter = def.on_enter, triggers = {}, time = 0 }, M)\n"
+    "  m:go(def.start)\n"
+    "  if def.auto ~= false then\n"
+    "    m.task = task.start(function()\n"
+    "      while node:exists() do m:update(wait()) end\n"
+    "    end)\n"
+    "  end\n"
+    "  return m\n"
+    "end\n";
+
 void Anim_OpenLua(lua_State *S)
 {
     static const luaL_Reg fns[] = { { "play", LAnimPlay }, { "stop", LAnimStop }, { "pause", LAnimPause }, { "resume", LAnimResume },
         { "is_playing", LAnimIsPlaying }, { "clip", LAnimClip }, { "time", LAnimTime }, { "set_time", LAnimSetTime },
-        { "length", LAnimLength }, { "clips", LAnimClips }, { "bones", LAnimBones }, { "bone_position", LAnimBonePosition }, { NULL, NULL } };
+        { "length", LAnimLength }, { "clips", LAnimClips }, { "bones", LAnimBones }, { "bone_position", LAnimBonePosition },
+        { "add_event", LAnimAddEvent }, { "clear_events", LAnimClearEvents }, { "play_layer", LAnimPlayLayer }, { "stop_layer", LAnimStopLayer },
+        { "set_layer_weight", LAnimSetLayerWeight }, { "layer_clip", LAnimLayerClip }, { "layer_time", LAnimLayerTime },
+        { "layer_weight", LAnimLayerWeight }, { "root_motion", LAnimRootMotion }, { NULL, NULL } };
     luaL_newlib(S, fns);
+    lua_pushvalue(S, -1);
     lua_setglobal(S, "anim");
+    if (luaL_loadbuffer(S, machineLua, strlen(machineLua), "=anim.machine") != LUA_OK) TraceLog(LOG_FATAL, "SCRIPT: %s", lua_tostring(S, -1));
+    lua_insert(S, -2);
+    lua_call(S, 1, 0);
 }

@@ -105,6 +105,65 @@ static void SetValue(const char *key, const char *value, int line)
     else TraceLog(LOG_WARNING, "PROJECT: %s line %d: unknown key '%s'", PROJECT_FILE, line, key);
 }
 
+// [layers]: "<index> = <name> [: <layers>]". The lists are read after every name is known.
+static char layerLists[32][256];
+static int layerLines[32];
+static bool layersReady;        // the defaults are set (the project before any Project_Load has them too)
+static void DefaultLayers(void);
+
+static void SetLayer(const char *key, char *value, int line)
+{
+    char *end;
+    long i = strtol(key, &end, 10);
+    if (*end || end == key || i < 0 || i > 31) { TraceLog(LOG_WARNING, "PROJECT: %s line %d: a layer is a number 0..31, not '%s'", PROJECT_FILE, line, key); return; }
+    char *colon = strchr(value, ':');
+    if (colon) { *colon = 0; snprintf(layerLists[i], sizeof(layerLists[i]), "%s", Trim(colon + 1)); layerLines[i] = line; }
+    snprintf(project.layerNames[i], sizeof(project.layerNames[i]), "%s", Trim(value));
+}
+
+static void ResolveLayerLists(void)
+{
+    for (int i = 0; i < 32; i++)
+    {
+        if (!layerLists[i][0]) continue;
+        unsigned mask = 0;
+        char list[256];
+        memcpy(list, layerLists[i], sizeof(list));
+        for (char *w = strtok(list, " ,\t"); w; w = strtok(NULL, " ,\t"))
+        {
+            int l = Project_LayerIndex(w);
+            if (l < 0) TraceLog(LOG_WARNING, "PROJECT: %s line %d: no layer named '%s'", PROJECT_FILE, layerLines[i], w);
+            else mask |= 1u << l;
+        }
+        project.layerMask[i] = mask;
+    }
+}
+
+int Project_LayerIndex(const char *name)
+{
+    if (!layersReady) DefaultLayers();
+    if (!name || !name[0]) return -1;
+    char *end;
+    long i = strtol(name, &end, 10);
+    if (!*end) return i >= 0 && i <= 31 ? (int)i : -1;
+    for (int l = 0; l < 32; l++) if (strcmp(project.layerNames[l], name) == 0) return l;
+    return -1;
+}
+
+unsigned Project_LayerMask(int layer)
+{
+    if (!layersReady) DefaultLayers();
+    return layer >= 0 && layer < 32 ? project.layerMask[layer] : 0xFFFFFFFFu;
+}
+
+static void DefaultLayers(void)
+{
+    memset(layerLists, 0, sizeof(layerLists));
+    for (int i = 0; i < 32; i++) { project.layerMask[i] = 0xFFFFFFFFu; project.layerNames[i][0] = 0; }
+    snprintf(project.layerNames[0], sizeof(project.layerNames[0]), "default");
+    layersReady = true;
+}
+
 bool Project_Load(const char *dir)
 {
     char d[PROJECT_DIR_MAX];
@@ -114,6 +173,7 @@ bool Project_Load(const char *dir)
     while (n > 1 && d[n - 1] == '/') d[--n] = 0;
     project = (Project){ .mainScene = "main.scene", .windowWidth = 1600, .windowHeight = 900, .gravity = { 0, -9.81f, 0 } };
     snprintf(project.dir, sizeof(project.dir), "%s", d);
+    DefaultLayers();
     char abs[DATA_PATH_MAX];
     Path_Normalize(d, abs, sizeof(abs));
     snprintf(project.name, sizeof(project.name), "%s", GetFileName(abs));
@@ -123,7 +183,7 @@ bool Project_Load(const char *dir)
     char *text = LoadFileText(Data_Path(PROJECT_FILE));
     if (!text) return true;          // a folder without project.ini: defaults
     project.hasFile = true;
-    bool inInput = false;
+    int section = 0;            // 0: main, 1: [input], 2: [layers]
     int line = 0;
     for (char *s = text; s && *s; )
     {
@@ -137,8 +197,9 @@ bool Project_Load(const char *dir)
         {
             char *close = strchr(t, ']');
             if (close) *close = 0;
-            inInput = strcmp(Trim(t + 1), "input") == 0;
-            if (!inInput) TraceLog(LOG_WARNING, "PROJECT: %s line %d: unknown section [%s]", PROJECT_FILE, line, Trim(t + 1));
+            const char *name = Trim(t + 1);
+            section = strcmp(name, "input") == 0 ? 1 : strcmp(name, "layers") == 0 ? 2 : -1;
+            if (section < 0) TraceLog(LOG_WARNING, "PROJECT: %s line %d: unknown section [%s]", PROJECT_FILE, line, Trim(t + 1));
         }
         else if (t[0])
         {
@@ -148,13 +209,15 @@ bool Project_Load(const char *dir)
             {
                 *eq = 0;
                 char *key = Trim(t), *value = Trim(eq + 1);
-                if (inInput) { if (!Input_Bind(key, value)) TraceLog(LOG_WARNING, "PROJECT: %s line %d: bad binding in '%s'", PROJECT_FILE, line, value); }
-                else SetValue(key, value, line);
+                if (section == 2) SetLayer(key, value, line);
+                else if (section == 1) { if (!Input_Bind(key, value)) TraceLog(LOG_WARNING, "PROJECT: %s line %d: bad binding in '%s'", PROJECT_FILE, line, value); }
+                else if (section == 0) SetValue(key, value, line);
             }
         }
         s = e ? e + 1 : NULL;
     }
     UnloadFileText(text);
+    ResolveLayerLists();
     if (project.windowWidth < 160) project.windowWidth = 160;
     if (project.windowHeight < 120) project.windowHeight = 120;
     TraceLog(LOG_INFO, "PROJECT: '%s' in %s (%d input actions)", project.name, project.dir, Input_ActionCount());

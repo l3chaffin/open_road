@@ -217,6 +217,8 @@ void DrawGizmo(void);
 void DrawSelectionBox(int id, Color c);
 void DrawColliders(int id);
 void DrawProbeVolume(int id);     // the selected light probe volume's box and probes
+void DrawCameraRigs(int sel);     // every Camera node's view pyramid
+void DrawCharacterCapsule(int id);    // the selected node's CharacterController capsule
 void DrawSkeletons(int id);
 
 // icons.c

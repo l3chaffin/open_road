@@ -117,13 +117,21 @@ int main(void)
     // The first cycles fill caches (models, prefabs, script files, the build state) that stay. The
     // cycles after them must free all they allocate; the last one is not counted (still settling).
     const int cycles = 5, firstCounted = 2, lastCounted = 3;
+    size_t buildStart = 0;
     for (int k = 0; k < cycles; k++)
     {
         cycle = k;
         Cycle();
         CHECK(b3GetByteCount() == 0, "cycle %d: Box3D still holds %d bytes after the session", k + 1, b3GetByteCount());
+        if (k == firstCounted - 1) buildStart = Script_BuildStateBytes();
     }
     cycle = cycles;
+    // The build state's GC reuses and frees its own internals (call frames) at times of its own,
+    // so its allocations are checked by its size instead, then it is closed before counting.
+    size_t buildEnd = Script_BuildStateBytes();
+    printf("  build state: %zu bytes after cycle %d, %zu after cycle %d\n", buildStart, firstCounted, buildEnd, cycles);
+    CHECK(buildEnd <= buildStart + 1024, "the build state grew from %zu to %zu bytes", buildStart, buildEnd);
+    Script_FreeBuildState();
     size_t bytes;
     int n = Alive(firstCounted, lastCounted, &bytes);
     printf("  allocations of cycles %d-%d still alive: %d (%zu bytes)\n", firstCounted + 1, lastCounted + 1, n, bytes);

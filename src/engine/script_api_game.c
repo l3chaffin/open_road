@@ -124,22 +124,75 @@ static int PhysExplode(lua_State *S)               // physics.explode(center, ra
     Physics_Explode(Script_ToVec3(S, 1), Script_CheckPositive(S, 2, "radius"), (float)luaL_checknumber(S, 3));
     return 0;
 }
-// physics.raycast(origin, direction, max_distance [, layers]): nil, or { node, point, normal, distance }
-// (no node when the ground is hit)
+// A hit as { node, point, normal, distance } (no node when the ground is hit)
+static void PushHit(lua_State *S, const CollisionHit *h)
+{
+    lua_createtable(S, 0, 4);
+    if (h->id >= 0 && Scene_Get(h->id)) { Script_PushNode(S, h->id); lua_setfield(S, -2, "node"); }
+    Script_PushVec3(S, h->point); lua_setfield(S, -2, "point");
+    Script_PushVec3(S, h->normal); lua_setfield(S, -2, "normal");
+    lua_pushnumber(S, h->distance); lua_setfield(S, -2, "distance");
+}
+
+// Options at idx: a layers mask number (the old form), or a table { layers, ignore, rotation }
+static void PhysOpts(lua_State *S, int idx, unsigned *layers, int *ignore, Vector3 *rot)
+{
+    if (lua_type(S, idx) == LUA_TNUMBER) { *layers = (unsigned)lua_tointeger(S, idx); *ignore = -1; if (rot) *rot = (Vector3){ 0 }; return; }
+    Script_QueryOpts(S, idx, layers, ignore, rot);
+}
+
+// physics.raycast(origin, direction, max_distance [, opts]): nil, or a hit
 static int PhysRaycast(lua_State *S)
 {
     Ray r = { Script_ToVec3(S, 1), Script_ToVec3(S, 2) };
     float maxDist = Script_CheckPositive(S, 3, "max_distance");
-    unsigned layers = (unsigned)luaL_optinteger(S, 4, 0);
+    unsigned layers; int ignore;
+    PhysOpts(S, 4, &layers, &ignore, NULL);
     CollisionHit h;
-    if (!Physics_Raycast(r, maxDist, layers, &h)) { lua_pushnil(S); return 1; }
-    lua_createtable(S, 0, 4);
-    if (h.id >= 0 && Scene_Get(h.id)) { Script_PushNode(S, h.id); lua_setfield(S, -2, "node"); }
-    Script_PushVec3(S, h.point); lua_setfield(S, -2, "point");
-    Script_PushVec3(S, h.normal); lua_setfield(S, -2, "normal");
-    lua_pushnumber(S, h.distance); lua_setfield(S, -2, "distance");
+    if (!Physics_RaycastEx(r, maxDist, layers, ignore, &h)) { lua_pushnil(S); return 1; }
+    PushHit(S, &h);
     return 1;
 }
+
+static int Cast(lua_State *S, QueryShape q, int optIdx)
+{
+    Vector3 from = Script_ToVec3(S, 1), to = Script_ToVec3(S, 2);
+    unsigned layers; int ignore;
+    PhysOpts(S, optIdx, &layers, &ignore, &q.rotation);
+    CollisionHit h;
+    if (!Physics_ShapeCast(&q, from, to, layers, ignore, &h)) { lua_pushnil(S); return 1; }
+    PushHit(S, &h);
+    return 1;
+}
+// physics.sphere_cast(from, to, radius [, opts]), physics.capsule_cast(from, to, radius, height [, opts]),
+// physics.box_cast(from, to, size [, opts]): the first hit on the way, or nil
+static int PhysSphereCast(lua_State *S) { return Cast(S, (QueryShape){ .kind = QSHAPE_SPHERE, .radius = Script_CheckPositive(S, 3, "radius") }, 4); }
+static int PhysCapsuleCast(lua_State *S)
+{
+    return Cast(S, (QueryShape){ .kind = QSHAPE_CAPSULE, .radius = Script_CheckPositive(S, 3, "radius"), .height = Script_CheckPositive(S, 4, "height") }, 5);
+}
+static int PhysBoxCast(lua_State *S) { return Cast(S, (QueryShape){ .kind = QSHAPE_BOX, .size = Script_ToVec3(S, 3) }, 4); }
+
+static int Overlap(lua_State *S, QueryShape q, int optIdx)
+{
+    Vector3 c = Script_ToVec3(S, 1);
+    unsigned layers; int ignore;
+    PhysOpts(S, optIdx, &layers, &ignore, &q.rotation);
+    static int ids[MAX_OBJECTS];
+    int n = Physics_Overlap(&q, c, layers, ignore, ids, MAX_OBJECTS);
+    lua_createtable(S, n, 0);
+    int k = 0;
+    for (int i = 0; i < n; i++) if (ids[i] >= 0 && Scene_Get(ids[i])) { Script_PushNode(S, ids[i]); lua_rawseti(S, -2, ++k); }
+    return 1;
+}
+// physics.overlap_sphere(center, radius [, opts]), physics.overlap_capsule(center, radius, height [, opts]),
+// physics.overlap_box(center, size [, opts]): a list of the nodes whose solid shapes overlap it
+static int PhysOverlapSphere(lua_State *S) { return Overlap(S, (QueryShape){ .kind = QSHAPE_SPHERE, .radius = Script_CheckPositive(S, 2, "radius") }, 3); }
+static int PhysOverlapCapsule(lua_State *S)
+{
+    return Overlap(S, (QueryShape){ .kind = QSHAPE_CAPSULE, .radius = Script_CheckPositive(S, 2, "radius"), .height = Script_CheckPositive(S, 3, "height") }, 4);
+}
+static int PhysOverlapBox(lua_State *S) { return Overlap(S, (QueryShape){ .kind = QSHAPE_BOX, .size = Script_ToVec3(S, 2) }, 3); }
 
 // ----------------------------------------------------------------------------
 // Lua API: audio (engine.h: Audio_*)
@@ -241,7 +294,9 @@ void Script_OpenGameApi(lua_State *S)
         { "apply_torque", PhysApplyTorque }, { "apply_angular_impulse", PhysApplyAngularImpulse }, { "velocity", PhysVelocity },
         { "set_velocity", PhysSetVelocity }, { "angular_velocity", PhysAngularVelocity }, { "set_angular_velocity", PhysSetAngularVelocity },
         { "mass", PhysMass }, { "wake", PhysWake }, { "is_awake", PhysIsAwake }, { "has_body", PhysHasBody }, { "raycast", PhysRaycast },
-        { "gravity", PhysGravity }, { "set_gravity", PhysSetGravity }, { "explode", PhysExplode }, { "body_count", PhysBodyCount }, { NULL, NULL } };
+        { "gravity", PhysGravity }, { "set_gravity", PhysSetGravity }, { "explode", PhysExplode }, { "body_count", PhysBodyCount },
+        { "sphere_cast", PhysSphereCast }, { "capsule_cast", PhysCapsuleCast }, { "box_cast", PhysBoxCast },
+        { "overlap_sphere", PhysOverlapSphere }, { "overlap_capsule", PhysOverlapCapsule }, { "overlap_box", PhysOverlapBox }, { NULL, NULL } };
     Script_SetFuncs(S, "physics", physicsFns);
     Script_SetFuncs(S, "hud", hudFns);
     Script_SetFuncs(S, "input", inputFns);

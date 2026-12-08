@@ -1,7 +1,6 @@
 // Physics: the RigidBody component and the play session's Box3D world. Bodies are made from the
 // scene's Collider components (see engine.h), stepped at a fixed rate, and written back to the nodes.
-#include "internal.h"
-#include "box3d/box3d.h"
+#include "physics_internal.h"
 
 // ----------------------------------------------------------------------------
 // The RigidBody component
@@ -66,6 +65,7 @@ typedef struct PBody {
     unsigned char state;
     int type;                   // BodyType (an automatic static body becomes kinematic when it moves)
     bool autoStatic;            // a Collider with no RigidBody
+    bool character;             // a CharacterController's capsule (kinematic)
     bool enabled;               // follows the node's visibility
     b3BodyId body;
     Vector3 prevP, currP;       // dynamic: the body before and after the latest step (interpolated between)
@@ -94,8 +94,6 @@ enum { EV_BEGIN, EV_END, EV_HIT, EV_TRIGGER_IN, EV_TRIGGER_OUT };
 static PEvent events[MAX_EVENTS];
 static int eventCount;
 
-static b3Vec3 B3(Vector3 v) { return (b3Vec3){ v.x, v.y, v.z }; }
-static Vector3 V3(b3Vec3 v) { return (Vector3){ v.x, v.y, v.z }; }
 static b3Quat B3Q(Quaternion q) { return (b3Quat){ { q.x, q.y, q.z }, q.w }; }
 static Quaternion RQ(b3Quat q) { return (Quaternion){ q.v.x, q.v.y, q.v.z, q.s }; }
 static void *Tag(int id) { return (void *)(intptr_t)(id + 1); }
@@ -239,6 +237,7 @@ static void MakeBody(int id, int type, const RigidBodyData *rb)
         sd.baseMaterial.friction = rb ? rb->friction : 0.6f;
         sd.baseMaterial.restitution = rb ? rb->bounciness : 0.0f;
         sd.filter.categoryBits = 1ull << (cd->layer & 31);
+        sd.filter.maskBits = Project_LayerMask(cd->layer & 31);
         sd.isSensor = cd->trigger;
         sd.enableSensorEvents = true;
         sd.enableContactEvents = !cd->trigger;
@@ -306,8 +305,36 @@ static void MakeGround(int id)
     sd.userData = Tag(id);
     sd.enableSensorEvents = true;
     sd.filter.categoryBits = 1;
+    sd.filter.maskBits = Project_LayerMask(0);
     b3CreateHeightFieldShape(body, &sd, hf);
     if (id >= 0) { pb[id] = (PBody){ .state = PB_BODY, .type = BODY_STATIC, .enabled = true, .body = body, .lastWorld = Scene_World(id) }; owner[id] = id; bodyCount++; }
+}
+
+// A CharacterController's capsule: a kinematic body the node's moves carry along
+static void MakeCharacter(int id)
+{
+    const CharacterData *cd = CHARACTER_DATA(Scene_Get(id));
+    Matrix w = Scene_World(id);
+    b3BodyDef bd = b3DefaultBodyDef();
+    bd.type = b3_kinematicBody;
+    bd.position = B3(PosOf(w));
+    bd.name = Scene_Get(id)->name;
+    bd.userData = Tag(id);
+    b3BodyId body = b3CreateBody(world, &bd);
+    b3ShapeDef sd = b3DefaultShapeDef();
+    int layer = cd->layer & 31;
+    sd.filter.categoryBits = 1ull << layer;
+    sd.filter.maskBits = Project_LayerMask(layer);
+    sd.enableSensorEvents = true;
+    sd.enableContactEvents = true;
+    sd.userData = Tag(id);
+    b3Capsule cap = Character_Capsule(cd);
+    b3CreateCapsuleShape(body, &sd, &cap);
+    owner[id] = id;
+    pb[id] = (PBody){ .state = PB_BODY, .type = BODY_KINEMATIC, .character = true, .enabled = true, .body = body,
+                      .prevP = PosOf(w), .currP = PosOf(w), .prevQ = QuaternionIdentity(), .currQ = QuaternionIdentity(), .lastWorld = w };
+    if (!Scene_EffectiveVisible(id)) { b3Body_Disable(body); pb[id].enabled = false; }
+    bodyCount++;
 }
 
 static bool UnderRigidBody(int id)
@@ -328,6 +355,7 @@ static void CreateFor(int id)
     if (!o) return;
     const RigidBodyData *rb = RIGIDBODY_DATA(o);
     if (rb) MakeBody(id, rb->type % BODY_TYPE_COUNT, rb);
+    else if (CHARACTER_DATA(o)) MakeCharacter(id);
     else if (TERRAIN_DATA(o) && Scene_EffectiveVisible(id)) MakeGround(id);
     else if (COLLIDER_DATA(o) && COLLIDER_DATA(o)->enabled && !UnderRigidBody(id)) MakeBody(id, BODY_STATIC, NULL);
 }
@@ -356,6 +384,7 @@ void Physics_Begin(void)
     wd.workerCount = 1;
     world = b3CreateWorld(&wd);
     running = true;
+    Character_Begin();
     accum = 0;
     bodyCount = 0;
     dynCount = 0;
@@ -384,11 +413,16 @@ void Physics_End(void)
     for (int i = 0; i < fieldCount; i++) b3DestroyHeightField(fields[i]);
     fieldCount = 0;
     running = false;
+    Character_Begin();
     bodyCount = 0;
     dynCount = 0;
 }
 
 bool Physics_Running(void) { return running; }
+b3WorldId Physics_World(void) { return world; }
+int Physics_ShapeNode(b3ShapeId s) { return Untag(s); }
+bool Physics_ShapeIsDynamic(b3ShapeId s) { return b3Shape_IsValid(s) && b3Body_GetType(b3Shape_GetBody(s)) == b3_dynamicBody; }
+int Physics_ShapeBody(b3ShapeId s) { return b3Shape_IsValid(s) ? (int)(intptr_t)b3Body_GetUserData(b3Shape_GetBody(s)) - 1 : -1; }
 bool Physics_HasBody(int id) { return HasBody(id); }
 bool Physics_Owns(int id) { return IsDynamic(id) && pb[id].enabled; }
 int Physics_BodyOf(int id) { return running && id >= 0 && id < MAX_OBJECTS ? owner[id] : -1; }
@@ -423,7 +457,8 @@ static void FollowScene(float frameTime)
         if (b->state == PB_NONE) { b->state = PB_PENDING; continue; }    // made since the last sync: next frame
         if (b->state == PB_PENDING) { CreateFor(id); continue; }
         // A body whose component went away
-        bool keep = b->autoStatic ? COLLIDER_DATA(o) != NULL : (RIGIDBODY_DATA(o) != NULL || TERRAIN_DATA(o) != NULL);
+        bool keep = b->character ? CHARACTER_DATA(o) != NULL && !RIGIDBODY_DATA(o)
+                  : b->autoStatic ? COLLIDER_DATA(o) != NULL : (RIGIDBODY_DATA(o) != NULL || TERRAIN_DATA(o) != NULL);
         if (!keep) { DestroyFor(id); continue; }
         bool vis = Scene_EffectiveVisible(id);
         if (vis != b->enabled)
@@ -458,7 +493,7 @@ static void FollowScene(float frameTime)
         if (b->type != BODY_KINEMATIC || frameTime <= 0) continue;     // no step this frame: the motion adds up for the next
         if (moved)
         {
-            b3WorldTransform t = { B3(PosOf(w)), B3Q(RotationOf(w)) };
+            b3WorldTransform t = { B3(PosOf(w)), b->character ? (b3Quat){ { 0, 0, 0 }, 1 } : B3Q(RotationOf(w)) };   // a capsule stays upright
             b3Body_SetTargetTransform(b->body, t, frameTime, true);
         }
         else
@@ -628,14 +663,102 @@ void Physics_Explode(Vector3 center, float radius, float impulse)
     }
 }
 
-bool Physics_Raycast(Ray ray, float maxDist, unsigned layers, CollisionHit *hit)
+// A query filter for the layers mask (0: every layer). The query's own category is every layer, so
+// a shape's collision list does not hide it from queries.
+static b3QueryFilter LayerFilter(unsigned layers)
+{
+    b3QueryFilter f = b3DefaultQueryFilter();
+    f.categoryBits = UINT64_MAX;
+    f.maskBits = layers ? layers : UINT64_MAX;
+    return f;
+}
+
+// Whether a query skips the shape: a sensor, or a shape of ignore or of a node below it
+static bool Skipped(b3ShapeId s, int ignore)
+{
+    if (b3Shape_IsSensor(s)) return true;
+    if (ignore < 0) return false;
+    int id = Untag(s);
+    return id >= 0 && (id == ignore || Scene_IsAncestor(ignore, id));
+}
+
+typedef struct CastCtx { int ignore; bool hit; b3ShapeId shape; Vector3 point, normal; float fraction; } CastCtx;
+
+static float CastFcn(b3ShapeId s, b3Pos point, b3Vec3 normal, float fraction, uint64_t material, int tri, int child, void *ctx)
+{
+    (void)material; (void)tri; (void)child;
+    CastCtx *c = (CastCtx *)ctx;
+    if (Skipped(s, c->ignore)) return -1;
+    if (!c->hit || fraction < c->fraction) { c->hit = true; c->shape = s; c->point = V3(point); c->normal = V3(normal); c->fraction = fraction; }
+    return fraction;            // clip: only closer shapes from now on
+}
+
+bool Physics_RaycastEx(Ray ray, float maxDist, unsigned layers, int ignore, CollisionHit *hit)
 {
     if (!running || maxDist <= 0) return false;
     Vector3 dir = Vector3Normalize(ray.direction);
-    b3QueryFilter f = b3DefaultQueryFilter();
-    if (layers) f.maskBits = layers;
-    b3RayResult r = b3World_CastRayClosest(world, B3(ray.position), B3(Vector3Scale(dir, maxDist)), f);
-    if (!r.hit) return false;
-    if (hit) *hit = (CollisionHit){ .id = Untag(r.shapeId), .point = V3(r.point), .normal = V3(r.normal), .distance = r.fraction*maxDist };
+    CastCtx c = { .ignore = ignore };
+    b3World_CastRay(world, B3(ray.position), B3(Vector3Scale(dir, maxDist)), LayerFilter(layers), CastFcn, &c);
+    if (!c.hit) return false;
+    if (hit) *hit = (CollisionHit){ .id = Untag(c.shape), .point = c.point, .normal = c.normal, .distance = c.fraction*maxDist };
     return true;
+}
+
+bool Physics_Raycast(Ray ray, float maxDist, unsigned layers, CollisionHit *hit) { return Physics_RaycastEx(ray, maxDist, layers, -1, hit); }
+
+// The shape's points relative to its center, and its radius
+static b3ShapeProxy Proxy(const QueryShape *q, b3Vec3 pts[8])
+{
+    Matrix rot = RotYXZ(q->rotation);
+    if (q->kind == QSHAPE_CAPSULE)
+    {
+        float r = fmaxf(q->radius, 0.001f), half = fmaxf(q->height*0.5f - r, 0.0f);
+        Vector3 up = Vector3Transform((Vector3){ 0, half, 0 }, rot);
+        pts[0] = B3(up); pts[1] = B3(Vector3Negate(up));
+        return (b3ShapeProxy){ pts, half > 0 ? 2 : 1, r };
+    }
+    if (q->kind == QSHAPE_BOX)
+    {
+        Vector3 h = { fmaxf(q->size.x, 0.001f)*0.5f, fmaxf(q->size.y, 0.001f)*0.5f, fmaxf(q->size.z, 0.001f)*0.5f };
+        for (int i = 0; i < 8; i++)
+            pts[i] = B3(Vector3Transform((Vector3){ i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z }, rot));
+        return (b3ShapeProxy){ pts, 8, 0 };
+    }
+    pts[0] = (b3Vec3){ 0, 0, 0 };
+    return (b3ShapeProxy){ pts, 1, fmaxf(q->radius, 0.001f) };
+}
+
+bool Physics_ShapeCast(const QueryShape *shape, Vector3 from, Vector3 to, unsigned layers, int ignore, CollisionHit *hit)
+{
+    if (!running || !shape) return false;
+    b3Vec3 pts[8];
+    b3ShapeProxy proxy = Proxy(shape, pts);
+    CastCtx c = { .ignore = ignore };
+    Vector3 d = Vector3Subtract(to, from);
+    b3World_CastShape(world, B3(from), &proxy, B3(d), LayerFilter(layers), CastFcn, &c);
+    if (!c.hit) return false;
+    if (hit) *hit = (CollisionHit){ .id = Untag(c.shape), .point = c.point, .normal = c.normal, .distance = c.fraction*Vector3Length(d) };
+    return true;
+}
+
+typedef struct OverlapCtx { int ignore, *out, n, max; bool ground; } OverlapCtx;
+
+static bool OverlapFcn(b3ShapeId s, void *ctx)
+{
+    OverlapCtx *c = (OverlapCtx *)ctx;
+    if (Skipped(s, c->ignore)) return true;
+    int id = Untag(s);
+    for (int i = 0; i < c->n; i++) if (c->out[i] == id) return true;      // each node once
+    if (c->n < c->max) c->out[c->n++] = id;
+    return c->n < c->max;
+}
+
+int Physics_Overlap(const QueryShape *shape, Vector3 center, unsigned layers, int ignore, int *out, int max)
+{
+    if (!running || !shape || !out || max <= 0) return 0;
+    b3Vec3 pts[8];
+    b3ShapeProxy proxy = Proxy(shape, pts);
+    OverlapCtx c = { .ignore = ignore, .out = out, .max = max };
+    b3World_OverlapShape(world, B3(center), &proxy, LayerFilter(layers), OverlapFcn, &c);
+    return c.n;
 }

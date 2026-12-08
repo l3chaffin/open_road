@@ -55,9 +55,10 @@ static const ClassInfo procClass = {
 extern const ClassInfo Engine_TerrainClass, Engine_PathClass, Engine_EnvironmentClass, Engine_WaterClass;   // world_components.c
 extern const ClassInfo Engine_ParticlesClass;          // particles.c
 extern const ClassInfo Engine_ProbeVolumeClass;        // probes.c
+extern const ClassInfo Engine_CameraClass;             // camera.c
 static const ClassInfo *classes[MAX_CLASSES] = { &nodeClass, &node3dClass, &modelClass, &shapeClass, &lightClass, &procClass,
                                                  &Engine_TerrainClass, &Engine_PathClass, &Engine_EnvironmentClass, &Engine_WaterClass, &Engine_ParticlesClass,
-                                                 &Engine_ProbeVolumeClass };
+                                                 &Engine_ProbeVolumeClass, &Engine_CameraClass };
 static int classCount = CLS_ENGINE_COUNT;
 
 int Scene_RegisterClass(const ClassInfo *ci)
@@ -119,11 +120,13 @@ extern const ComponentInfo Engine_AnimatorComponent, Engine_BoneAttachComponent;
 extern const ComponentInfo Engine_UiCanvasComponent;   // script_api_ui.c
 extern const ComponentInfo Engine_ParticleComponent;   // particles.c
 extern const ComponentInfo Engine_ProbeVolumeComponent;    // probes.c
+extern const ComponentInfo Engine_CharacterComponent;  // character.c
+extern const ComponentInfo Engine_CameraRigComponent;  // camera.c
 extern const ComponentInfo Engine_TerrainComponent, Engine_PathComponent, Engine_EnvironmentComponent, Engine_WaterComponent;   // world_components.c
 static const ComponentInfo *compTypes[MAX_COMPONENT_TYPES] = { &Engine_ModelComponent, &Engine_ScriptComponent, &Engine_ShapeComponent, &Engine_LightComponent, &Engine_ProcMeshComponent, &Engine_ColliderComponent, &Engine_PropComponent,
                                                                 &Engine_TerrainComponent, &Engine_PathComponent, &Engine_EnvironmentComponent, &Engine_WaterComponent, &Engine_AudioComponent, &Engine_RigidBodyComponent,
                                                                 &Engine_AnimatorComponent, &Engine_BoneAttachComponent, &Engine_UiCanvasComponent, &Engine_ParticleComponent,
-                                                                &Engine_ProbeVolumeComponent };
+                                                                &Engine_ProbeVolumeComponent, &Engine_CharacterComponent, &Engine_CameraRigComponent };
 static int compTypeCount = COMP_ENGINE_COUNT;
 
 int Comp_Register(const ComponentInfo *ci)

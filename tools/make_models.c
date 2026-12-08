@@ -1,7 +1,7 @@
 // Writes the sample models in game_files/models as binary glTF (.glb):
 //   windmill.glb  - palette-textured body, material-colored sails on a rotated child node
 //   crate.glb     - vertex-colored wooden crate
-//   robot.glb     - skinned character: 11 bones, clips idle, walk and wave
+//   robot.glb     - skinned character: 11 bones, clips idle, walk, wave and lunge (root motion)
 // Build and run from the project folder with: make models
 // It is also a small, dependency-free reference for writing glTF 2.0 from C.
 #include "raylib.h"
@@ -529,8 +529,15 @@ static void Robot(void)
         { J_HEAD, false, 4, { 0, 0.3f, 1.3f, 1.6f }, { { 0, 0, 0 }, { 0, -15, 8 }, { 0, -15, 8 }, { 0, 0, 0 } } },
         { J_ARM_L, false, 2, { 0, 1.6f }, { { 0, 0, 5 }, { 0, 0, 5 } } },
     };
-    Clip clips[3] = { { "idle", idle, sizeof(idle)/sizeof(idle[0]) }, { "walk", walk, sizeof(walk)/sizeof(walk[0]) }, { "wave", wave, sizeof(wave)/sizeof(wave[0]) } };
-    WriteSkinnedGlb("game_files/models/robot.glb", &p, bone, clips, 3);
+    // lunge: the hips travel 0.8 forward (+Z) in 0.8 s, for root motion
+    static const Channel lunge[] = {
+        { J_HIPS, true, 3, { 0, 0.4f, 0.8f }, { { 0, 0.95f, 0 }, { 0, 0.9f, 0.4f }, { 0, 0.95f, 0.8f } } },
+        { J_SPINE, false, 3, { 0, 0.4f, 0.8f }, { { 0, 0, 0 }, { 20, 0, 0 }, { 0, 0, 0 } } },
+        { J_ARM_R, false, 3, { 0, 0.4f, 0.8f }, { { 0, 0, -5 }, { -80, 0, -5 }, { 0, 0, -5 } } },
+    };
+    Clip clips[4] = { { "idle", idle, sizeof(idle)/sizeof(idle[0]) }, { "walk", walk, sizeof(walk)/sizeof(walk[0]) }, { "wave", wave, sizeof(wave)/sizeof(wave[0]) },
+                      { "lunge", lunge, sizeof(lunge)/sizeof(lunge[0]) } };
+    WriteSkinnedGlb("game_files/models/robot.glb", &p, bone, clips, 4);
 }
 
 int main(void)
