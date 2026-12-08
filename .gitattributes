@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Shell scripts keep LF line endings everywhere: bash on Windows (MSYS2, CI) fails on CRLF
+*.sh text eol=lf
