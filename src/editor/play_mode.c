@@ -19,6 +19,7 @@ void PlayInWindow(void)
     if (!PlayCheck()) return;
     Timeline_StopPreview();     // play the scene as it is saved
     TrackCommit();
+    if (Mixer_Dirty()) Log(LOG_WARN_C, "The audio buses have unsaved changes: the game uses project.ini as saved (Save in the Audio tab).");
     if (!FileExists(gm->exeName)) { Log(LOG_ERR_C, "%s not found - build it with 'make'.", gm->exeName); return; }
     if (!Scene_Save(PLAY_PATH)) { Log(LOG_ERR_C, "Could not write %s", PLAY_PATH); return; }
     system(TextFormat("start \"%s\" %s --project \"%s\" --scene editor_play.scene", GameName(), gm->exeName, Data_Dir()));
@@ -81,6 +82,7 @@ void PlayInViewport(void)
     UI_ClearFocus();
     if (!TakePlaySnapshot()) { Log(LOG_ERR_C, "Cannot play: out of memory for a copy of the scene."); return; }
     animPreview = false;            // the play session starts its own animations
+    Mixer_PlayBegin();
     gm->playBegin();
     playing = true;
     DisableCursor();
@@ -93,6 +95,7 @@ void StopPlaying(void)
     if (!playing) return;
     playing = false;
     if (gm->playEnd) gm->playEnd();
+    Mixer_PlayEnd();
     RestorePlaySnapshot();
     EnableCursor();
     Log(LOG_INFO_C, "Stopped playing.");

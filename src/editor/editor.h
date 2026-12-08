@@ -368,6 +368,13 @@ bool Timeline_Save(void);
 void Timeline_Shutdown(void);
 void Timeline_ShotSelect(int track, int key, float time);     // the screenshot script
 
+// mixer.c: the Audio tab (project.ini [audio] buses)
+void DrawMixer(Rectangle r);
+bool Mixer_Dirty(void);                 // the buses differ from project.ini
+bool Mixer_Save(void);                  // writes them to project.ini [audio]
+void Mixer_PlayBegin(void);             // play in the viewport: what scripts change is undone at the end
+void Mixer_PlayEnd(void);
+
 // ui_panels.c
 void DrawUiTree(Rectangle r);
 void DrawUiPalette(Rectangle r);

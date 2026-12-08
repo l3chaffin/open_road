@@ -396,6 +396,7 @@ static bool DoSaveAll(void)
 {
     int keep = curDoc;
     bool ok = !Timeline_Dirty() || Timeline_Save();
+    if (Mixer_Dirty() && !playing && !Mixer_Save()) ok = false;
     for (int i = 0; i < docCount; i++)
     {
         if (!DocDirty(i)) continue;
@@ -440,7 +441,7 @@ void DocRequests(void)
 
 bool AnyDocDirty(void)
 {
-    if (Timeline_Dirty()) return true;
+    if (Timeline_Dirty() || (!playing && Mixer_Dirty())) return true;
     for (int i = 0; i < docCount; i++) if (DocDirty(i)) return true;
     return false;
 }

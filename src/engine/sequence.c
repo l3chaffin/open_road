@@ -354,7 +354,10 @@ char *Seq_ToText(const Sequence *s)
                     break;
                 case SEQ_ANIMATION: PutStr(&b, "clip", key->text); Put(&b, " fade=%.6g loop=%d", key->duration, key->flag); break;
                 case SEQ_CAMERA: PutStr(&b, "camera", key->text); Put(&b, " blend=%.6g ease=%s", key->duration, Seq_EaseNames[key->ease]); break;
-                case SEQ_SOUND: PutStr(&b, "file", key->text); Put(&b, " volume=%.6g range=%.6g", key->volume, key->duration); break;
+                case SEQ_SOUND:
+                    PutStr(&b, "file", key->text); Put(&b, " volume=%.6g range=%.6g", key->volume, key->duration);
+                    if (key->arg[0]) PutStr(&b, "bus", key->arg);
+                    break;
                 case SEQ_EVENT: PutStr(&b, "name", key->text); if (key->arg[0]) PutStr(&b, "arg", key->arg); break;
                 case SEQ_VISIBLE: Put(&b, " shown=%d", key->flag); break;
                 case SEQ_PROPERTY:
@@ -475,7 +478,7 @@ Sequence *Seq_Parse(const char *text, char *err, int errSize)
                 else if (strcmp(name, "loop") == 0 || strcmp(name, "shown") == 0) k.flag = atoi(val) != 0;
                 else if (strcmp(name, "clip") == 0 || strcmp(name, "camera") == 0 || strcmp(name, "file") == 0 || strcmp(name, "name") == 0)
                     snprintf(k.text, sizeof(k.text), "%.47s", val);
-                else if (strcmp(name, "arg") == 0) snprintf(k.arg, sizeof(k.arg), "%.47s", val);
+                else if (strcmp(name, "arg") == 0 || strcmp(name, "bus") == 0) snprintf(k.arg, sizeof(k.arg), "%.47s", val);
             }
             if (Seq_AddKey(t, &k) < 0) { if (err) snprintf(err, (size_t)errSize, "out of memory"); Seq_Free(s); return NULL; }
         }
@@ -611,7 +614,9 @@ static void Cross(SeqRun *r, int i, float time, bool skipping)
                 if (!key->text[0]) continue;
                 Vector3 at = actor >= 0 ? Scene_WorldPos(actor) : (Vector3){ 0 };
                 bool spatial = actor >= 0 && key->duration > 0;
-                Audio_PlayOneShot(key->text, key->volume, 1, spatial ? &at : NULL, key->duration);
+                int bus = Audio_BusIndex(key->arg);
+                if (bus < 0) { TraceLog(LOG_WARNING, "SEQ: no audio bus named '%s' (playing on master)", key->arg); bus = 0; }
+                Audio_PlayOneShotOn(key->text, bus, key->volume, 1, spatial ? &at : NULL, key->duration);
             }
             break;
         case SEQ_EVENT:

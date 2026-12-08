@@ -183,8 +183,9 @@ static void SceneRibbonGroups(void)
         float h = previewHour;
         if (UI_FloatField(32, r, &h, 0.02f, 0, 24, (Color){ 0 }, NULL)) { previewHour = h; previewFollow = false; }
         Rectangle b = { r.x, r.y + 25, pw, 18 };
-        const char *bl = rbCompact ? (previewFollow ? "= start" : "Start hour") : (previewFollow ? "= start hour" : "Use start hour");
-        if (UI_Button(33, b, bl, previewFollow)) previewFollow = true;
+        // a toggle like the others: lit while the preview follows the game's start hour
+        if (UI_Button(33, b, "Start hour", previewFollow)) previewFollow = true;
+        if (UI_Hover(b)) Tooltip(previewFollow ? "Showing the hour the game starts at (type an hour to preview another)" : "Go back to the hour the game starts at", (Vector2){ b.x, b.y + b.height + 4 });
         rbX += pw + 8;
     }
     RibbonGroupEnd();

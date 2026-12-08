@@ -1642,6 +1642,15 @@ unsigned int Window_MsaaFlag(void)
     return FLAG_MSAA_4X_HINT;
 }
 
+bool Window_Screenshot(const char *path)
+{
+    Image img = LoadImageFromScreen();
+    bool ok = img.data && ExportImage(img, path);
+    UnloadImage(img);
+    if (!ok) TraceLog(LOG_WARNING, "WINDOW: could not save the screenshot %s", path);
+    return ok;
+}
+
 // The requested window size is in scaled units; shrink and center it if it would not fit the monitor
 void Window_FitToMonitor(void)
 {

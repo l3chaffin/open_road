@@ -201,17 +201,26 @@ static int AudioPlay(lua_State *S) { lua_pushboolean(S, Audio_Play(Script_ToNode
 static int AudioStop(lua_State *S) { Audio_Stop(Script_ToNode(S, 1)); return 0; }
 static int AudioPause(lua_State *S) { Audio_Pause(Script_ToNode(S, 1)); return 0; }
 static int AudioIsPlaying(lua_State *S) { lua_pushboolean(S, Audio_IsPlaying(Script_ToNode(S, 1))); return 1; }
-static int AudioPlaySound(lua_State *S)            // audio.play_sound(path [, volume [, pitch]])
+static int AudioBusArg(lua_State *S, int idx)
+{
+    const char *n = luaL_optstring(S, idx, "master");
+    int b = Audio_BusIndex(n);
+    if (b < 0) return luaL_error(S, "no audio bus named '%s' (buses come from project.ini [audio], or audio.add_bus)", n);
+    return b;
+}
+static int AudioPlaySound(lua_State *S)            // audio.play_sound(path [, volume [, pitch [, bus]]])
 {
     const char *p = luaL_checkstring(S, 1);
-    lua_pushboolean(S, Audio_PlayOneShot(p, (float)luaL_optnumber(S, 2, 1), (float)luaL_optnumber(S, 3, 1), NULL, 0));
+    int bus = AudioBusArg(S, 4);
+    lua_pushboolean(S, Audio_PlayOneShotOn(p, bus, (float)luaL_optnumber(S, 2, 1), (float)luaL_optnumber(S, 3, 1), NULL, 0));
     return 1;
 }
-static int AudioPlaySoundAt(lua_State *S)          // audio.play_sound_at(path, pos [, volume [, pitch [, range]]])
+static int AudioPlaySoundAt(lua_State *S)          // audio.play_sound_at(path, pos [, volume [, pitch [, range [, bus]]]])
 {
     const char *p = luaL_checkstring(S, 1);
     Vector3 at = Script_ToVec3(S, 2);
-    lua_pushboolean(S, Audio_PlayOneShot(p, (float)luaL_optnumber(S, 3, 1), (float)luaL_optnumber(S, 4, 1), &at, (float)luaL_optnumber(S, 5, 30)));
+    int bus = AudioBusArg(S, 6);
+    lua_pushboolean(S, Audio_PlayOneShotOn(p, bus, (float)luaL_optnumber(S, 3, 1), (float)luaL_optnumber(S, 4, 1), &at, (float)luaL_optnumber(S, 5, 30)));
     return 1;
 }
 static int AudioSetVolume(lua_State *S) { Audio_SetMasterVolume((float)luaL_checknumber(S, 1)); return 0; }
@@ -301,5 +310,6 @@ void Script_OpenGameApi(lua_State *S)
     Script_SetFuncs(S, "hud", hudFns);
     Script_SetFuncs(S, "input", inputFns);
     Script_SetFuncs(S, "audio", audioFns);
+    AudioMix_OpenLua(S);
     Script_SetFuncs(S, "time", timeFns);
 }

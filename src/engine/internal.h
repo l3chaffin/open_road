@@ -127,6 +127,14 @@ void Character_OpenLua(struct lua_State *S);    // character.c
 void Camera_OpenLua(struct lua_State *S);       // camera.c
 void Nav_OpenLua(struct lua_State *S);          // nav.c
 void Seq_OpenLua(struct lua_State *S);          // sequence.c
+// audio_mix.c: the bus mixer under audio.c (voice i of audio.c is mixer slot i)
+void AudioMix_Init(void);                        // after the device opens: the mixed processor
+void AudioMix_Shutdown(void);                    // before it closes
+void AudioMix_Attach(int voice, AudioStream stream);
+void AudioMix_Detach(int voice, AudioStream stream);
+void AudioMix_SetVoice(int voice, int bus, float volume, float pan);
+void AudioMix_Update(float dt);                  // bus volume fades
+void AudioMix_OpenLua(struct lua_State *S);      // bus functions in the "audio" table
 
 // ui_draw.c, ui_layout.c: a widget's text size in pixels (before UI scaling): its own, else the layout's, else 20
 static inline float UiWidget_TextSize(const UiLayout *l, const UiWidget *w)

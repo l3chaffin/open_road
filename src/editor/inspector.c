@@ -356,7 +356,7 @@ void DrawInspector(Rectangle r)
         if (open) DrawTriangle((Vector2){ ac.x - 4, ac.y - 2 }, (Vector2){ ac.x, ac.y + 3 }, (Vector2){ ac.x + 4, ac.y - 2 }, COL_DIM);
         else DrawTriangle((Vector2){ ac.x - 2, ac.y - 4 }, (Vector2){ ac.x - 2, ac.y + 4 }, (Vector2){ ac.x + 3, ac.y }, COL_DIM);
         ClassIcon(c, (Vector2){ hdr.x + 14, hdr.y + 12 }, 6);
-        UI_Text(TextToUpper(sc->name), hdr.x + 28, hdr.y + 5, 13, COL_TEXT);
+        UI_Text(sc->name, hdr.x + 28, hdr.y + 4, 15, COL_TEXT);        // as written, like the class chips and component headers
         if (hh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) sectionClosed[c] = !sectionClosed[c];
         cy += 28;
         if (!open) continue;
@@ -437,6 +437,8 @@ void DrawInspector(Rectangle r)
     // Add Component: addable types the object does not have yet
     int avail[MAX_COMPONENT_TYPES], addable = 0;
     for (int t = 0; t < Comp_TypeCount(); t++) if (Comp_Info(t)->addable && !Obj_Comp(o, t)) avail[addable++] = t;
+    for (int i = 1; i < addable; i++)       // by name, so a long list is easy to scan
+        for (int j = i; j > 0 && strcmp(Comp_Info(avail[j - 1])->name, Comp_Info(avail[j])->name) > 0; j--) { int k = avail[j]; avail[j] = avail[j - 1]; avail[j - 1] = k; }
     if (addable > 0 && o->compCount < MAX_COMPONENTS && !playing)
     {
         Rectangle b = { area.x + 12, cy + 4, area.width - 24, 26 };

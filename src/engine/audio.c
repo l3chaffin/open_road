@@ -1,5 +1,5 @@
 // Audio: the AudioSource component, sound files loaded once, and the play session's voices
-#include "engine.h"
+#include "internal.h"
 
 const char *const Audio_Extensions[4] = { ".wav", ".ogg", ".mp3", ".flac" };
 
@@ -49,6 +49,7 @@ typedef struct Voice {
     bool spatial;
     Vector3 at;
     float volume, pitch, range;
+    int bus;                    // one-shots: the bus they play on
 } Voice;
 
 static Voice voices[MAX_VOICES];
@@ -57,9 +58,12 @@ static bool autoDone[MAX_OBJECTS];     // node ids whose autoplay already ran th
 static Vector3 listenerPos, listenerFwd = { 0, 0, 1 };
 static bool hasListener = false;
 
+static int VoiceIndex(const Voice *v) { return (int)(v - voices); }
+
 static void FreeVoice(Voice *v)
 {
     if (!v->used) return;
+    AudioMix_Detach(VoiceIndex(v), v->isMusic ? v->music.stream : v->sound.stream);
     if (v->isMusic) { StopMusicStream(v->music); UnloadMusicStream(v->music); if (v->musicData) UnloadFileData(v->musicData); }
     else { StopSound(v->sound); UnloadSoundAlias(v->sound); }
     *v = (Voice){ 0 };
@@ -114,6 +118,7 @@ static Voice *MakeVoice(int node, const char *path, bool stream)
         v->sound = LoadSoundAlias(r->sound);
     }
     v->used = true;
+    AudioMix_Attach(VoiceIndex(v), v->isMusic ? v->music.stream : v->sound.stream);
     return v;
 }
 
@@ -133,10 +138,18 @@ static void Spatialize(Vector3 p, float range, float *gain, float *pan)
     }
 }
 
-static void Apply(Voice *v, float volume, float pitch, float pan)
+// Volume and pan go to the bus mixer (raylib's own stay at 1 and centre); pitch stays with raylib
+static void Apply(Voice *v, int bus, float volume, float pitch, float pan)
 {
-    if (v->isMusic) { SetMusicVolume(v->music, volume); SetMusicPitch(v->music, pitch); SetMusicPan(v->music, pan); }
-    else { SetSoundVolume(v->sound, volume); SetSoundPitch(v->sound, pitch); SetSoundPan(v->sound, pan); }
+    AudioMix_SetVoice(VoiceIndex(v), bus, volume, pan);
+    if (v->isMusic) SetMusicPitch(v->music, pitch);
+    else SetSoundPitch(v->sound, pitch);
+}
+
+static int BusOf(const char *name)
+{
+    int b = Audio_BusIndex(name);
+    return b < 0 ? 0 : b;
 }
 
 // Sets the node voice's volume, pitch and pan from its AudioSource
@@ -144,7 +157,7 @@ static void UpdateNodeVoice(Voice *v, const AudioData *ad)
 {
     float gain = 1, pan = 0;
     if (ad->spatial) Spatialize(Scene_WorldPos(v->node), ad->range, &gain, &pan);
-    Apply(v, Clamp(ad->volume, 0.0f, 1.0f)*gain, fmaxf(ad->pitch, 0.01f), pan);
+    Apply(v, BusOf(ad->bus), Clamp(ad->volume, 0.0f, 1.0f)*gain, fmaxf(ad->pitch, 0.01f), pan);
     if (v->isMusic) v->music.looping = ad->loop;
 }
 
@@ -156,6 +169,7 @@ void Audio_Init(void)
     if (IsAudioDeviceReady()) return;
     InitAudioDevice();
     if (!IsAudioDeviceReady()) TraceLog(LOG_WARNING, "AUDIO: no audio device - sounds are off");
+    AudioMix_Init();
 }
 
 bool Audio_Ready(void) { return IsAudioDeviceReady(); }
@@ -165,6 +179,7 @@ void Audio_Shutdown(void)
     Audio_End();
     for (int i = 0; i < soundCount; i++) if (sounds[i].ok) UnloadSound(sounds[i].sound);
     soundCount = 0;
+    AudioMix_Shutdown();
     if (IsAudioDeviceReady()) CloseAudioDevice();
 }
 
@@ -244,6 +259,11 @@ bool Audio_IsPlaying(int id)
 
 bool Audio_PlayOneShot(const char *path, float volume, float pitch, const Vector3 *at, float range)
 {
+    return Audio_PlayOneShotOn(path, 0, volume, pitch, at, range);
+}
+
+bool Audio_PlayOneShotOn(const char *path, int bus, float volume, float pitch, const Vector3 *at, float range)
+{
     if (!session || !IsAudioDeviceReady()) return false;
     Voice *v = MakeVoice(-1, path, false);
     if (!v) return false;
@@ -252,9 +272,10 @@ bool Audio_PlayOneShot(const char *path, float volume, float pitch, const Vector
     v->spatial = at != NULL;
     if (at) v->at = *at;
     v->range = range;
+    v->bus = bus >= 0 && bus < Audio_BusCount() ? bus : 0;
     float gain = 1, pan = 0;
     if (v->spatial) Spatialize(v->at, v->range, &gain, &pan);
-    Apply(v, v->volume*gain, v->pitch, pan);
+    Apply(v, v->bus, v->volume*gain, v->pitch, pan);
     PlaySound(v->sound);
     return true;
 }
@@ -274,6 +295,7 @@ static bool VisibleNow(int id)
 
 void Audio_Update(void)
 {
+    AudioMix_Update(GetFrameTime());
     if (!session || !IsAudioDeviceReady()) return;
     // Voices: drop those of deleted nodes or changed files, follow nodes, loop, end one-shots
     for (int i = 0; i < MAX_VOICES; i++)
@@ -284,7 +306,7 @@ void Audio_Update(void)
         {
             if (!IsSoundPlaying(v->sound)) { FreeVoice(v); continue; }
             float gain = 1, pan = 0;
-            if (v->spatial) { Spatialize(v->at, v->range, &gain, &pan); Apply(v, v->volume*gain, v->pitch, pan); }
+            if (v->spatial) { Spatialize(v->at, v->range, &gain, &pan); Apply(v, v->bus, v->volume*gain, v->pitch, pan); }
             continue;
         }
         const Object *o = Scene_Get(v->node);
@@ -326,6 +348,7 @@ static const PropDesc propsAudio[] = {
     { "spatial", "Spatial (3D)", PT_BOOL, PROP_OFFSET(AudioData, spatial), 0, 0, 0, NULL, 0, 0 },
     { "range", "Range", PT_FLOAT, PROP_OFFSET(AudioData, range), 1, 1000, 0.5f, NULL, 0, 0 },
     { "stream", "Stream (music)", PT_BOOL, PROP_OFFSET(AudioData, stream), 0, 0, 0, NULL, 0, 0 },
+    { "bus", "Bus", PT_STRING, PROP_OFFSET(AudioData, bus), 0, 0, 0, NULL, 0, 0 },
 };
 
 static void AudioDefaults(void *d)
@@ -340,13 +363,23 @@ static void AudioDescribe(const Object *o, const void *data, char *buf, int size
     if (!ad->path[0]) snprintf(buf, size, "No sound chosen.\nDrop a .wav, .ogg, .mp3 or .flac file on the\nviewport, or click ... to pick one.");
     else if (!Data_FileExists(Data_Path(ad->path))) snprintf(buf, size, "File not found:\n%s", ad->path);
     else if (!IsAudioDeviceReady()) snprintf(buf, size, "No audio device: sounds are off.");
+    else if (ad->bus[0] && Audio_BusIndex(ad->bus) < 0) snprintf(buf, size, "No audio bus named '%s'.\nBuses are listed in project.ini [audio];\nthis sound plays on master.", ad->bus);
     else snprintf(buf, size, "%s%s.", ad->autoplay ? "Plays when play starts" : "Plays when a script calls audio.play(node)",
                   ad->spatial ? ", louder near the camera" : "");
+}
+
+static int AudioChoices(const Object *o, const void *data, const char *key, char out[][OBJ_NAME], int max)
+{
+    (void)o; (void)data;
+    if (strcmp(key, "bus") != 0) return 0;
+    int n = 0;
+    for (int b = 0; b < Audio_BusCount() && n < max; b++) snprintf(out[n++], OBJ_NAME, "%s", Audio_BusName(b));
+    return n;
 }
 
 const ComponentInfo Engine_AudioComponent = {
     .name = "AudioSource", .desc = "Plays a sound file while the game runs: on start, or when a script calls audio.play(node). Spatial sounds fade with distance from the camera.",
     .size = sizeof(AudioData), .props = propsAudio, .propCount = sizeof(propsAudio)/sizeof(propsAudio[0]), .addable = true,
-    .defaults = AudioDefaults, .describe = AudioDescribe, .icon = "speaker",
+    .defaults = AudioDefaults, .describe = AudioDescribe, .choices = AudioChoices, .icon = "speaker",
     .usePickBox = true, .pickBox = { { -0.25f, -0.25f, -0.25f }, { 0.25f, 0.25f, 0.25f } },
 };

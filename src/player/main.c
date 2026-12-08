@@ -71,7 +71,7 @@ int main(int argc, char **argv)
             if (++frame == 60)
             {
                 MakeDirectory(Data_Path("screenshots"));
-                TakeScreenshot(Data_Path("screenshots/shot_player.png"));
+                Window_Screenshot(Data_Path("screenshots/shot_player.png"));
             }
             if (frame == 61) break;
         }

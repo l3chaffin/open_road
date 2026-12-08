@@ -385,6 +385,9 @@ PostFx Render_PostFx(void);
 int Render_PollShaders(void);
 unsigned int Window_MsaaFlag(void);      // before InitWindow: FLAG_MSAA_4X_HINT, or 0 on a display scaled 175% or more
 void Window_FitToMonitor(void);          // shrink a high-DPI window that would not fit the monitor
+// Saves what is on screen (the whole framebuffer, at its real size) as an image file. raylib's
+// TakeScreenshot scales a high-DPI window's size twice and saves the picture in one corner.
+bool Window_Screenshot(const char *path);
 // The sun's shadow pass. Cascaded (what Play_RenderView does): Render_ShadowCascades fits
 // SHADOW_CASCADES maps to slices of cam's view (aspect: the view's width over height), nearest
 // sharpest, and returns their count; draw the shadow casters once per map, between
@@ -1083,6 +1086,7 @@ typedef struct AudioData {
     bool spatial;
     float range;                // spatial: meters from the listener at which it fades out
     bool stream;                // streamed from the file while it plays (long music); else decoded into memory
+    char bus[OBJ_NAME];         // the audio bus it plays through; "": master
 } AudioData;
 #define AUDIO_DATA(o) OBJ_COMP(o, COMP_AUDIO, AudioData)
 extern const char *const Audio_Extensions[4];   // ".wav", ".ogg", ".mp3", ".flac"
@@ -1104,7 +1108,87 @@ bool Audio_IsPlaying(int id);
 // Plays a sound file once, not tied to a node (at: a world position for a spatial sound, NULL: not
 // spatial; range as in AudioData). False if it cannot be played.
 bool Audio_PlayOneShot(const char *path, float volume, float pitch, const Vector3 *at, float range);
+bool Audio_PlayOneShotOn(const char *path, int bus, float volume, float pitch, const Vector3 *at, float range);
 bool Audio_SoundLoaded(const char *path);        // the file is loaded and playable (loads it on first use)
+
+// ----------------------------------------------------------------------------
+// Audio buses and effects (audio_mix.c)
+//
+// Every sound plays through a bus; a bus has a volume, can be muted, runs up to AUDIO_MAX_EFFECTS
+// effects in order, and feeds its parent bus, up to "master" (bus 0), which feeds the speakers.
+// A sound's volume and pan apply before its bus; a bus's effects before its volume. Buses are
+// defined in project.ini, one a line, items separated by commas:
+//   [audio]
+//   music = volume 0.8
+//   sfx = compressor threshold=-18 ratio=3
+//   ambience = parent sfx, lowpass cutoff=4000, reverb room=0.7 wet=0.25
+//   master = compressor
+// Items: parent <bus> (default master), volume <0..4>, muted, or an effect name followed by its
+// parameters as name=value. Effects and their parameters (defaults in brackets):
+//   lowpass, highpass  cutoff [1000 / 200] Hz, q [0.707]
+//   reverb             room [0.5], damp [0.5], wet [0.3], dry [1], width [1] (all 0..1)
+// (an effect followed by "bypassed" is skipped until a script or the editor turns it back on)
+//   delay              time [0.3] s (up to 2), feedback [0.35] (0..0.95), wet [0.3], dry [1]
+//   distortion         drive [4] (1..50), mix [1]
+//   compressor         threshold [-12] dB, ratio [4], attack [0.01] s, release [0.15] s, makeup [0] dB
+// Project_Load sets the buses up again from project.ini (Audio_ResetBuses), so changes scripts made
+// last only until the next load. Bus state works without an audio device (nothing is heard).
+//
+// Lua functions, in the table "audio" (bus: a bus name, "master" when nil):
+//   audio.buses()                          the bus names, master first
+//   audio.add_bus(name [, parent])         makes a bus (or moves an existing one under parent)
+//   audio.set_bus_volume(bus, v [, secs])  0..4, fading over secs; audio.bus_volume(bus)
+//   audio.set_bus_muted(bus, muted)        audio.bus_muted(bus)
+//   audio.bus_level(bus)                   the bus's recent peak level (0..1+), for meters
+//   audio.add_effect(bus, type [, {param = value}])   -> its index (1-based)
+//   audio.set_effect(bus, i, {param = value}) or (bus, i, param, value)
+//   audio.effect(bus, i [, param])         a value, or the type name and a table of every param
+//   audio.bypass_effect(bus, i [, on])     skips the effect (on: true when nil)
+//   audio.remove_effect(bus, i)
+//   audio.play_sound(path [, volume, pitch, bus]) / play_sound_at(path, pos [, volume, pitch, range, bus])
+// ----------------------------------------------------------------------------
+#define AUDIO_MAX_BUSES 16
+#define AUDIO_MAX_EFFECTS 4
+#define AUDIO_EFFECT_PARAMS 6
+typedef enum { AUDIO_FX_NONE, AUDIO_FX_LOWPASS, AUDIO_FX_HIGHPASS, AUDIO_FX_REVERB, AUDIO_FX_DELAY,
+               AUDIO_FX_DISTORTION, AUDIO_FX_COMPRESSOR, AUDIO_FX_TYPES } AudioEffectType;
+extern const char *const Audio_EffectNames[AUDIO_FX_TYPES];     // "none", "lowpass", ...
+
+int Audio_BusCount(void);
+const char *Audio_BusName(int bus);              // NULL if there is none
+int Audio_BusIndex(const char *name);            // "" and "master": 0; -1 if there is none
+int Audio_BusParent(int bus);                    // -1 for master
+int Audio_AddBus(const char *name, int parent);  // the bus (an existing one of that name), -1 if full
+bool Audio_SetBusParent(int bus, int parent);    // false for master, or if it would make a loop
+void Audio_SetBusVolume(int bus, float volume, float seconds);   // 0..4; seconds > 0 fades
+float Audio_BusVolume(int bus);                  // the volume it is at, or fading to
+void Audio_SetBusMuted(int bus, bool muted);
+bool Audio_BusMuted(int bus);
+float Audio_BusLevel(int bus);                   // recent peak of what the bus sends on
+int Audio_AddEffect(int bus, int type);          // its slot (0..), -1 if the bus is full; parameters at defaults
+void Audio_RemoveEffect(int bus, int slot);      // empties the slot (other effects keep theirs)
+int Audio_EffectType(int bus, int slot);         // AUDIO_FX_NONE for an empty slot
+void Audio_SetEffectBypass(int bus, int slot, bool bypass);
+bool Audio_EffectBypassed(int bus, int slot);
+int Audio_EffectParamIndex(int type, const char *name);   // -1 if the type has no such parameter
+const char *Audio_EffectParamName(int type, int p);       // NULL past the last
+bool Audio_EffectParamInfo(int type, int p, float *def, float *mn, float *mx);   // false past the last
+bool Audio_SetEffectParam(int bus, int slot, const char *name, float v);   // clamped; false if unknown
+float Audio_EffectParam(int bus, int slot, const char *name);
+// One project.ini [audio] line's items applied to a bus; false (and why in err) if one is wrong
+bool Audio_ApplyBusSpec(int bus, const char *spec, char *err, int errSize);
+void Audio_ClearBusDefs(void);                   // forget project.ini's buses (Project_Load)
+void Audio_DefineBus(const char *name, const char *spec);   // a project.ini [audio] line
+void Audio_ResetBuses(void);                     // master alone, then the defined buses
+// The buses as they are now, as [audio] lines ("name = spec", only values that differ from the
+// defaults; master only if it differs). Returns the length.
+int Audio_BusesToText(char *buf, int size);
+void Audio_SetBuses(const char *text);           // [audio] lines become the definitions, then Audio_ResetBuses
+int Audio_SampleRate(void);                      // the mixer's rate (the device's; 48000 without one)
+// Offline mixing for tests: a voice slot's frames (stereo float, count frames) into its bus (they
+// are zeroed), then every bus into out. Real playback does this on the audio thread.
+void Audio_MixVoice(int voice, float *frames, int count);
+void Audio_MixOutput(float *frames, int count);
 
 // ----------------------------------------------------------------------------
 // Particles (particles.c): the ParticleEmitter component and the Particles class
@@ -1512,7 +1596,7 @@ typedef enum {
     SEQ_TRANSFORM,      // keys: position, rotation (degrees), scale of the actor (local, or relative to where it starts)
     SEQ_ANIMATION,      // keys: play clip text on the actor's Animator, fading over duration, looping if flag
     SEQ_CAMERA,         // keys: show Camera node (role) text, blending over duration with ease
-    SEQ_SOUND,          // keys: play sound file text at volume; at the actor's position within range (duration) if the track has an actor
+    SEQ_SOUND,          // keys: play sound file text at volume on bus arg; at the actor's position within range (duration) if the track has an actor
     SEQ_EVENT,          // keys: event text with argument arg: on_event in Lua, on_sequence_event(name, arg) on the actor's script
     SEQ_VISIBLE,        // keys: show (flag) or hide the actor
     SEQ_PROPERTY,       // keys: a number, vec3 or color property of the actor (track prop), blended
@@ -1532,7 +1616,7 @@ typedef struct SeqKey {
     float volume;               // sound
     bool flag;                  // animation: loop; visible: shown
     char text[OBJ_NAME];        // animation: clip; camera: camera role; sound: file; event: name
-    char arg[OBJ_NAME];         // event: argument
+    char arg[OBJ_NAME];         // event: argument; sound: audio bus ("": master)
 } SeqKey;
 
 typedef struct SeqTrack {

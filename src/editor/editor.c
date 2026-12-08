@@ -292,16 +292,16 @@ int main(int argc, char **argv)
         UI_PopClip();
         UiDoc_MenuResults();
 
-        static const char *bottomTabs[] = { "Output", "Assets", "Scene Info", "Shortcuts", "Timeline" };
+        static const char *bottomTabs[] = { "Output", "Assets", "Scene Info", "Shortcuts", "Timeline", "Audio" };
         if (timelineShowReq)        // a sequence was opened: the Timeline needs room
         {
             timelineShowReq = false;
             bottomTab = 4;
             if (bottomH < 280) { bottomH = fminf(280, (GetScreenHeight() - TOP_H)*0.5f); docksUserSized = true; Layout(); }
         }
-        Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 5, &bottomTab);
+        Rectangle bc = DockTabs(3, bottomRect, bottomTabs, 6, &bottomTab);
         UI_PushClip(bc);
-        if (bottomTab == 0) DrawOutput(bc); else if (bottomTab == 1) DrawAssets(bc); else if (bottomTab == 2) DrawInfo(bc); else if (bottomTab == 3) DrawShortcuts(bc); else DrawTimeline(bc);
+        if (bottomTab == 0) DrawOutput(bc); else if (bottomTab == 1) DrawAssets(bc); else if (bottomTab == 2) DrawInfo(bc); else if (bottomTab == 3) DrawShortcuts(bc); else if (bottomTab == 4) DrawTimeline(bc); else DrawMixer(bc);
         UI_PopClip();
         AssetDrag();
 
@@ -334,11 +334,11 @@ int main(int argc, char **argv)
         {
             frame++;
             if (frame == 30) { int t = ShotFind("House1"); Select(t >= 0 ? t : cid); FocusSelection(); tool = TOOL_MOVE; }
-            if (frame == 90) TakeScreenshot(Data_Path("screenshots/editor_shot1.png"));
+            if (frame == 90) Window_Screenshot(Data_Path("screenshots/editor_shot1.png"));
             if (frame == 91) { int c = ShotFind("Car"); Select(c >= 0 ? c : cid); FocusSelection(); tool = TOOL_ROTATE; leftTab = 1; bottomTab = 3; previewHour = 20.5f; previewFollow = false; }
-            if (frame == 150) TakeScreenshot(Data_Path("screenshots/editor_shot2.png"));
+            if (frame == 150) Window_Screenshot(Data_Path("screenshots/editor_shot2.png"));
             if (frame == 151) { PlayInViewport(); }
-            if (frame == 220) TakeScreenshot(Data_Path("screenshots/editor_shot3.png"));
+            if (frame == 220) Window_Screenshot(Data_Path("screenshots/editor_shot3.png"));
             if (frame == 221)       // components: a House with an added Lamp, and the Add Component menu open
             {
                 StopPlaying();
@@ -351,7 +351,7 @@ int main(int argc, char **argv)
                 inspScroll = 1e6f;
             }
             if (frame == 230) openAddMenu = true;
-            if (frame == 290) TakeScreenshot(Data_Path("screenshots/editor_shot4.png"));
+            if (frame == 290) Window_Screenshot(Data_Path("screenshots/editor_shot4.png"));
             if (frame == 291)       // models: the imported windmill selected, the model cache in Scene Info
             {
                 UI_ClosePopup();
@@ -361,7 +361,7 @@ int main(int argc, char **argv)
                 tool = TOOL_MOVE; bottomTab = 2; previewHour = 16.5f; inspScroll = 0;
                 sectionClosed[CLS_NODE3D] = false;
             }
-            if (frame == 350) TakeScreenshot(Data_Path("screenshots/editor_shot5.png"));
+            if (frame == 350) Window_Screenshot(Data_Path("screenshots/editor_shot5.png"));
             if (frame == 351)       // scripting: the windmill's Sails with their Script component, then play and stop
             {
                 int s = ShotFind("Sails");
@@ -369,7 +369,7 @@ int main(int argc, char **argv)
                 bottomTab = 0;
             }
             if (frame == 352) PlayInViewport();
-            if (frame == 420) TakeScreenshot(Data_Path("screenshots/editor_shot6.png"));
+            if (frame == 420) Window_Screenshot(Data_Path("screenshots/editor_shot6.png"));
             if (frame == 421) StopPlaying();
             if (frame == 425)
             {
@@ -384,14 +384,14 @@ int main(int argc, char **argv)
                 sectionClosed[CLS_NODE3D] = sectionClosed[CLS_NODE] = compClosed[COMP_MODEL] = true;   // the Collider override in view
                 { int pc = Comp_ByName("Prop"); if (pc >= 0) compClosed[pc] = true; }
             }
-            if (frame == 486) TakeScreenshot(Data_Path("screenshots/editor_shot7.png"));
+            if (frame == 486) Window_Screenshot(Data_Path("screenshots/editor_shot7.png"));
             if (frame == 487)       // the Add Node menu's prefab list
             {
                 sectionClosed[CLS_NODE3D] = sectionClosed[CLS_NODE] = compClosed[COMP_MODEL] = false;
                 { int pc = Comp_ByName("Prop"); if (pc >= 0) compClosed[pc] = false; }
                 OpenPrefabMenu(0x3010, (Vector2){ leftRect.x + 30, leftRect.y + 60 });
             }
-            if (frame == 520) TakeScreenshot(Data_Path("screenshots/editor_shot8.png"));
+            if (frame == 520) Window_Screenshot(Data_Path("screenshots/editor_shot8.png"));
             if (frame == 521)
             {
                 UI_ClosePopup();
@@ -412,7 +412,7 @@ int main(int argc, char **argv)
             if (frame == 560 || frame == 600 || frame == 640)
             {
                 TraceLog(LOG_WARNING, "SHOT: width %d ribbon step %d scroll max %.0f", GetScreenWidth(), rbLevel, rbLevelW[2] - GetScreenWidth());
-                TakeScreenshot(frame == 560 ? Data_Path("screenshots/editor_shot9.png") : (frame == 600 ? Data_Path("screenshots/editor_shot10.png") : Data_Path("screenshots/editor_shot11.png")));
+                Window_Screenshot(frame == 560 ? Data_Path("screenshots/editor_shot9.png") : (frame == 600 ? Data_Path("screenshots/editor_shot10.png") : Data_Path("screenshots/editor_shot11.png")));
                 UI_ClosePopup();
             }
             if (frame == 641)       // full width again: a Shape part of a house selected (the Shape inspector)
@@ -429,14 +429,14 @@ int main(int argc, char **argv)
                 tool = TOOL_SELECT; inspScroll = 0; previewHour = 19.5f; leftTab = 0; bottomTab = 0;
                 sectionClosed[CLS_NODE3D] = true;
             }
-            if (frame == 710) TakeScreenshot(Data_Path("screenshots/editor_shot12.png"));
+            if (frame == 710) Window_Screenshot(Data_Path("screenshots/editor_shot12.png"));
             if (frame == 711)       // a street lamp's Light part at night (the Light inspector)
             {
                 int l = ShotFind("Light");
                 if (l >= 0) { Select(Scene_Get(l)->parent); FocusSelection(); Select(l); ec.pitch = 0.25f; }
                 previewHour = 22.0f;
             }
-            if (frame == 770) TakeScreenshot(Data_Path("screenshots/editor_shot13.png"));
+            if (frame == 770) Window_Screenshot(Data_Path("screenshots/editor_shot13.png"));
             if (frame == 771)       // a flower patch: a ProceduralMesh node and its script parameters
             {
                 int f = -1;             // the lowest patch: near the road, not in the snow
@@ -449,7 +449,7 @@ int main(int argc, char **argv)
                 previewHour = 14.0f; inspScroll = 0;
                 sectionClosed[CLS_NODE3D] = true;
             }
-            if (frame == 830) TakeScreenshot(Data_Path("screenshots/editor_shot14.png"));
+            if (frame == 830) Window_Screenshot(Data_Path("screenshots/editor_shot14.png"));
             if (frame == 831)       // collision: a house with its collider's wireframe and the Collider section
             {
                 int h = ShotFind("House1");
@@ -457,7 +457,7 @@ int main(int argc, char **argv)
                 tool = TOOL_SELECT; previewHour = 11.0f; inspScroll = 1e6f;
                 sectionClosed[CLS_NODE3D] = true;
             }
-            if (frame == 890) TakeScreenshot(Data_Path("screenshots/editor_shot15.png"));
+            if (frame == 890) Window_Screenshot(Data_Path("screenshots/editor_shot15.png"));
             if (frame == 891)       // tabs: the crate prefab open as a scene of its own
             {
                 int c = ShotFind("Crate1");
@@ -466,7 +466,7 @@ int main(int argc, char **argv)
                 OpenDoc("prefabs/crate.prefab", DOC_PREFAB);
             }
             if (frame == 893) { TraceLog(LOG_WARNING, "SHOT: tabs %d, active %s, root %s", docCount, docs[curDoc].rel, Scene_Get(Scene_Root()) ? Scene_Get(Scene_Root())->name : "?"); Select(Scene_Root()); }
-            if (frame == 950) TakeScreenshot(Data_Path("screenshots/editor_shot16.png"));
+            if (frame == 950) Window_Screenshot(Data_Path("screenshots/editor_shot16.png"));
             // a change saved in the prefab tab reaches the scene's instances (the file is put back after)
             static char *shotCrate = NULL;
             if (frame == 951)
@@ -495,9 +495,9 @@ int main(int argc, char **argv)
                 if (u) UiDoc_Select(UiLayout_Find(&u->lay, "Resume"));
                 TraceLog(LOG_WARNING, "SHOT: UI tab %s, %d widgets, selected %s", docs[curDoc].rel, u ? u->lay.widgetCount : -1, u && u->sel >= 0 ? u->lay.widgets[u->sel].name : "-");
             }
-            if (frame == 1210) TakeScreenshot(Data_Path("screenshots/editor_shot17.png"));
+            if (frame == 1210) Window_Screenshot(Data_Path("screenshots/editor_shot17.png"));
             if (frame == 1211) UiDoc_SetPreview(true);
-            if (frame == 1260) TakeScreenshot(Data_Path("screenshots/editor_shot18.png"));
+            if (frame == 1260) Window_Screenshot(Data_Path("screenshots/editor_shot18.png"));
             if (frame == 1261)      // a template, undone and redone
             {
                 UiDoc_SetPreview(false);
@@ -512,7 +512,7 @@ int main(int argc, char **argv)
                 UiDoc_Redo();
                 TraceLog(LOG_WARNING, "SHOT: UI widgets %d, with a health bar %d, undone %d, redone %d, unsaved %d", n0, n1, n2, u ? u->lay.widgetCount : -1, dirty);
             }
-            if (frame == 1300) TakeScreenshot(Data_Path("screenshots/editor_shot19.png"));
+            if (frame == 1300) Window_Screenshot(Data_Path("screenshots/editor_shot19.png"));
             if (frame == 1301)      // the Assets dock: the prefabs folder, the crate selected; a model placed from it
             {
                 ActivateDoc(0);
@@ -528,7 +528,7 @@ int main(int argc, char **argv)
                 TraceLog(LOG_WARNING, "SHOT: assets: placed %d, nodes %d -> %d, tab %s", made, n0, n1, docs[curDoc].rel);
                 DoUndo();
             }
-            if (frame == 1360) TakeScreenshot(Data_Path("screenshots/editor_shot20.png"));
+            if (frame == 1360) Window_Screenshot(Data_Path("screenshots/editor_shot20.png"));
             if (frame == 1361)      // the Timeline: a sequence that drives the car, shows the playhead halfway with a key selected
             {
                 int c = ShotFind("Car");
@@ -552,7 +552,7 @@ int main(int argc, char **argv)
             {
                 const Object *car = Scene_Get(ShotFind("Car"));
                 TraceLog(LOG_WARNING, "SHOT: timeline: car at %.2f %.2f, house shown %d", car ? car->pos.x : 0, car ? car->pos.z : 0, Scene_Get(ShotFind("House1")) ? Scene_Get(ShotFind("House1"))->visible : -1);
-                TakeScreenshot(Data_Path("screenshots/editor_shot21.png"));
+                Window_Screenshot(Data_Path("screenshots/editor_shot21.png"));
             }
             if (frame == 1421)
             {
@@ -561,7 +561,16 @@ int main(int argc, char **argv)
                 TraceLog(LOG_WARNING, "SHOT: timeline put back: car at %.2f %.2f, house shown %d, scene unsaved %d", car ? car->pos.x : 0, car ? car->pos.z : 0, Scene_Get(ShotFind("House1")) ? Scene_Get(ShotFind("House1"))->visible : -1, dirty);
                 remove(Data_Path("sequences/_shot.seq"));
             }
-            if (frame == 1422) break;
+            // the Audio tab: the project's buses, a delay added to music (live only, not saved)
+            if (frame == 1422)
+            {
+                bottomTab = 5; bottomH = 330; docksUserSized = true;
+                int music = Audio_BusIndex("music");
+                if (music > 0) { int s = Audio_AddEffect(music, AUDIO_FX_DELAY); Audio_SetEffectParam(music, s, "time", 0.25f); }
+            }
+            if (frame == 1440) Window_Screenshot(Data_Path("screenshots/editor_shot22.png"));
+            if (frame == 1441) { int music = Audio_BusIndex("music"); for (int s = 0; s < AUDIO_MAX_EFFECTS; s++) if (Audio_EffectType(music, s) == AUDIO_FX_DELAY) Audio_RemoveEffect(music, s); }
+            if (frame == 1442) break;
         }
     }
 

@@ -178,12 +178,14 @@ bool Project_Load(const char *dir)
     Path_Normalize(d, abs, sizeof(abs));
     snprintf(project.name, sizeof(project.name), "%s", GetFileName(abs));
     Input_ClearActions();
+    Audio_ClearBusDefs();
+    Audio_ResetBuses();
     if (!DirectoryExists(d)) { TraceLog(LOG_WARNING, "PROJECT: folder '%s' not found", d); return false; }
 
     char *text = LoadFileText(Data_Path(PROJECT_FILE));
     if (!text) return true;          // a folder without project.ini: defaults
     project.hasFile = true;
-    int section = 0;            // 0: main, 1: [input], 2: [layers]
+    int section = 0;            // 0: main, 1: [input], 2: [layers], 3: [audio]
     int line = 0;
     for (char *s = text; s && *s; )
     {
@@ -198,7 +200,7 @@ bool Project_Load(const char *dir)
             char *close = strchr(t, ']');
             if (close) *close = 0;
             const char *name = Trim(t + 1);
-            section = strcmp(name, "input") == 0 ? 1 : strcmp(name, "layers") == 0 ? 2 : -1;
+            section = strcmp(name, "input") == 0 ? 1 : strcmp(name, "layers") == 0 ? 2 : strcmp(name, "audio") == 0 ? 3 : -1;
             if (section < 0) TraceLog(LOG_WARNING, "PROJECT: %s line %d: unknown section [%s]", PROJECT_FILE, line, Trim(t + 1));
         }
         else if (t[0])
@@ -209,7 +211,8 @@ bool Project_Load(const char *dir)
             {
                 *eq = 0;
                 char *key = Trim(t), *value = Trim(eq + 1);
-                if (section == 2) SetLayer(key, value, line);
+                if (section == 3) Audio_DefineBus(key, value);
+                else if (section == 2) SetLayer(key, value, line);
                 else if (section == 1) { if (!Input_Bind(key, value)) TraceLog(LOG_WARNING, "PROJECT: %s line %d: bad binding in '%s'", PROJECT_FILE, line, value); }
                 else if (section == 0) SetValue(key, value, line);
             }
@@ -218,6 +221,7 @@ bool Project_Load(const char *dir)
     }
     UnloadFileText(text);
     ResolveLayerLists();
+    Audio_ResetBuses();
     if (project.windowWidth < 160) project.windowWidth = 160;
     if (project.windowHeight < 120) project.windowHeight = 120;
     TraceLog(LOG_INFO, "PROJECT: '%s' in %s (%d input actions)", project.name, project.dir, Input_ActionCount());

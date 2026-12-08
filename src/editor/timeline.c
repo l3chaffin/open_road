@@ -45,7 +45,7 @@ static int animActors[SEQ_MAX_TRACKS], animActorCount;
 static char listNames[MAX_LIST][OBJ_NAME];
 static const char *listPtrs[MAX_LIST];
 static int listCount, listKind;
-enum { LIST_NONE, LIST_CLIP, LIST_CAMERA, LIST_PROP };
+enum { LIST_NONE, LIST_CLIP, LIST_CAMERA, LIST_PROP, LIST_BUS };
 
 static const Color trackColors[SEQ_TRACK_TYPES] = {
     { 78, 150, 240, 255 }, { 128, 200, 84, 255 }, { 245, 176, 65, 255 }, { 92, 206, 196, 255 },
@@ -512,6 +512,10 @@ static void OpenList(int kind, Rectangle at, int actor)
         for (int i = 0; i < Scene_Capacity() && listCount < MAX_LIST; i++)
         { const Object *o = Scene_Get(i); if (o && CAMERA_RIG_DATA(o)) snprintf(listNames[listCount++], OBJ_NAME, "%s", o->name); }
     }
+    else if (kind == LIST_BUS)
+    {
+        for (int b = 0; b < Audio_BusCount() && listCount < MAX_LIST; b++) snprintf(listNames[listCount++], OBJ_NAME, "%s", Audio_BusName(b));
+    }
     else if (kind == LIST_PROP)
     {
         const Object *o = Scene_Get(actor);
@@ -539,6 +543,7 @@ static void ListResult(void)
     if (r < 0 || r >= listCount || selTrack < 0 || selTrack >= seq->trackCount) return;
     SeqTrack *t = &seq->tracks[selTrack];
     if (listKind == LIST_PROP) { snprintf(t->prop, OBJ_NAME, "%s", listNames[r]); for (int k = 0; k < t->keyCount; k++) ReadProp(Seq_FindNode(t->role), t->prop, t->keys[k].value, NULL); }
+    else if (listKind == LIST_BUS && selKey >= 0 && selKey < t->keyCount) snprintf(t->keys[selKey].arg, OBJ_NAME, "%s", r == 0 ? "" : listNames[r]);
     else if (selKey >= 0 && selKey < t->keyCount) snprintf(t->keys[selKey].text, OBJ_NAME, "%s", listNames[r]);
     Changed();
 }
@@ -629,6 +634,7 @@ static void KeyInspector(SeqTrack *t, SeqKey *k)
             IText(0x740, "File", k->text, "sounds/....wav");
             IFloat(0x741, "Volume", &k->volume, 0.05f, 0, 4);
             IFloat(0x742, "Range", &k->duration, 0.5f, 0, 500);
+            IList(0x744, "Bus", k->arg, LIST_BUS, -1, "master");
             UI_TextIn(t->role[0] ? "Range 0: heard everywhere" : "No actor: heard everywhere", (Rectangle){ ix, iy, iw, 18 }, 12, COL_DIM, 0);
             iy += 20;
             break;
@@ -721,27 +727,35 @@ static void SequenceInspector(void)
     }
 }
 
+static void Tip(Rectangle r, const char *text) { if (UI_Hover(r)) Tooltip(text, (Vector2){ r.x, r.y + r.height + 4 }); }
+
 static void Toolbar(Rectangle bar)
 {
     float x = bar.x + 6, y = bar.y + 3, h = bar.height - 6;
     if (UI_Button(UID(0x7A, 1), (Rectangle){ x, y, 46, h }, "New", false)) AskName(NAME_SEQ, -1, "cutscene");
+    Tip((Rectangle){ x, y, 46, h }, "A new sequence file in sequences/");
     x += 50;
     if (UI_Button(UID(0x7A, 2), (Rectangle){ x, y, 46, h }, "Save", seqDirty)) Timeline_Save();
+    Tip((Rectangle){ x, y, 46, h }, "Save the sequence (Ctrl+S with the mouse over the Timeline)");
     x += 54;
     UI_TextIn(TextFormat("%s%s", GetFileName(seqRel), seqDirty ? " *" : ""), (Rectangle){ x, y, 120, h }, 14, COL_TEXT, 0);
     x += 124;
     if (UI_Button(UID(0x7A, 3), (Rectangle){ x, y, 28, h }, "|<", false)) { playhead = 0; poseDirty = true; }
+    Tip((Rectangle){ x, y, 28, h }, "Back to the start");
     x += 30;
     if (UI_Button(UID(0x7A, 4), (Rectangle){ x, y, 52, h }, tlPlaying ? "Pause" : "Play", tlPlaying))
     { tlPlaying = !tlPlaying; if (tlPlaying && playhead >= seq->length - 1e-4f) playhead = 0; }
     x += 54;
     if (UI_Button(UID(0x7A, 5), (Rectangle){ x, y, 46, h }, "Loop", loopPlay)) loopPlay = !loopPlay;
+    Tip((Rectangle){ x, y, 46, h }, "Play it again from the start when it ends (here only, not in the game)");
     x += 52;
     UI_TextIn(TextFormat("%.2f / %.2f s", playhead, seq->length), (Rectangle){ x, y, 100, h }, 14, COL_ACCENT, 0);
     x += 102;
     if (UI_Button(UID(0x7A, 6), (Rectangle){ x, y, 70, h }, "Preview", preview)) preview = !preview;
+    Tip((Rectangle){ x, y, 70, h }, "Pose the scene at the playhead (put back on save, play or closing the tab)");
     x += 72;
     if (UI_Button(UID(0x7A, 7), (Rectangle){ x, y, 92, h }, "Camera view", lookThrough)) lookThrough = !lookThrough;
+    Tip((Rectangle){ x, y, 92, h }, "Look through the sequence's camera track in the viewport");
 }
 
 // Above the track names: add a track, key the selection
@@ -754,8 +768,11 @@ static void TrackButtons(Rectangle r)
         for (int i = 0; i < SEQ_TRACK_TYPES; i++) items[i] = Seq_TrackLabels[i];
         UI_OpenMenu(UID(0x7A, 0x901), (Vector2){ r.x + 2, r.y + r.height + 2 }, items, SEQ_TRACK_TYPES);
     }
-    if (UI_Button(UID(0x7A, 9), (Rectangle){ r.x + 82, r.y + 1, 56, h }, "Key", false)) KeyNow();
+    Tip((Rectangle){ r.x + 2, r.y + 1, 76, h }, "Add a track (the selected node is its actor)");
+    if (UI_Button(UID(0x7A, 9), (Rectangle){ r.x + 82, r.y + 1, 56, h }, "+ Key", false)) KeyNow();
+    Tip((Rectangle){ r.x + 82, r.y + 1, 56, h }, "Add a key to the selected track at the playhead");
     if (UI_Button(UID(0x7A, 10), (Rectangle){ r.x + 142, r.y + 1, r.width - 146, h }, "Fit", false)) fitPending = true;
+    Tip((Rectangle){ r.x + 142, r.y + 1, r.width - 146, h }, "Zoom to show the whole sequence");
     int add = UI_MenuResult(UID(0x7A, 0x901));
     if (add >= 0) AddTrack(add);
 }
@@ -829,8 +846,14 @@ void DrawTimeline(Rectangle r)
         DrawRectangleRec((Rectangle){ head.x, head.y + 3, 4, head.height - 6 }, trackColors[t->type]);
         UI_TextIn(TrackTitle(t), (Rectangle){ head.x + 10, head.y, head.width - 70, head.height }, 14, t->muted ? COL_DIM : COL_TEXT, 0);
         UI_TextIn(Seq_TrackLabels[t->type], (Rectangle){ head.x + head.width - 92, head.y, 64, head.height }, 12, COL_DIM, 2);
-        if (UI_Button(UID(0x7A, 0x100 + i), (Rectangle){ head.x + head.width - 24, head.y + 3, 20, head.height - 6 }, "M", t->muted)) { t->muted = !t->muted; Changed(); }
-        if (t->role[0] && t->type != SEQ_CAMERA && Seq_FindNode(t->role) < 0) DrawCircle((int)(head.x + head.width - 32), (int)(head.y + head.height/2), 3, LOG_WARN_C);
+        Rectangle muteBtn = { head.x + head.width - 24, head.y + 3, 20, head.height - 6 };
+        if (UI_Button(UID(0x7A, 0x100 + i), muteBtn, "M", t->muted)) { t->muted = !t->muted; Changed(); }
+        Tip(muteBtn, t->muted ? "Muted: the track does nothing (click to turn it on)" : "Mute the track");
+        if (t->role[0] && t->type != SEQ_CAMERA && Seq_FindNode(t->role) < 0)
+        {
+            DrawCircle((int)(head.x + head.width - 32), (int)(head.y + head.height/2), 3, LOG_WARN_C);
+            Tip((Rectangle){ head.x + head.width - 38, head.y, 12, head.height }, TextFormat("No node named '%s' in this scene", t->role));
+        }
         if (i % 2) DrawRectangleRec(row, Fade(WHITE, 0.02f));
         if (selected) DrawRectangleRec(row, Fade(COL_ACCENT, 0.06f));
         DrawLineV((Vector2){ row.x, row.y + row.height }, (Vector2){ row.x + row.width, row.y + row.height }, COL_BORDER);
