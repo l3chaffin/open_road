@@ -13,6 +13,8 @@
 
 int main(int argc, char **argv)
 {
+    Log_Start("player");        // logs/player.log next to the executable
+    Crash_Install(true);        // a crash writes logs/crash-player-*.txt and .dmp, then says so in a message box
     Pack_MountGame();           // an exported game: its data is packed in the executable or in game.pak
     if (!Project_LoadFromArgs(argc, argv)) TraceLog(LOG_WARNING, "PLAYER: project folder '%s' not found", Data_Dir());
     const Project *pj = Project_Get();

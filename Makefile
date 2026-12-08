@@ -26,7 +26,7 @@ PROJECT_ARG := $(if $(PROJECT),--project "$(PROJECT)")
 CC      := gcc
 CFLAGS  := -Wall -Wextra -std=c99 -O2 -I$(RAYLIB_PATH) -Isrc/engine
 LDFLAGS := -L$(RAYLIB_PATH)
-LDLIBS  := -lraylib -lopengl32 -lgdi32 -lwinmm
+LDLIBS  := -lraylib -lopengl32 -lgdi32 -lwinmm -ldbghelp
 
 LUA_DIR    := third_party/lua/src
 LUA_SRC    := $(filter-out $(LUA_DIR)/lua.c $(LUA_DIR)/luac.c, $(wildcard $(LUA_DIR)/*.c))
@@ -131,7 +131,7 @@ build/make_models.exe: tools/make_models.c | build/engine
 # Tests (tests/): each is a small program that returns non-zero when a check fails.
 # They run in build/tests/run, on a fresh copy of game_files/models, scripts and prefabs,
 # so they never change the real game_files. Run some of them with: make test TESTS="prefab docs"
-TESTS       ?= model anim particles cull render instance pbr material probes comp scene prefab format script tasks debug play lamp proc collision drive world project audio audiobus physics character nav sequence save ui pack memory docs
+TESTS       ?= model anim particles cull render instance pbr material probes comp scene prefab format script tasks debug play lamp proc collision drive world project audio audiobus physics character nav sequence save ui pack crash memory docs
 TEST_DIR    := build/tests
 TEST_CFLAGS := $(CFLAGS) -I$(LUA_DIR) -Itests -Itests/docs
 TEST_EXE    := $(patsubst %,$(TEST_DIR)/%_test.exe,$(filter-out docs,$(TESTS)))

@@ -17,3 +17,6 @@ export/
 CLAUDE.local.md
 game_files/saves/
 game_files/main.scene
+
+# Logs and crash reports
+logs/

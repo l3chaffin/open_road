@@ -92,6 +92,22 @@ const char *Format_Name(FileFormat f);           // "scene", "material", ...
 bool Format_Readable(FileFormat f, int version, const char *path, char *err, int errSize);
 
 // ----------------------------------------------------------------------------
+// Log file and crash reports (log.c, crash.c)
+//   Log_Start(name) sends every TraceLog line (raylib's, the engine's, Lua errors) to the console and
+//   to logs/<name>.log in the executable's folder; the previous run's file is kept as
+//   <name>.prev.log. The newest lines are also kept in memory for crash reports.
+//   Crash_Install: a crash (access violation, stack overflow, abort or a failed assert, on any
+//   thread) or a LOG_FATAL message writes logs/crash-<name>-<date>-<time>.txt (the reason, the
+//   stack as module+offset, the last log lines) and, for a crash, a .dmp minidump for a debugger;
+//   with showDialog a message box then names the report. Call both first thing in main.
+// ----------------------------------------------------------------------------
+void Log_Start(const char *name);                // name: "player", "editor"...
+const char *Log_FilePath(void);                  // the log file, "" before Log_Start
+int Log_Recent(char *out, int size);             // the newest lines (whole lines, oldest first); returns the length
+void Crash_Install(bool showDialog);
+const char *Crash_LastReport(void);              // the report this run wrote (a LOG_FATAL's), "" if none
+
+// ----------------------------------------------------------------------------
 // Data packs (pack.c): a project's data files in one file, for publishing a game
 //   An exported game is the player executable with the project's files packed, either appended to the
 //   executable or in PACK_FILE next to it. While a pack is mounted, everything raylib loads through

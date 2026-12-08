@@ -186,6 +186,8 @@ static int ShotFind(const char *name)
 
 int main(int argc, char **argv)
 {
+    Log_Start("editor");        // logs/editor.log next to the executable
+    Crash_Install(true);
     bool projectOk = Project_LoadFromArgs(argc, argv);   // also makes the executable's folder current
     bool newProject = false;        // made by the Projects dialog: its main scene is saved at once
     for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--new-project") == 0) newProject = true;
