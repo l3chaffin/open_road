@@ -44,7 +44,7 @@ int main(void)
     const ModelRes *r = Res_Model("models/robot.glb");
     CHECK(r->ok && r->skin, "robot.glb loads with a skeleton");
     if (!r->skin) return Test_Close("anim_test");
-    CHECK(r->skin->boneCount == 11, "11 bones (%d)", r->skin->boneCount);
+    CHECK(r->skin->boneCount == 13, "13 bones (%d)", r->skin->boneCount);
     CHECK(r->skin->clipCount == 4, "4 clips (%d)", r->skin->clipCount);
     CHECK(Anim_ClipIndex(r, "walk") == 1 && Anim_ClipIndex(r, "nope") == -1, "clips by name");
     CHECK(Near(r->skin->clips[Anim_ClipIndex(r, "idle")].duration, 2.0f, 0.02f), "idle lasts 2 s (%.3f)", r->skin->clips[0].duration);
@@ -136,7 +136,7 @@ int main(void)
     CHECK(Vector3Distance(hand, bp) < 0.01f && bp.y > 1.8f, "the attached node follows the bone (%.2f %.2f %.2f)", bp.x, bp.y, bp.z);
     char choices[16][OBJ_NAME];
     int nc = Comp_Info(COMP_BONE_ATTACH)->choices(Scene_Get(box), ba, "bone", choices, 16);
-    CHECK(nc == 11 && strcmp(choices[0], "hips") == 0, "bone choices from the parent's model (%d)", nc);
+    CHECK(nc == 13 && strcmp(choices[0], "hips") == 0, "bone choices from the parent's model (%d)", nc);
     nc = Comp_Info(COMP_ANIMATOR)->choices(o, ad, "clip", choices, 16);
     CHECK(nc == 4 && strcmp(choices[2], "wave") == 0, "clip choices (%d)", nc);
     snprintf(ba->bone, OBJ_NAME, "nope");
@@ -172,7 +172,7 @@ int main(void)
         "  local n = self.node\n"
         "  assert(anim.is_playing(n), 'autoplay')\n"
         "  assert(anim.clip(n) == 'walk', 'clip ' .. tostring(anim.clip(n)))\n"
-        "  assert(#anim.clips(n) == 4 and #anim.bones(n) == 11, 'lists')\n"
+        "  assert(#anim.clips(n) == 4 and #anim.bones(n) == 13, 'lists')\n"
         "  assert(math.abs(anim.length(n, 'wave') - 1.6) < 0.02, 'length')\n"
         "  assert(anim.length(n, 'nope') == nil, 'length of an unknown clip')\n"
         "  assert(anim.bone_position(n, 'head').y > 1.4, 'bone position')\n"

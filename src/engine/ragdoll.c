@@ -572,6 +572,34 @@ static void Classify(const Skel *k, int bone[RP_COUNT])
     }
 }
 
+bool Skel_Legs(int id, const char *legL, const char *legR, const char *hips, int *pelvis, int thigh[2], int shin[2], int foot[2])
+{
+    Skel k;
+    *pelvis = -1;
+    for (int s = 0; s < 2; s++) thigh[s] = shin[s] = foot[s] = -1;
+    if (!SkelOpen(&k, id)) return false;
+    const ModelRes *r = Anim_Model(id);
+    int bone[RP_COUNT];
+    Classify(&k, bone);
+    bool ok = true;
+    for (int s = 0; s < 2; s++)
+    {
+        const char *name = s == 0 ? legL : legR;
+        int t = name && name[0] ? Anim_BoneIndex(r, name) : bone[RP_THIGH_L + 3*s];
+        int sh = t >= 0 ? MainChild(&k, t) : -1;
+        if (sh >= 0 && Helper(k.norm[sh])) sh = -1;
+        int f = sh >= 0 ? MainChild(&k, sh) : -1;
+        if (f >= 0 && Helper(k.norm[f])) f = -1;
+        thigh[s] = t; shin[s] = sh; foot[s] = f;
+        if (t < 0 || sh < 0) ok = false;
+    }
+    if (ok && (thigh[0] == thigh[1] || IsAncestorBone(&k, thigh[0], thigh[1]) || IsAncestorBone(&k, thigh[1], thigh[0]))) ok = false;
+    int p = hips && hips[0] ? Anim_BoneIndex(r, hips) : bone[RP_PELVIS];
+    if (ok && p >= 0 && IsAncestorBone(&k, p, thigh[0]) && IsAncestorBone(&k, p, thigh[1])) *pelvis = p;
+    SkelClose(&k);
+    return ok;
+}
+
 // Up (pelvis to head), the character's left and forward, in the node's space
 static void Basis(const Skel *k, const int bone[RP_COUNT], Vector3 *up, Vector3 *left, Vector3 *fwd)
 {

@@ -47,6 +47,8 @@ typedef struct AnimState {
     Transform *drv;             // boneCount: the driven pose (a ragdoll), model space; NULL until set
     unsigned char *drvMask;     // per bone: 1 if driven
     float drvWeight;            // 0: the animation alone, 1: the driven bones alone
+    AnimFootIK *ik;             // foot IK over the pose (foot_ik.c), NULL: none
+    Transform *base;            // boneCount: the model-space pose before foot IK (with ik)
 } AnimState;
 
 static AnimState *states[MAX_OBJECTS];
@@ -65,6 +67,7 @@ static void FreeState(int id)
     free(st->order); free(st->work);
     for (int l = 0; l < ANIM_LAYERS; l++) free(st->layers[l].mask);
     free(st->drv); free(st->drvMask);
+    free(st->ik); free(st->base);
     free(st);
     states[id] = NULL;
     stateCount--;
@@ -246,6 +249,87 @@ static int RootMode(int id)
     return ad ? ad->rootMotion % ROOT_MOTION_COUNT : ROOT_MOTION_OFF;
 }
 
+// ----------------------------------------------------------------------------
+// Foot IK (the FootIK component, foot_ik.c, sets the targets)
+// ----------------------------------------------------------------------------
+static Vector3 Dir(Matrix m, Vector3 v) { return (Vector3){ m.m0*v.x + m.m4*v.y + m.m8*v.z, m.m1*v.x + m.m5*v.y + m.m9*v.z, m.m2*v.x + m.m6*v.y + m.m10*v.z }; }
+
+static bool Below(const ModelSkin *s, int b, int root)
+{
+    for (int d = 0; b >= 0 && b < s->boneCount && d <= s->boneCount; b = s->bones[b].parent, d++) if (b == root) return true;
+    return false;
+}
+
+// Turns bone root and everything below it by q about pivot (all in model space)
+static void TurnBelow(const ModelSkin *s, Transform *model, int root, Vector3 pivot, Quaternion q)
+{
+    for (int b = 0; b < s->boneCount; b++)
+    {
+        if (!Below(s, b, root)) continue;
+        model[b].translation = Vector3Add(pivot, Vector3RotateByQuaternion(Vector3Subtract(model[b].translation, pivot), q));
+        model[b].rotation = QuaternionNormalize(QuaternionMultiply(q, model[b].rotation));
+    }
+}
+
+// The leg's ankle: its foot bone, or its end point moving with the knee bone
+static Vector3 LegEnd(const ModelSkin *s, const Transform *model, const AnimLegIK *L)
+{
+    (void)s;
+    if (L->foot >= 0) return model[L->foot].translation;
+    return Vector3Transform(L->end, Transform_ToMatrix(model[L->knee]));     // end is in the knee bone's frame
+}
+
+static bool LegOk(const ModelSkin *s, const AnimLegIK *L)
+{
+    int nb = s->boneCount;
+    return L->hip >= 0 && L->hip < nb && L->knee >= 0 && L->knee < nb && L->foot < nb && Below(s, L->knee, L->hip) && (L->foot < 0 || Below(s, L->foot, L->knee));
+}
+
+// Two bones: the knee bends until hip-to-ankle is as long as hip-to-target, then the leg swings
+// onto the target. The foot keeps its animated rotation, turned from up to the ground's normal.
+static void SolveLeg(const ModelSkin *s, Transform *model, const Transform *base, const AnimLegIK *L, Matrix toModel)
+{
+    Vector3 t = Vector3Add(LegEnd(s, base, L), Dir(toModel, L->offset));
+    Vector3 a = model[L->hip].translation, b = model[L->knee].translation, c = LegEnd(s, model, L);
+    float lab = Vector3Distance(a, b), lbc = Vector3Distance(b, c);
+    if (lab > 1e-5f && lbc > 1e-5f)
+    {
+        float lat = Clamp(Vector3Distance(a, t), fabsf(lab - lbc) + 1e-4f, (lab + lbc)*0.9999f);
+        float want = acosf(Clamp((lab*lab + lbc*lbc - lat*lat)/(2*lab*lbc), -1, 1));
+        Vector3 u = Vector3Subtract(a, b), v = Vector3Subtract(c, b);
+        float now = Vector3Angle(u, v);
+        Vector3 n = Vector3CrossProduct(u, v);
+        // A straight leg has no bend plane: the knee goes forward (the model's +Z)
+        if (Vector3Length(n) < 1e-4f*lab*lbc) n = Vector3CrossProduct(Vector3Normalize(Dir(MatrixInvert(s->xf), (Vector3){ 0, 0, 1 })), u);
+        if (Vector3Length(n) > 1e-9f && fabsf(want - now) > 1e-6f) TurnBelow(s, model, L->knee, b, QuaternionFromAxisAngle(Vector3Normalize(n), want - now));
+        Vector3 ac = Vector3Subtract(LegEnd(s, model, L), a), at = Vector3Subtract(t, a);
+        if (Vector3Length(ac) > 1e-6f && Vector3Length(at) > 1e-6f && Vector3DotProduct(Vector3Normalize(ac), Vector3Normalize(at)) > -0.9999f)
+            TurnBelow(s, model, L->hip, a, QuaternionFromVector3ToVector3(Vector3Normalize(ac), Vector3Normalize(at)));
+    }
+    if (L->foot < 0) return;
+    Quaternion tilt = QuaternionIdentity();
+    if (Vector3LengthSqr(L->normal) > 1e-8f)
+    {
+        Vector3 up = Vector3Normalize(Dir(toModel, (Vector3){ 0, 1, 0 })), nm = Vector3Normalize(Dir(toModel, L->normal));
+        if (Vector3DotProduct(up, nm) > -0.99f) tilt = QuaternionFromVector3ToVector3(up, nm);
+    }
+    Quaternion want = QuaternionMultiply(tilt, base[L->foot].rotation);
+    TurnBelow(s, model, L->foot, model[L->foot].translation, QuaternionMultiply(want, QuaternionInvert(model[L->foot].rotation)));
+}
+
+static void ApplyFootIK(AnimState *st, Transform *model)
+{
+    const ModelSkin *s = st->res->skin;
+    const AnimFootIK *ik = st->ik;
+    Matrix toModel = MatrixInvert(MatrixMultiply(s->xf, Scene_World(st->id)));
+    if (ik->pelvis >= 0 && ik->pelvis < s->boneCount && Vector3LengthSqr(ik->pelvisOffset) > 0)
+    {
+        Vector3 d = Dir(toModel, ik->pelvisOffset);
+        for (int b = 0; b < s->boneCount; b++) if (Below(s, b, ik->pelvis)) model[b].translation = Vector3Add(model[b].translation, d);
+    }
+    for (int i = 0; i < ik->legCount && i < 2; i++) if (LegOk(s, &ik->leg[i])) SolveLeg(s, model, st->base, &ik->leg[i], toModel);
+}
+
 static void UpdatePose(AnimState *st)
 {
     if (!st->poseDirty) return;
@@ -256,7 +340,7 @@ static void UpdatePose(AnimState *st)
     bool layered = LayersOn(st);
     bool driven = st->drv && st->drvWeight > 0;
     Transform *model = st->work, *local = st->work + nb, *lay = st->work + 2*nb;
-    if ((st->clip < 0 && !layered && !driven) || (!session && st->id == restPreview))
+    if ((st->clip < 0 && !layered && !driven && !st->ik) || (!session && st->id == restPreview))
     {
         for (int b = 0; b < nb; b++) { st->pose[b] = s->bind[b]; st->skinMat[b] = MatrixMultiply(MatrixMultiply(s->invBind[b], st->pose[b]), s->xf); }
         st->poseDirty = false;
@@ -299,6 +383,12 @@ static void UpdatePose(AnimState *st)
             int b = st->order[k], p = s->bones[b].parent;
             model[b] = p < 0 || p >= nb ? local[b] : FromLocal(model[p], local[b]);
         }
+    }
+    // Foot IK: on the animated pose, under a ragdoll's driven pose (a limp ragdoll's legs win)
+    if (st->ik && st->base)
+    {
+        memcpy(st->base, model, sizeof(Transform)*nb);
+        ApplyFootIK(st, model);
     }
     // A driven pose (a ragdoll): driven bones go to it, blended by weight; the others keep their
     // animated pose relative to their parent, so they follow the nearest driven bone above them
@@ -486,6 +576,44 @@ void Anim_SetDrivenPose(int id, const int *bones, const Matrix *local, int count
     }
     st->drvWeight = Clamp(weight, 0, 1);
     st->poseDirty = true;
+}
+
+void Anim_SetFootIK(int id, const AnimFootIK *ik)
+{
+    AnimState *st = ik ? State(id) : (id >= 0 && id < MAX_OBJECTS ? states[id] : NULL);
+    if (!st) return;
+    if (!ik)
+    {
+        if (!st->ik) return;
+        free(st->ik); free(st->base);
+        st->ik = NULL; st->base = NULL;
+        st->poseDirty = true;
+        return;
+    }
+    if (!st->ik)
+    {
+        int nb = st->res->skin->boneCount;
+        st->ik = (AnimFootIK *)malloc(sizeof(AnimFootIK));
+        st->base = (Transform *)calloc(nb > 0 ? nb : 1, sizeof(Transform));
+        if (!st->ik || !st->base) { free(st->ik); free(st->base); st->ik = NULL; st->base = NULL; return; }
+    }
+    *st->ik = *ik;
+    st->poseDirty = true;
+}
+
+bool Anim_HasFootIK(int id) { return id >= 0 && id < MAX_OBJECTS && states[id] && states[id]->ik; }
+
+bool Anim_AnimatedPoint(int id, int bone, Vector3 local, Vector3 *world)
+{
+    AnimState *st = State(id);
+    if (!st || bone < 0 || bone >= st->res->skin->boneCount) return false;
+    UpdatePose(st);
+    const ModelSkin *s = st->res->skin;
+    // local is in the bone's frame: its pose takes it to the skin's space, then the file's transform and the node's
+    Matrix pose = st->ik && st->base ? Transform_ToMatrix(st->base[bone]) : st->pose[bone];
+    Vector3 p = Vector3Transform(local, pose);
+    *world = Vector3Transform(Vector3Transform(p, s->xf), Scene_World(id));
+    return true;
 }
 
 void Anim_SetRestPreview(int id)
@@ -1060,6 +1188,19 @@ static int LAnimLayerClip(lua_State *S)
 static int LAnimLayerTime(lua_State *S) { lua_pushnumber(S, Anim_LayerTime(Script_ToNode(S, 1), LayerArg(S, 2))); return 1; }
 static int LAnimLayerWeight(lua_State *S) { lua_pushnumber(S, Anim_LayerWeight(Script_ToNode(S, 1), LayerArg(S, 2))); return 1; }
 static int LAnimRootMotion(lua_State *S) { Script_PushVec3(S, Anim_RootMotion(Script_ToNode(S, 1))); return 1; }
+static int LAnimFoot(lua_State *S)           // anim.foot(node, "left" | "right"): offset, grounded; nil without foot IK
+{
+    int id = Script_ToNode(S, 1);
+    static const char *const sides[] = { "left", "right", NULL };
+    int side = luaL_checkoption(S, 2, NULL, sides);
+    float off;
+    bool ground;
+    if (!FootIK_Foot(id, side, &off, &ground)) { lua_pushnil(S); return 1; }
+    lua_pushnumber(S, off);
+    lua_pushboolean(S, ground);
+    return 2;
+}
+static int LAnimHips(lua_State *S) { lua_pushnumber(S, FootIK_Hips(Script_ToNode(S, 1))); return 1; }
 
 // anim.machine(node, def): a state machine over anim.play, run by a task of the calling script.
 //   def.start: the first state; def.fade: default crossfade; def.params: the values conditions read
@@ -1149,7 +1290,7 @@ void Anim_OpenLua(lua_State *S)
         { "length", LAnimLength }, { "clips", LAnimClips }, { "bones", LAnimBones }, { "bone_position", LAnimBonePosition },
         { "add_event", LAnimAddEvent }, { "clear_events", LAnimClearEvents }, { "play_layer", LAnimPlayLayer }, { "stop_layer", LAnimStopLayer },
         { "set_layer_weight", LAnimSetLayerWeight }, { "layer_clip", LAnimLayerClip }, { "layer_time", LAnimLayerTime },
-        { "layer_weight", LAnimLayerWeight }, { "root_motion", LAnimRootMotion }, { NULL, NULL } };
+        { "layer_weight", LAnimLayerWeight }, { "root_motion", LAnimRootMotion }, { "foot", LAnimFoot }, { "hips_offset", LAnimHips }, { NULL, NULL } };
     luaL_newlib(S, fns);
     lua_pushvalue(S, -1);
     lua_setglobal(S, "anim");

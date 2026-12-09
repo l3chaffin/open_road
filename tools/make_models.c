@@ -1,7 +1,7 @@
 // Writes the sample models in game_files/models as binary glTF (.glb):
 //   windmill.glb  - palette-textured body, material-colored sails on a rotated child node
 //   crate.glb     - vertex-colored wooden crate
-//   robot.glb     - skinned character: 11 bones, clips idle, walk, wave and lunge (root motion)
+//   robot.glb     - skinned character: 13 bones, clips idle, walk, wave and lunge (root motion)
 // Build and run from the project folder with: make models
 // It is also a small, dependency-free reference for writing glTF 2.0 from C.
 #include "raylib.h"
@@ -313,16 +313,17 @@ static void Crate(void)
 
 
 // ----------------------------------------------------------------------------
-// Skinned, animated model: a blocky robot with 11 bones and three clips
+// Skinned, animated model: a blocky robot with 13 bones and four clips
 // ----------------------------------------------------------------------------
 typedef struct Joint { const char *name; int parent; Vector3 head; } Joint;
-enum { J_HIPS, J_SPINE, J_HEAD, J_ARM_L, J_FOREARM_L, J_ARM_R, J_FOREARM_R, J_LEG_L, J_SHIN_L, J_LEG_R, J_SHIN_R, J_COUNT };
+enum { J_HIPS, J_SPINE, J_HEAD, J_ARM_L, J_FOREARM_L, J_ARM_R, J_FOREARM_R, J_LEG_L, J_SHIN_L, J_LEG_R, J_SHIN_R, J_FOOT_L, J_FOOT_R, J_COUNT };
 static const Joint joints[J_COUNT] = {
     { "hips", -1, { 0, 0.95f, 0 } }, { "spine", J_HIPS, { 0, 1.1f, 0 } }, { "head", J_SPINE, { 0, 1.52f, 0 } },
     { "arm_l", J_SPINE, { 0.3f, 1.46f, 0 } }, { "forearm_l", J_ARM_L, { 0.3f, 1.16f, 0 } },
     { "arm_r", J_SPINE, { -0.3f, 1.46f, 0 } }, { "forearm_r", J_ARM_R, { -0.3f, 1.16f, 0 } },
     { "leg_l", J_HIPS, { 0.12f, 0.88f, 0 } }, { "shin_l", J_LEG_L, { 0.12f, 0.48f, 0 } },
     { "leg_r", J_HIPS, { -0.12f, 0.88f, 0 } }, { "shin_r", J_LEG_R, { -0.12f, 0.48f, 0 } },
+    { "foot_l", J_SHIN_L, { 0.12f, 0.08f, 0 } }, { "foot_r", J_SHIN_R, { -0.12f, 0.08f, 0 } },      // ankles (foot IK tilts them)
 };
 
 // One animated property of a joint: rotation (euler degrees, x then y then z) or translation, at key times
@@ -489,10 +490,10 @@ static void Robot(void)
         { { -0.3f, 0.82f, 0 }, { 0.12f, 0.08f, 0.12f }, face, J_FOREARM_R },
         { { 0.12f, 0.68f, 0 }, { 0.15f, 0.42f, 0.15f }, body, J_LEG_L },
         { { 0.12f, 0.27f, 0 }, { 0.13f, 0.42f, 0.13f }, dark, J_SHIN_L },
-        { { 0.12f, 0.04f, 0.04f }, { 0.15f, 0.08f, 0.25f }, dark, J_SHIN_L },     // foot
+        { { 0.12f, 0.04f, 0.04f }, { 0.15f, 0.08f, 0.25f }, dark, J_FOOT_L },     // foot
         { { -0.12f, 0.68f, 0 }, { 0.15f, 0.42f, 0.15f }, body, J_LEG_R },
         { { -0.12f, 0.27f, 0 }, { 0.13f, 0.42f, 0.13f }, dark, J_SHIN_R },
-        { { -0.12f, 0.04f, 0.04f }, { 0.15f, 0.08f, 0.25f }, dark, J_SHIN_R },
+        { { -0.12f, 0.04f, 0.04f }, { 0.15f, 0.08f, 0.25f }, dark, J_FOOT_R },
     };
     for (size_t k = 0; k < sizeof(boxes)/sizeof(boxes[0]); k++)
     {

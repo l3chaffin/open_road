@@ -125,10 +125,10 @@ int main(void)
     Scene_Sync();
     int made = Ragdoll_Build(bot);
     Scene_Sync();
-    CHECK(made == 11, "11 parts for the robot (%d)", made);
+    CHECK(made == 13, "13 parts for the robot (%d)", made);
     int parts[64];
     int np = Ragdoll_Parts(bot, parts, 64);
-    CHECK(np == 11, "listed (%d)", np);
+    CHECK(np == 13, "listed (%d)", np);
     int pelvis = Part(bot, "hips"), spine = Part(bot, "spine"), head = Part(bot, "head");
     int uarmL = Part(bot, "arm_l"), farmL = Part(bot, "forearm_l"), uarmR = Part(bot, "arm_r"), farmR = Part(bot, "forearm_r");
     int thighL = Part(bot, "leg_l"), shinL = Part(bot, "shin_l"), shinR = Part(bot, "shin_r");
@@ -200,7 +200,7 @@ int main(void)
     Ragdoll_Build(bot2);                                      // the same part names as Bot's
     Begin();
     Run(30);
-    CHECK(Physics_JointCount() == 20, "joints for both ragdolls (%d)", Physics_JointCount());
+    CHECK(Physics_JointCount() == 24, "joints for both ragdolls (%d)", Physics_JointCount());
     CHECK(Physics_BodyType(farmL) == BODY_KINEMATIC && !Ragdoll_IsLimp(bot), "parts start kinematic");
     CHECK(Anim_IsPlaying(bot), "the robot animates");
     CHECK(Vector3Distance(Pos(farmL), BonePos(bot, "forearm_l")) < 0.02f, "parts follow their animated bones (%.3f)", Vector3Distance(Pos(farmL), BonePos(bot, "forearm_l")));
@@ -262,7 +262,7 @@ int main(void)
     Begin();
     Run(65);
     CHECK(errors == 0, "the script runs without errors\n%s", logText);
-    CHECK(strstr(logText, "PARTS 11 head Ragdoll Head limp false") != NULL, "parts, part, is_limp\n%s", logText);
+    CHECK(strstr(logText, "PARTS 13 head Ragdoll Head limp false") != NULL, "parts, part, is_limp\n%s", logText);
     CHECK(strstr(logText, "HIT Ragdoll ") != NULL && strstr(logText, "limp true") != NULL, "hit makes it limp and returns a part\n%s", logText);
     CHECK(strstr(logText, "OFF false") != NULL && strstr(logText, "MISSING nil") != NULL, "disable, missing bone\n%s", logText);
     Script_End();
@@ -315,7 +315,7 @@ int main(void)
     int lb = -1;
     for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i) && strcmp(Scene_Get(i)->name, "Lua") == 0) lb = i;
     CHECK(lb >= 0 && RAGDOLL_DATA(Scene_Get(lb)) && memcmp(RAGDOLL_DATA(Scene_Get(lb)), &want, sizeof(want)) == 0, "Ragdoll saved");
-    CHECK(lb >= 0 && Ragdoll_Parts(lb, parts, 64) == 11 && Ragdoll_PartFor(lb, "shin_r") >= 0, "parts saved with their bones");
+    CHECK(lb >= 0 && Ragdoll_Parts(lb, parts, 64) == 13 && Ragdoll_PartFor(lb, "shin_r") >= 0, "parts saved with their bones");
     remove(Data_Path("_ragdoll.scene"));
     remove(Data_Path("scripts/_ragdoll_t.lua"));
     Scene_Clear();

@@ -533,7 +533,7 @@ bool Render_CanInstance(void);                   // the current pass's shader dr
 #define MAX_COMPONENTS       12     // per object
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_NAV_VOLUME, CLS_REFLECTION_PROBE, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_JOINT, COMP_RAGDOLL, COMP_RAGDOLL_BONE, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_JOINT, COMP_RAGDOLL, COMP_RAGDOLL_BONE, COMP_FOOT_IK, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -918,6 +918,10 @@ unsigned long long Model_OverrideKey(const ModelData *md);  // the same for node
 // out of the pose (the model stays over the node) and, with Apply, moves the node instead (through
 // its CharacterController when it has one, so walls stop it); with Script only, scripts read it:
 //   anim.root_motion(node)         world-space motion of the last update (vec3)
+// Foot IK (the FootIK component, below):
+//   anim.foot(node, side)          side "left" or "right": the foot's offset (m, from its animated
+//                                  place) and whether ground is under it; nil without foot IK at work
+//   anim.hips_offset(node)         how far foot IK moved the hips (m, <= 0)
 // anim.machine(node, def) builds a state machine over these (see the script docs): states with a
 // clip, transitions on conditions, triggers or the clip's end; it runs as a task of the script.
 // The Animator's properties are node.clip, node.anim_speed (read every frame), node.anim_loop,
@@ -938,6 +942,36 @@ typedef struct BoneAttachData {
     char bone[OBJ_NAME];        // bone name in the parent's model
 } BoneAttachData;
 #define BONE_ATTACH_DATA(o) OBJ_COMP(o, COMP_BONE_ATTACH, BoneAttachData)
+
+// FootIK (foot_ik.c): on a node with an Animator, plants the feet on the ground while the game
+// plays. After the animation, a ray goes down under each foot (from step_height above the node's
+// origin to reach below it); the foot moves up or down by how far that ground is from the origin,
+// the hips go down when a foot needs to reach lower, the knees bend to match, and feet with a foot
+// bone tilt to the ground's slope (up to max_slope degrees). The animation's own foot lifts are
+// kept on top. Off while a ragdoll is limp or a CharacterController is in the air (it blends out
+// and back at speed). The legs are found by bone names as a ragdoll's are (thigh / UpLeg, then the
+// shin and foot below it); left_leg, right_leg and hips name the thigh and hip bones instead.
+// A leg with no foot bone below its shin ends at the lowest point of the mesh the shin moves.
+// The node's own collider, character capsule and ragdoll parts (itself and below) are not ground.
+// Its properties are node.foot_ik_weight (0..1, scripts can fade it), node.step_height,
+// node.foot_reach, node.foot_speed, node.align_feet, node.max_slope, node.left_leg, node.right_leg,
+// node.hips.
+typedef struct FootIKData {
+    char leftLeg[OBJ_NAME];     // thigh bone of the left leg ("": found by name)
+    char rightLeg[OBJ_NAME];
+    char hips[OBJ_NAME];        // the bone moved down with everything above the legs ("": found by name)
+    float weight;               // 0: the animation alone, 1: full foot IK
+    float stepHeight;           // m: how far above the node's origin a foot may stand
+    float reach;                // m: how far below it a foot may reach (and the hips go down)
+    float speed;                // 1/s: how fast feet and hips follow the ground (0: at once)
+    bool alignFeet;             // foot bones tilt to the ground's slope
+    float maxSlope;             // degrees: the most a foot tilts
+} FootIKData;
+#define FOOT_IK_DATA(o) OBJ_COMP(o, COMP_FOOT_IK, FootIKData)
+// Node id's foot IK while a session plays: side 0 left, 1 right. The foot's vertical offset (m)
+// from its animated place, and whether ground was found under it. False: no FootIK at work.
+bool FootIK_Foot(int id, int side, float *offset, bool *grounded);
+float FootIK_Hips(int id);                       // m the hips moved (<= 0), 0 if none
 
 int Anim_ClipIndex(const ModelRes *r, const char *name);     // -1 if none (or no skin)
 int Anim_BoneIndex(const ModelRes *r, const char *name);     // -1 if none

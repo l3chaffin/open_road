@@ -103,6 +103,35 @@ void Ragdoll_OpenLua(struct lua_State *S);
 void Ragdoll_Begin(void);
 void Ragdoll_Update(float dt);
 void Ragdoll_End(void);
+// ragdoll.c: the legs of node id's skeleton, by the names a ragdoll uses (thigh / UpLeg..., then the
+// chain below it). legL, legR: a thigh bone's name ("": found by name); hips likewise (the bone above
+// both thighs; -1 if none). foot[s] is -1 for a leg that ends at its shin. False: no two legs.
+bool Skel_Legs(int id, const char *legL, const char *legR, const char *hips, int *pelvis, int thigh[2], int shin[2], int foot[2]);
+
+// animation.c: foot IK over an Animator's pose (foot_ik.c sets it each frame while a session plays).
+// It runs after the clips and layers, before a ragdoll's driven pose: the pelvis bone moves, each
+// leg bends so its ankle reaches its animated place plus offset, and each foot bone keeps its
+// animated rotation turned from straight up to normal.
+typedef struct AnimLegIK {
+    int hip, knee, foot;        // bones; foot -1: the leg ends at end, a point that moves with the knee bone
+    Vector3 end;                // foot < 0: the ankle in the knee bone's bind frame
+    Vector3 offset;             // world space: how far the ankle moves from its animated place
+    Vector3 normal;             // world space: the ground under the foot (zero: the foot is not turned)
+} AnimLegIK;
+typedef struct AnimFootIK {
+    int pelvis;                 // bone moved by pelvisOffset with everything below it, -1: none
+    Vector3 pelvisOffset;       // world space
+    int legCount;               // 0..2
+    AnimLegIK leg[2];
+} AnimFootIK;
+void Anim_SetFootIK(int id, const AnimFootIK *ik);  // NULL: off. Needs an Animator on a skinned model.
+bool Anim_HasFootIK(int id);
+// The point local (in bone's bind frame) of the pose before foot IK, in world space; false if no such bone
+bool Anim_AnimatedPoint(int id, int bone, Vector3 local, Vector3 *world);
+
+// foot_ik.c: the FootIK component's work in a play session (Script_Update / End)
+void FootIK_Update(float dt);
+void FootIK_End(void);
 
 // particles.c: the "particles" table of a play session's Lua state; its textures (Render_Shutdown frees them)
 void Particles_OpenLua(struct lua_State *S);

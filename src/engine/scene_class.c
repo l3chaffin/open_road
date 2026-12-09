@@ -128,12 +128,14 @@ extern const ComponentInfo Engine_NavVolumeComponent;  // nav.c
 extern const ComponentInfo Engine_ReflectionProbeComponent;    // reflections.c
 extern const ComponentInfo Engine_JointComponent;      // joints.c
 extern const ComponentInfo Engine_RagdollComponent, Engine_RagdollBoneComponent;   // ragdoll.c
+extern const ComponentInfo Engine_FootIKComponent;     // foot_ik.c
 extern const ComponentInfo Engine_TerrainComponent, Engine_PathComponent, Engine_EnvironmentComponent, Engine_WaterComponent;   // world_components.c
 static const ComponentInfo *compTypes[MAX_COMPONENT_TYPES] = { &Engine_ModelComponent, &Engine_ScriptComponent, &Engine_ShapeComponent, &Engine_LightComponent, &Engine_ProcMeshComponent, &Engine_ColliderComponent, &Engine_PropComponent,
                                                                 &Engine_TerrainComponent, &Engine_PathComponent, &Engine_EnvironmentComponent, &Engine_WaterComponent, &Engine_AudioComponent, &Engine_RigidBodyComponent,
                                                                 &Engine_AnimatorComponent, &Engine_BoneAttachComponent, &Engine_UiCanvasComponent, &Engine_ParticleComponent,
                                                                 &Engine_ProbeVolumeComponent, &Engine_CharacterComponent, &Engine_CameraRigComponent, &Engine_NavVolumeComponent,
-                                                                &Engine_ReflectionProbeComponent, &Engine_JointComponent, &Engine_RagdollComponent, &Engine_RagdollBoneComponent };
+                                                                &Engine_ReflectionProbeComponent, &Engine_JointComponent, &Engine_RagdollComponent, &Engine_RagdollBoneComponent,
+                                                                &Engine_FootIKComponent };
 static int compTypeCount = COMP_ENGINE_COUNT;
 
 int Comp_Register(const ComponentInfo *ci)

@@ -489,6 +489,7 @@ void Script_Update(float dt, bool input)
     Audio_Update();                 // after the scripts: autoplay of nodes they created, sounds of nodes they deleted
     Profile_Begin("animation");
     Anim_Update(dt);                // after the scripts: clips they started; calls on_animation_end (each node at its own time scale)
+    FootIK_Update(dt);              // after the animation and physics: feet onto the ground the bodies are on now
     Profile_End();
     Profile_Begin("particles");
     Particles_Update(dt);           // after the scripts: emitters they started, moved or created
@@ -525,6 +526,7 @@ void Script_End(void)
     Camera_End();
     Nav_ClearBlocked();
     Scene_SetLodBias(1);            // scene.set_lod_bias lasts for the session
+    FootIK_End();                   // before the animation's states go
     Anim_End();
     Particles_End();
     Script_TasksEnd();
