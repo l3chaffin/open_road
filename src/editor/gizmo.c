@@ -501,6 +501,52 @@ void DrawCharacterCapsule(int id)
     }
 }
 
+// The selected node's Joint: a dot at the pivot, its axis (both ways), a dashed line to the node it
+// ties to (to the pivot for a rope), and for a limited hinge the arc it may turn through
+void DrawJoint(int id)
+{
+    const Object *o = Scene_Get(id);
+    const JointData *jd = o ? JOINT_DATA(o) : NULL;
+    Vector3 pivot, axis;
+    if (!jd || !Joint_Frame(id, &pivot, &axis)) return;
+    Color c = { 240, 180, 90, 255 }, faint = { 240, 180, 90, 150 };
+    int type = jd->type % JOINT_TYPE_COUNT;
+    if (type == JOINT_HINGE || type == JOINT_SLIDER || type == JOINT_BALL)
+        Line3(Vector3Subtract(pivot, Vector3Scale(axis, 0.6f)), Vector3Add(pivot, Vector3Scale(axis, 0.6f)), 2.0f, c);
+    if (type == JOINT_SLIDER && jd->useLimit)       // where the slide stops
+        for (int e = 0; e < 2; e++)
+        {
+            Vector3 p = Vector3Add(pivot, Vector3Scale(axis, e ? jd->limitMax : jd->limitMin));
+            Line3(Vector3Add(p, (Vector3){ 0, 0.12f, 0 }), Vector3Subtract(p, (Vector3){ 0, 0.12f, 0 }), 2.0f, faint);
+        }
+    if (type == JOINT_HINGE && jd->useLimit)        // the arc it may turn through, around the axis
+    {
+        Vector3 side = fabsf(axis.y) < 0.9f ? Vector3Normalize(Vector3CrossProduct(axis, (Vector3){ 0, 1, 0 })) : Vector3Normalize(Vector3CrossProduct(axis, (Vector3){ 1, 0, 0 }));
+        float lo = fminf(jd->limitMin, jd->limitMax)*DEG2RAD, hi = fmaxf(jd->limitMin, jd->limitMax)*DEG2RAD;
+        Vector3 prev = { 0 };
+        for (int k = 0; k <= 16; k++)
+        {
+            Vector3 p = Vector3Add(pivot, Vector3Scale(Vector3RotateByAxisAngle(side, axis, lo + (hi - lo)*k/16), 0.5f));
+            if (k == 0 || k == 16) Line3(pivot, p, 1.0f, faint);
+            if (k > 0) Line3(prev, p, 1.5f, faint);
+            prev = p;
+        }
+    }
+    int other = Joint_FindNamed(jd->connectTo);
+    Vector3 from = type == JOINT_DISTANCE ? Scene_WorldPos(id) : pivot;
+    Vector3 to = type == JOINT_DISTANCE ? pivot : other >= 0 ? Scene_WorldPos(other) : pivot;
+    float len = Vector3Distance(from, to);
+    float dash = fmaxf(0.15f, len/60);
+    for (int k = 0; len > 0.01f && k < 64; k += 2)  // dashes
+    {
+        float t0 = k*dash/len, t1 = fminf((k + 1)*dash/len, 1.0f);
+        if (t0 >= 1) break;
+        Line3(Vector3Lerp(from, to, t0), Vector3Lerp(from, to, t1), 1.5f, type == JOINT_DISTANCE ? c : faint);
+    }
+    Vector2 s;
+    if (W2S(pivot, &s)) { DrawCircleV(s, 5, c); DrawCircleLines((int)s.x, (int)s.y, 5, (Color){ 40, 30, 20, 255 }); }
+}
+
 // The skeletons of the animated models in a node's subtree: a line from each bone to its parent,
 // a dot on each joint (the bones of the selected node brighter)
 void DrawSkeletons(int id)

@@ -250,6 +250,7 @@ void DrawProbeVolume(int id);     // the selected light probe volume's box and p
 void DrawReflectionProbe(int id); // the selected reflection probe's box and capture point
 void DrawNavVolume(int id);       // the selected navigation volume's box and its baked walkable outline
 void DrawCameraRigs(int sel);     // every Camera node's view pyramid
+void DrawJoint(int id);               // the selected node's Joint: its pivot, axis and the node it ties to
 void DrawCharacterCapsule(int id);    // the selected node's CharacterController capsule
 void DrawSkeletons(int id);
 

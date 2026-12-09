@@ -13,6 +13,20 @@ int Physics_ShapeNode(b3ShapeId s);              // the node a shape was made fo
 bool Physics_ShapeIsDynamic(b3ShapeId s);        // the shape's body is dynamic
 int Physics_ShapeBody(b3ShapeId s);              // the node of the shape's body (-1: none or the ground)
 
+// The node whose body holds node id: the nearest at or above it with a body. -1: none, or (with
+// *wait set) one of them is new and gets its body next frame.
+int Physics_NodeBody(int id, bool *wait);
+b3BodyId Physics_Body(int bodyNode);             // the body of a node Physics_NodeBody returned
+b3Quat Physics_Quat(Quaternion q);
+Quaternion Physics_RlQuat(b3Quat q);
+
+// joints.c, called by physics.c
+void Joints_Begin(void);                         // the world exists and has its bodies: make the joints
+void Joints_Follow(void);                        // each frame, after the bodies follow the scene
+void Joints_AfterStep(void);                     // after each step: joints pulled too hard break
+void Joints_Dispatch(void);                      // after the steps: on_joint_break hooks
+void Joints_End(void);                           // before the world is destroyed
+
 // character.c, called by physics.c
 void Character_Begin(void);                      // forget every character's state (a session starts or ends)
 // The capsule of node id's CharacterController in the node's space (feet at the origin)

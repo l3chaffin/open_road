@@ -254,6 +254,7 @@ void DrawViewport(float dt)
     if (sel >= 0 && Scene_Get(sel)) DrawProbeVolume(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawReflectionProbe(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawCharacterCapsule(sel);
+    if (sel >= 0 && Scene_Get(sel)) DrawJoint(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawNavVolume(sel);
     DrawCameraRigs(sel);
     if (sel >= 0 && Scene_Get(sel) && showBones) DrawSkeletons(sel);

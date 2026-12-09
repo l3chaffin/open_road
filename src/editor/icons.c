@@ -144,8 +144,8 @@ void Icon(int k, Vector2 c, float s, Color col)
 }
 
 // Class icons: classes name an icon (ClassInfo.icon); these are the shapes the editor knows
-enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_CAMERA, CI_NAV, CI_REFLECTION, CI_COUNT };
-static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes", "camera", "nav", "reflection" };
+enum { CI_NODE, CI_NODE3D, CI_MODEL, CI_SHAPE, CI_LIGHT, CI_PROCEDURAL, CI_SUN, CI_TERRAIN, CI_ROAD, CI_TREE, CI_ROCK, CI_HOUSE, CI_LAMP, CI_FLOWERS, CI_BUSH, CI_PERSON, CI_CAR, CI_SPEAKER, CI_PARTICLES, CI_PROBES, CI_CAMERA, CI_NAV, CI_REFLECTION, CI_JOINT, CI_COUNT };
+static const char *const iconNames[CI_COUNT] = { "node", "node3d", "model", "shape", "light", "procedural", "sun", "terrain", "road", "tree", "rock", "house", "lamp", "flowers", "bush", "person", "car", "speaker", "particles", "probes", "camera", "nav", "reflection", "joint" };
 
 static int IconIndex(const char *name)
 {
@@ -293,6 +293,13 @@ static void NamedIcon(const char *name, Vector2 c, float s)
             DrawRectangleV((Vector2){ c.x - s*0.2f, c.y - s*0.95f }, (Vector2){ s*0.4f, s*1.2f }, block);
             static const float px[5] = { -0.6f, -0.55f, 0.0f, 0.55f, 0.6f }, pz[5] = { -0.55f, 0.15f, 0.6f, 0.15f, -0.55f };
             for (int i = 0; i < 5; i++) DrawCircleV((Vector2){ c.x + px[i]*s, c.y + pz[i]*s }, s*0.14f, dot);
+        } break;
+        case CI_JOINT:         // two chain links hooked together (a physics joint)
+        {
+            Color a = { 190, 200, 215, 255 }, b = { 240, 180, 90, 255 };
+            DrawRing((Vector2){ c.x - s*0.38f, c.y + s*0.38f }, s*0.36f, s*0.58f, 0, 360, 20, a);
+            DrawRing((Vector2){ c.x + s*0.38f, c.y - s*0.38f }, s*0.36f, s*0.58f, 0, 360, 20, b);
+            DrawRing((Vector2){ c.x - s*0.38f, c.y + s*0.38f }, s*0.36f, s*0.58f, -90, 0, 6, a);   // the first link passes over the second
         } break;
         case CI_CAR:
             DrawRectangleRounded((Rectangle){ c.x - s, c.y - s*0.2f, s*2, s*0.7f }, 0.4f, 4, (Color){ 240, 90, 90, 255 });

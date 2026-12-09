@@ -402,13 +402,15 @@ void Physics_Begin(void)
         if (pb[id].state == PB_BODY && TERRAIN_DATA(Scene_Get(id))) terrain = true;
     }
     if (!terrain) MakeGround(-1);
-    TraceLog(LOG_INFO, "PHYSICS: %d bodies, ground: %s", bodyCount, terrain ? "terrain" : "flat or game ground");
+    Joints_Begin();
+    TraceLog(LOG_INFO, "PHYSICS: %d bodies, %d joints, ground: %s", bodyCount, Physics_JointCount(), terrain ? "terrain" : "flat or game ground");
     dynDirty = true;
 }
 
 void Physics_End(void)
 {
     if (!running) return;
+    Joints_End();
     b3DestroyWorld(world);
     for (int i = 0; i < fieldCount; i++) b3DestroyHeightField(fields[i]);
     fieldCount = 0;
@@ -427,6 +429,21 @@ bool Physics_HasBody(int id) { return HasBody(id); }
 bool Physics_Owns(int id) { return IsDynamic(id) && pb[id].enabled; }
 int Physics_BodyOf(int id) { return running && id >= 0 && id < pbHigh ? owner[id] : -1; }
 int Physics_BodyCount(void) { return running ? bodyCount : 0; }
+b3BodyId Physics_Body(int bodyNode) { return HasBody(bodyNode) ? pb[bodyNode].body : b3_nullBodyId; }
+b3Quat Physics_Quat(Quaternion q) { return B3Q(q); }
+Quaternion Physics_RlQuat(b3Quat q) { return RQ(q); }
+
+int Physics_NodeBody(int id, bool *wait)
+{
+    *wait = false;
+    for (int d = 0; running && Scene_Get(id) && d < 128; d++)
+    {
+        if (id >= pbHigh || pb[id].state == PB_NONE || pb[id].state == PB_PENDING) { *wait = true; return -1; }
+        if (pb[id].state == PB_BODY) return id;
+        id = Scene_Get(id)->parent;
+    }
+    return -1;
+}
 
 static void RebuildDynList(void)
 {
@@ -595,6 +612,7 @@ void Physics_Update(float dt)
     int steps = (int)((accum + dt)/PHYSICS_STEP + 1e-3f);       // 1e-3: frames of exactly one step despite rounding
     if (steps > 4) steps = 4;
     FollowScene(steps*PHYSICS_STEP);
+    Joints_Follow();
     if (dynDirty) RebuildDynList();
     accum += dt;
     for (int s = 0; s < steps; s++)
@@ -610,11 +628,13 @@ void Physics_Update(float dt)
             b->currQ = RQ(t.q);
         }
         GatherEvents();
+        Joints_AfterStep();
     }
     if (accum >= PHYSICS_STEP) accum = fmodf(accum, PHYSICS_STEP);   // more than 4 steps behind: drop the time
     if (accum < 0) accum = 0;
     WriteNodes(Clamp(accum/PHYSICS_STEP, 0.0f, 1.0f));
     DispatchEvents();
+    Joints_Dispatch();
 }
 
 // ----------------------------------------------------------------------------

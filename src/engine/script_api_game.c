@@ -119,6 +119,15 @@ static int PhysHasBody(lua_State *S) { lua_pushboolean(S, Physics_HasBody(Script
 static int PhysGravity(lua_State *S) { Script_PushVec3(S, Physics_Gravity()); return 1; }
 static int PhysSetGravity(lua_State *S) { Physics_SetGravity(Script_ToVec3(S, 1)); return 0; }
 static int PhysBodyCount(lua_State *S) { lua_pushinteger(S, Physics_BodyCount()); return 1; }
+static int PhysJointValue(lua_State *S)
+{
+    int id = Script_ToNode(S, 1);
+    if (Physics_JointActive(id)) lua_pushnumber(S, Physics_JointValue(id)); else lua_pushnil(S);
+    return 1;
+}
+static int PhysJointForce(lua_State *S) { lua_pushnumber(S, Physics_JointForce(Script_ToNode(S, 1))); return 1; }
+static int PhysJointActive(lua_State *S) { lua_pushboolean(S, Physics_JointActive(Script_ToNode(S, 1))); return 1; }
+static int PhysBreakJoint(lua_State *S) { Physics_BreakJoint(Script_ToNode(S, 1)); return 0; }
 static int PhysExplode(lua_State *S)               // physics.explode(center, radius, impulse)
 {
     Physics_Explode(Script_ToVec3(S, 1), Script_CheckPositive(S, 2, "radius"), (float)luaL_checknumber(S, 3));
@@ -305,7 +314,8 @@ void Script_OpenGameApi(lua_State *S)
         { "mass", PhysMass }, { "wake", PhysWake }, { "is_awake", PhysIsAwake }, { "has_body", PhysHasBody }, { "raycast", PhysRaycast },
         { "gravity", PhysGravity }, { "set_gravity", PhysSetGravity }, { "explode", PhysExplode }, { "body_count", PhysBodyCount },
         { "sphere_cast", PhysSphereCast }, { "capsule_cast", PhysCapsuleCast }, { "box_cast", PhysBoxCast },
-        { "overlap_sphere", PhysOverlapSphere }, { "overlap_capsule", PhysOverlapCapsule }, { "overlap_box", PhysOverlapBox }, { NULL, NULL } };
+        { "overlap_sphere", PhysOverlapSphere }, { "overlap_capsule", PhysOverlapCapsule }, { "overlap_box", PhysOverlapBox },
+        { "joint_value", PhysJointValue }, { "joint_force", PhysJointForce }, { "joint_active", PhysJointActive }, { "break_joint", PhysBreakJoint }, { NULL, NULL } };
     Script_SetFuncs(S, "physics", physicsFns);
     Script_SetFuncs(S, "hud", hudFns);
     Script_SetFuncs(S, "input", inputFns);

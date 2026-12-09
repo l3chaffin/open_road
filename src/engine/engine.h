@@ -533,7 +533,7 @@ bool Render_CanInstance(void);                   // the current pass's shader dr
 #define MAX_COMPONENTS       12     // per object
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_NAV_VOLUME, CLS_REFLECTION_PROBE, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_JOINT, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -1153,6 +1153,71 @@ bool Physics_ShapeCast(const QueryShape *shape, Vector3 from, Vector3 to, unsign
 // Nodes whose solid shapes overlap the shape centered at center (each once; -1 for the ground);
 // returns how many (up to max in out)
 int Physics_Overlap(const QueryShape *shape, Vector3 center, unsigned layers, int ignore, int *out, int max);
+
+// ----------------------------------------------------------------------------
+// Joints (joints.c): the Joint component
+//
+// A Joint ties the body of its node (the nearest RigidBody at or above it, so a body can have
+// several joints on child nodes) to the body of the node named connect_to (the nearest body at or
+// above that node: a RigidBody, a static Collider, a Terrain or a CharacterController), or to a
+// fixed point in the world when connect_to is empty. The pivot is the joint node's origin plus
+// anchor (in the node's space); axis is one of the node's local axes. The two bodies stay as they
+// were placed in the editor: that pose is the joint's rest (angle and slide 0).
+//   Fixed:    welds the bodies together (a spring makes it bendy).
+//   Hinge:    turns around the axis (doors, wheels, levers); limits in degrees.
+//   Ball:     turns freely around the pivot (ragdoll shoulders, chains); the limit is a cone
+//             around the axis of limit_max degrees.
+//   Slider:   slides along the axis without turning (pistons, lifts); limits in world units.
+//   Distance: a rope from the joint node's origin to the pivot, which the other body (or the
+//             world) holds where it was placed (ropes, springs): length 0 keeps the length as
+//             placed; with a limit the length stays between limit_min and limit_max (a slack rope).
+// The motor drives the hinge (degrees/s), slider or distance (units/s) up to motor_strength
+// (N*m or N); the spring pulls toward spring_target (hinge: degrees, slider: units; ball and
+// fixed: back to the rest pose; distance: makes the length springy). The spring works on the
+// body's own inertia, so a body hinged far from its center swings softer than spring_hertz says:
+// raise the damping for it. A joint pulled harder than
+// break_force (N, and N*m of twisting; 0: never) breaks: on_joint_break(other) runs on the joint
+// node's script. Joints are made when play starts, a frame after the bodies of nodes created while
+// playing. Scripts can change the limits, motor, spring and length while playing (node.motor_speed
+// = 90); the other properties take effect the next time play starts.
+//
+// Lua functions, in the table "physics" (play sessions):
+//   physics.joint_value(node)      hinge: angle in degrees; slider: slide; distance: length;
+//                                  ball: angle from the axis in degrees; nil without a joint
+//   physics.joint_force(node)      the force holding it together (N), 0 without a joint
+//   physics.joint_active(node)     the node's joint is holding (made, not broken)
+//   physics.break_joint(node)      breaks it now (no on_joint_break)
+// ----------------------------------------------------------------------------
+typedef enum { JOINT_FIXED, JOINT_HINGE, JOINT_BALL, JOINT_SLIDER, JOINT_DISTANCE, JOINT_TYPE_COUNT } JointType;
+typedef struct JointData {
+    int type;                   // JointType
+    char connectTo[OBJ_NAME];   // name of the node whose body it ties to ("" = the world)
+    Vector3 anchor;             // the pivot, from the node's origin in its space
+    int axis;                   // 0 X, 1 Y, 2 Z of the node
+    bool collide;               // the two bodies still collide with each other
+    bool useLimit;
+    float limitMin, limitMax;   // degrees (hinge, ball: limitMax is the cone) or world units
+    bool useMotor;
+    float motorSpeed;           // degrees/s or units/s
+    float motorStrength;        // most torque (N*m) or force (N) the motor uses
+    bool useSpring;
+    float springHertz;          // stiffness: oscillations per second
+    float springDamping;        // 0 bounces forever, 1 settles without overshoot
+    float springTarget;         // hinge: degrees; slider: units
+    float length;               // distance: rest length (0 = as placed)
+    float breakForce;           // N (0 = unbreakable)
+} JointData;
+#define JOINT_DATA(o) OBJ_COMP(o, COMP_JOINT, JointData)
+
+bool Physics_JointActive(int id);                // node id's joint is made and holding
+float Physics_JointValue(int id);                // see physics.joint_value (0 without a joint)
+float Physics_JointForce(int id);                // N
+void Physics_BreakJoint(int id);
+int Physics_JointCount(void);                    // joints holding now
+// The joint's pivot in world space and the world direction of its axis (for drawing it); false if
+// the node has no Joint
+bool Joint_Frame(int id, Vector3 *pivot, Vector3 *axis);
+int Joint_FindNamed(const char *name);           // the first node with this name, -1: none (or "")
 
 // ----------------------------------------------------------------------------
 // Character controller (character.c): the CharacterController component
