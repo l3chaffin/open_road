@@ -2344,6 +2344,9 @@ bool Camera_LockOnAngles(Vector3 focus, float *yaw, float *pitch, float dt);
 //
 // Lua functions it adds, in the table "game" (Play_Init):
 //   game.follow(node[, distance])  the camera orbits node (nil: free camera, WASD moves it)
+//   game.set_follow_offset(v)      where the orbit centre sits from 1.5 m above the followed node, in
+//                                  the camera's frame: v.x to its right, v.y up, v.z ahead (over the
+//                                  shoulder for aiming); it eases there. game.follow_offset() reads it
 //   game.player_position()         the followed node's position, else the camera's target
 //   game.camera_yaw(), game.set_camera_yaw(r)       radians; 0 looks along +Z
 //   game.camera_pitch(), game.set_camera_pitch(r)   radians above the horizon
@@ -2368,6 +2371,7 @@ typedef struct PlaySession {
     float camYaw, camPitch, camDist;
     float camIdle;              // seconds since the mouse moved the camera
     float fovTarget;
+    Vector3 followOffset;       // game.set_follow_offset: x right, y up, z ahead of 1.5 m above the followed node
     Vector3 camTarget;
     Camera3D cam;
     float timeOfDay;            // hours, 0..24

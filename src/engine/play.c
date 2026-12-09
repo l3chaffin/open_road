@@ -152,6 +152,7 @@ static void StartScene(PlaySession *s)
     s->camTarget = (Vector3){ 0, Scene_GroundHeight(0, 0) + 1.5f, 0 };
     s->cam.up = (Vector3){ 0, 1, 0 };
     s->cam.fovy = s->fovTarget = 60.0f;
+    s->followOffset = (Vector3){ 0 };
     s->cam.projection = CAMERA_PERSPECTIVE;
     s->cam.target = s->camTarget;
     s->cam.position = Vector3Add(s->camTarget, (Vector3){ 0, 0, -s->camDist });
@@ -298,7 +299,9 @@ void Play_Update(PlaySession *s, float dt, bool input)
     if (s->follow >= 0 && !Scene_Get(s->follow)) s->follow = -1;
     if (s->follow >= 0)
     {
-        Vector3 desired = Vector3Add(Scene_WorldPos(s->follow), (Vector3){ 0, 1.5f, 0 });
+        Vector3 desired = Vector3Add(Scene_WorldPos(s->follow), (Vector3){ 0, 1.5f + s->followOffset.y, 0 });
+        Vector3 ahead = { sinf(s->camYaw), 0, cosf(s->camYaw) }, right = { -cosf(s->camYaw), 0, sinf(s->camYaw) };
+        desired = Vector3Add(desired, Vector3Add(Vector3Scale(right, s->followOffset.x), Vector3Scale(ahead, s->followOffset.z)));
         s->camTarget = Vector3Lerp(s->camTarget, desired, 1.0f - expf(-18.0f*dt));
         Camera_LockOnAngles(s->camTarget, &s->camYaw, &s->camPitch, dt*Time_Scale());     // camera.lock_on
     }
@@ -422,6 +425,13 @@ static int LuaSetCameraYaw(lua_State *L) { float y = (float)luaL_checknumber(L, 
 static int LuaCameraPitch(lua_State *L) { lua_pushnumber(L, active ? active->camPitch : 0); return 1; }
 static int LuaSetCameraPitch(lua_State *L) { float p = (float)luaL_checknumber(L, 1); if (active) active->camPitch = Clamp(p, -0.35f, 1.3f); return 0; }
 static int LuaCameraIdle(lua_State *L) { lua_pushnumber(L, active ? active->camIdle : 0); return 1; }
+static int LuaSetFollowOffset(lua_State *L)    // game.set_follow_offset(v): x right, y up, z ahead
+{
+    Vector3 v = Script_ToVec3(L, 1);
+    if (active) active->followOffset = (Vector3){ Clamp(v.x, -10, 10), Clamp(v.y, -10, 10), Clamp(v.z, -10, 10) };
+    return 0;
+}
+static int LuaFollowOffset(lua_State *L) { Script_PushVec3(L, active ? active->followOffset : (Vector3){ 0 }); return 1; }
 static int LuaSetFov(lua_State *L) { float f = (float)luaL_checknumber(L, 1); if (active) active->fovTarget = Clamp(f, 20.0f, 120.0f); return 0; }
 
 // Asks for a scene switch at the end of this update: true, or false and a message
@@ -455,6 +465,8 @@ void Play_Init(void)
     Script_AddFunction("game", "hour", LuaHour);
     Script_AddFunction("game", "set_hour", LuaSetHour);
     Script_AddFunction("game", "follow", LuaFollow);
+    Script_AddFunction("game", "set_follow_offset", LuaSetFollowOffset);
+    Script_AddFunction("game", "follow_offset", LuaFollowOffset);
     Script_AddFunction("game", "camera_yaw", LuaCameraYaw);
     Script_AddFunction("game", "set_camera_yaw", LuaSetCameraYaw);
     Script_AddFunction("game", "camera_pitch", LuaCameraPitch);

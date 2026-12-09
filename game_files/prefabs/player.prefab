@@ -557,3 +557,215 @@ color = 160 80 75 255
 glow = 0
 glow_color = 255 200 120 255
 cast_shadow = true
+
+[node id=45 class="Node3D" parent=28 order=46]
+name = "Pistol"
+position = 0 -0.33 0.02
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=46 class="Shape" parent=45 order=47]
+name = "PistolGrip"
+position = 0 0.0 -0.01
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.04 0.06 0.12
+color = 40 40 46 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=47 class="Shape" parent=45 order=48]
+name = "PistolSlide"
+position = 0 -0.07 0.06
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.045 0.22 0.055
+color = 75 75 84 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=48 class="Shape" parent=45 order=49]
+name = "PistolSight"
+position = 0 -0.16 0.093
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.012 0.02 0.012
+color = 220 60 40 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=49 class="Node3D" parent=45 order=50]
+name = "Muzzle"
+position = 0 -0.19 0.06
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=50 class="Shape" parent=49 order=51]
+name = "MuzzleFlash"
+position = 0 -0.06 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = false
+[component type="Shape"]
+shape = 1
+size = 0.1 0.16 0.1
+color = 255 210 110 255
+glow = 4
+glow_color = 255 170 60 255
+cast_shadow = false
+
+[node id=51 class="Node3D" parent=28 order=52]
+name = "Shotgun"
+position = 0 -0.33 0.02
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=52 class="Shape" parent=51 order=53]
+name = "ShotgunGrip"
+position = 0 0.0 -0.01
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.045 0.06 0.12
+color = 50 34 22 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=53 class="Shape" parent=51 order=54]
+name = "ShotgunReceiver"
+position = 0 -0.02 0.07
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.06 0.2 0.08
+color = 45 45 52 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=54 class="Shape" parent=51 order=55]
+name = "ShotgunBarrel"
+position = 0 -0.32 0.085
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 3
+size = 0.045 0.5 0.045
+color = 60 60 68 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=55 class="Shape" parent=51 order=56]
+name = "ShotgunPump"
+position = 0 -0.3 0.04
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.06 0.15 0.055
+color = 120 76 40 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=56 class="Shape" parent=51 order=57]
+name = "ShotgunStock"
+position = 0 0.19 0.04
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Shape"]
+shape = 0
+size = 0.05 0.24 0.09
+color = 120 76 40 255
+glow = 0
+glow_color = 255 200 120 255
+cast_shadow = true
+
+[node id=57 class="Node3D" parent=51 order=58]
+name = "Muzzle"
+position = 0 -0.58 0.085
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+
+[node id=58 class="Shape" parent=57 order=59]
+name = "MuzzleFlash"
+position = 0 -0.08 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = false
+[component type="Shape"]
+shape = 1
+size = 0.16 0.24 0.16
+color = 255 210 110 255
+glow = 4
+glow_color = 255 170 60 255
+cast_shadow = false
+
+[node id=59 class="Node3D" parent=0 order=60]
+name = "Weapons"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="Script"]
+script = "scripts/weapons.lua"
+
+[node id=60 class="Particles" parent=59 order=61]
+name = "Impact"
+position = 0 0 0
+rotation = 0 0 0
+scale = 1 1 1
+visible = true
+[component type="ParticleEmitter"]
+autoplay = false
+loop = false
+duration = 0.2
+rate = 0
+burst = 8
+max_particles = 120
+lifetime = 0.35
+lifetime_var = 0.15
+emit_shape = 0
+extent = 0.05 0.05 0.05
+speed = 4
+speed_var = 2
+spread = 80
+gravity = 0 -9 0
+drag = 1
+start_size = 0.08
+end_size = 0.02
+start_color = 255 220 130 255
+end_color = 255 90 20 255
+start_alpha = 1
+end_alpha = 0
+random_rotation = true
+spin = 0
+spin_var = 0
+blend = 0
+texture = ""
+local_space = false

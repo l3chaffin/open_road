@@ -6,8 +6,9 @@
 --   Terrain            hills and edge mountains (scripts/terrain.lua)
 --   Water              a lake level
 --   Road               a closed Path through 64 points; it follows the terrain and flattens it
---   then the car and player at the start of the road, trees, rocks, flowers, bushes, houses and
---   street lamps along the road, a windmill, crates, and invisible walls at the world's edges.
+--   then the car and player at the start of the road, hostile robots up ahead, trees, rocks,
+--   flowers, bushes, houses and street lamps along the road, a windmill, crates, and invisible
+--   walls at the world's edges.
 -- Every random choice comes from one seeded generator, so the world is the same every time.
 
 local HALF = 300                -- the world spans -HALF..HALF on x and z
@@ -122,6 +123,12 @@ local function spawn_car_and_player(world)
     place("prefabs/player.prefab", world, "Player", pp.x, pp.z, math.deg(yaw))
     local rp = pp + left * 3 + t * 2                -- an animated robot pacing beside the road (scripts/robot.lua)
     place("prefabs/robot.prefab", world, "Robot", rp.x, rp.z, math.deg(yaw))
+    -- Hostile robots up the road (scripts/bad_robot.lua), facing the player; no random numbers,
+    -- so the rest of the world stays the same
+    for i, o in ipairs({ { 6, 26 }, { 9, 30 }, { 3, 33 } }) do
+        local bp = pp + left * o[1] + t * o[2]
+        place("prefabs/bad_robot.prefab", world, "BadRobot" .. i, bp.x, bp.z, math.deg(yaw) + 180)
+    end
     return start, t, yaw
 end
 

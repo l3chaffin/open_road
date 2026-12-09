@@ -79,7 +79,7 @@ int main(void)
     double t0 = GetTime();
     for (int f = 0; f < 3; f++) { Script_Update(1.0f/60, false); Scene_Sync(); }
     printf("loop guard took %.2f s total\n", GetTime() - t0);
-    CHECK(Script_InstanceCount() == 7 + 4, "instances %d (7 test nodes + the sample world's 4: player, car, sails, crate)", Script_InstanceCount());
+    CHECK(Script_InstanceCount() == 7 + 5, "instances %d (7 test nodes + the sample world's 5: player, its weapons, car, sails, crate)", Script_InstanceCount());
     Object *a = Scene_Get(api);
     CHECK(fabsf(a->pos.x - (p0.x + 2)) < 1e-4f && fabsf(a->pos.y - (p0.y + 4)) < 1e-4f, "position %.2f %.2f", a->pos.x, a->pos.y);
     int h = -1; for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i) && strcmp(Scene_Get(i)->name, "Walls") == 0) { h = i; break; }
@@ -109,7 +109,7 @@ int main(void)
     // node deleted while running
     Scene_Get(err)->alive = false;
     Script_Update(1.0f/60, false);
-    CHECK(Script_InstanceCount() == 6 + 4, "after delete %d", Script_InstanceCount());
+    CHECK(Script_InstanceCount() == 6 + 5, "after delete %d", Script_InstanceCount());
 
     Script_End();
     CHECK(strstr(lastLog, "stopped after") != NULL, "on_stop: %s", lastLog);

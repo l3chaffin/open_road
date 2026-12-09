@@ -2,6 +2,7 @@
 //   windmill.glb  - palette-textured body, material-colored sails on a rotated child node
 //   crate.glb     - vertex-colored wooden crate
 //   robot.glb     - skinned character: 13 bones, clips idle, walk, wave and lunge (root motion)
+//   bad_robot.glb - the same skeleton as a hostile robot: clips idle, walk, attack, hit and death
 // Build and run from the project folder with: make models
 // It is also a small, dependency-free reference for writing glTF 2.0 from C.
 #include "raylib.h"
@@ -541,6 +542,121 @@ static void Robot(void)
     WriteSkinnedGlb("game_files/models/robot.glb", &p, bone, clips, 4);
 }
 
+// The hostile robot: the robot's skeleton (so its ragdoll builds the same way) in gunmetal and red,
+// hunched, with clips idle, walk (0.7 s stride, about 2.4 m/s), attack (a two-handed smash that
+// lands at 0.5 s), hit (a flinch) and death (staggers back, knees buckle, slumps forward: the
+// game goes limp near its end so the ragdoll finishes the fall)
+static void BadRobot(void)
+{
+    Part p = { .material = 0, .hasColor = true };
+    unsigned char bone[4096];
+    Color body = { 62, 64, 72, 255 }, dark = { 34, 34, 40, 255 }, red = { 200, 40, 30, 255 }, eye = { 255, 60, 30, 255 }, steel = { 150, 150, 158, 255 };
+    struct { Vector3 at, size; Color c; int j; } boxes[] = {
+        { { 0, 0.95f, 0 }, { 0.38f, 0.2f, 0.24f }, dark, J_HIPS },
+        { { 0, 1.28f, 0 }, { 0.52f, 0.44f, 0.3f }, body, J_SPINE },
+        { { 0, 1.32f, 0.155f }, { 0.3f, 0.06f, 0.02f }, red, J_SPINE },          // chest stripe
+        { { 0, 1.2f, 0.155f }, { 0.18f, 0.04f, 0.02f }, red, J_SPINE },
+        { { 0.3f, 1.5f, 0 }, { 0.2f, 0.1f, 0.24f }, dark, J_SPINE },             // shoulder plates
+        { { -0.3f, 1.5f, 0 }, { 0.2f, 0.1f, 0.24f }, dark, J_SPINE },
+        { { 0.33f, 1.6f, 0 }, { 0.05f, 0.12f, 0.05f }, steel, J_SPINE },         // spikes
+        { { -0.33f, 1.6f, 0 }, { 0.05f, 0.12f, 0.05f }, steel, J_SPINE },
+        { { 0, 1.53f, 0 }, { 0.12f, 0.06f, 0.12f }, dark, J_HEAD },              // neck
+        { { 0, 1.68f, 0.01f }, { 0.32f, 0.24f, 0.28f }, body, J_HEAD },
+        { { 0, 1.73f, 0.152f }, { 0.24f, 0.05f, 0.02f }, dark, J_HEAD },         // visor
+        { { 0.07f, 1.73f, 0.165f }, { 0.07f, 0.03f, 0.02f }, eye, J_HEAD },
+        { { -0.07f, 1.73f, 0.165f }, { 0.07f, 0.03f, 0.02f }, eye, J_HEAD },
+        { { 0, 1.6f, 0.16f }, { 0.18f, 0.06f, 0.02f }, steel, J_HEAD },          // jaw grille
+        { { 0, 1.83f, -0.02f }, { 0.06f, 0.06f, 0.2f }, red, J_HEAD },           // crest
+        { { 0.3f, 1.31f, 0 }, { 0.14f, 0.32f, 0.14f }, body, J_ARM_L },
+        { { 0.3f, 1.0f, 0 }, { 0.13f, 0.3f, 0.13f }, dark, J_FOREARM_L },
+        { { 0.3f, 0.8f, 0 }, { 0.17f, 0.12f, 0.17f }, steel, J_FOREARM_L },      // fists
+        { { -0.3f, 1.31f, 0 }, { 0.14f, 0.32f, 0.14f }, body, J_ARM_R },
+        { { -0.3f, 1.0f, 0 }, { 0.13f, 0.3f, 0.13f }, dark, J_FOREARM_R },
+        { { -0.3f, 0.8f, 0 }, { 0.17f, 0.12f, 0.17f }, steel, J_FOREARM_R },
+        { { 0.12f, 0.68f, 0 }, { 0.16f, 0.42f, 0.16f }, body, J_LEG_L },
+        { { 0.12f, 0.27f, 0 }, { 0.14f, 0.42f, 0.14f }, dark, J_SHIN_L },
+        { { 0.12f, 0.48f, 0.08f }, { 0.1f, 0.1f, 0.04f }, red, J_SHIN_L },       // knee guards
+        { { 0.12f, 0.04f, 0.04f }, { 0.16f, 0.08f, 0.26f }, dark, J_FOOT_L },
+        { { -0.12f, 0.68f, 0 }, { 0.16f, 0.42f, 0.16f }, body, J_LEG_R },
+        { { -0.12f, 0.27f, 0 }, { 0.14f, 0.42f, 0.14f }, dark, J_SHIN_R },
+        { { -0.12f, 0.48f, 0.08f }, { 0.1f, 0.1f, 0.04f }, red, J_SHIN_R },
+        { { -0.12f, 0.04f, 0.04f }, { 0.16f, 0.08f, 0.26f }, dark, J_FOOT_R },
+    };
+    for (size_t k = 0; k < sizeof(boxes)/sizeof(boxes[0]); k++)
+    {
+        int start = p.vn;
+        Box(&p, BoxAt(boxes[k].at, boxes[k].size), (Vector2){ 0 }, boxes[k].c);
+        for (int i = start; i < p.vn; i++) bone[i] = (unsigned char)boxes[k].j;
+    }
+    // Rotations in degrees about the joint's X (positive bends the spine forward and swings a
+    // hanging limb back), Y and Z (sideways)
+    static const Channel idle[] = {
+        { J_HIPS, true, 3, { 0, 1.2f, 2.4f }, { { 0, 0.93f, 0 }, { 0, 0.91f, 0 }, { 0, 0.93f, 0 } } },
+        { J_SPINE, false, 3, { 0, 1.2f, 2.4f }, { { 12, 0, 0 }, { 15, 0, 0 }, { 12, 0, 0 } } },
+        { J_HEAD, false, 5, { 0, 0.6f, 1.2f, 1.8f, 2.4f }, { { -10, 0, 0 }, { -8, 20, 0 }, { -10, 0, 0 }, { -8, -20, 0 }, { -10, 0, 0 } } },
+        { J_ARM_L, false, 3, { 0, 1.2f, 2.4f }, { { -10, 0, 14 }, { -14, 0, 18 }, { -10, 0, 14 } } },
+        { J_ARM_R, false, 3, { 0, 1.2f, 2.4f }, { { -10, 0, -14 }, { -14, 0, -18 }, { -10, 0, -14 } } },
+        { J_FOREARM_L, false, 2, { 0, 2.4f }, { { -30, 0, 0 }, { -30, 0, 0 } } },
+        { J_FOREARM_R, false, 2, { 0, 2.4f }, { { -30, 0, 0 }, { -30, 0, 0 } } },
+        { J_LEG_L, false, 2, { 0, 2.4f }, { { -6, 0, 0 }, { -6, 0, 0 } } },
+        { J_LEG_R, false, 2, { 0, 2.4f }, { { -6, 0, 0 }, { -6, 0, 0 } } },
+        { J_SHIN_L, false, 2, { 0, 2.4f }, { { 10, 0, 0 }, { 10, 0, 0 } } },
+        { J_SHIN_R, false, 2, { 0, 2.4f }, { { 10, 0, 0 }, { 10, 0, 0 } } },
+    };
+    static const Channel walk[] = {
+        { J_HIPS, true, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { 0, 0.92f, 0 }, { 0, 0.97f, 0 }, { 0, 0.92f, 0 }, { 0, 0.97f, 0 }, { 0, 0.92f, 0 } } },
+        { J_SPINE, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { 18, 8, 0 }, { 16, 0, 0 }, { 18, -8, 0 }, { 16, 0, 0 }, { 18, 8, 0 } } },
+        { J_HEAD, false, 2, { 0, 0.7f }, { { -14, 0, 0 }, { -14, 0, 0 } } },
+        { J_LEG_L, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { -32, 0, 0 }, { 0, 0, 0 }, { 32, 0, 0 }, { 0, 0, 0 }, { -32, 0, 0 } } },
+        { J_LEG_R, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { 32, 0, 0 }, { 0, 0, 0 }, { -32, 0, 0 }, { 0, 0, 0 }, { 32, 0, 0 } } },
+        { J_SHIN_L, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { 6, 0, 0 }, { 20, 0, 0 }, { 50, 0, 0 }, { 30, 0, 0 }, { 6, 0, 0 } } },
+        { J_SHIN_R, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { 50, 0, 0 }, { 30, 0, 0 }, { 6, 0, 0 }, { 20, 0, 0 }, { 50, 0, 0 } } },
+        { J_ARM_L, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { 0, 0, 14 }, { -20, 0, 14 }, { -40, 0, 14 }, { -20, 0, 14 }, { 0, 0, 14 } } },
+        { J_ARM_R, false, 5, { 0, 0.175f, 0.35f, 0.525f, 0.7f }, { { -40, 0, -14 }, { -20, 0, -14 }, { 0, 0, -14 }, { -20, 0, -14 }, { -40, 0, -14 } } },
+        { J_FOREARM_L, false, 2, { 0, 0.7f }, { { -35, 0, 0 }, { -35, 0, 0 } } },
+        { J_FOREARM_R, false, 2, { 0, 0.7f }, { { -35, 0, 0 }, { -35, 0, 0 } } },
+    };
+    // attack: both fists up and back, then a smash down in front that lands at 0.5 s
+    static const Channel attack[] = {
+        { J_HIPS, true, 4, { 0, 0.4f, 0.55f, 1 }, { { 0, 0.93f, 0 }, { 0, 0.95f, -0.08f }, { 0, 0.86f, 0.2f }, { 0, 0.93f, 0 } } },
+        { J_SPINE, false, 5, { 0, 0.4f, 0.5f, 0.7f, 1 }, { { 12, 0, 0 }, { -12, 0, 0 }, { 35, 0, 0 }, { 30, 0, 0 }, { 12, 0, 0 } } },
+        { J_HEAD, false, 4, { 0, 0.4f, 0.55f, 1 }, { { -10, 0, 0 }, { -5, 0, 0 }, { -30, 0, 0 }, { -10, 0, 0 } } },
+        { J_ARM_L, false, 5, { 0, 0.4f, 0.5f, 0.7f, 1 }, { { -10, 0, 14 }, { -170, 0, 10 }, { -70, 0, 4 }, { -60, 0, 4 }, { -10, 0, 14 } } },
+        { J_ARM_R, false, 5, { 0, 0.4f, 0.5f, 0.7f, 1 }, { { -10, 0, -14 }, { -170, 0, -10 }, { -70, 0, -4 }, { -60, 0, -4 }, { -10, 0, -14 } } },
+        { J_FOREARM_L, false, 4, { 0, 0.4f, 0.5f, 1 }, { { -30, 0, 0 }, { -60, 0, 0 }, { -5, 0, 0 }, { -30, 0, 0 } } },
+        { J_FOREARM_R, false, 4, { 0, 0.4f, 0.5f, 1 }, { { -30, 0, 0 }, { -60, 0, 0 }, { -5, 0, 0 }, { -30, 0, 0 } } },
+        { J_LEG_L, false, 3, { 0, 0.55f, 1 }, { { -6, 0, 0 }, { -30, 0, 0 }, { -6, 0, 0 } } },
+        { J_SHIN_L, false, 3, { 0, 0.55f, 1 }, { { 10, 0, 0 }, { 35, 0, 0 }, { 10, 0, 0 } } },
+        { J_LEG_R, false, 3, { 0, 0.55f, 1 }, { { -6, 0, 0 }, { 10, 0, 0 }, { -6, 0, 0 } } },
+        { J_SHIN_R, false, 3, { 0, 0.55f, 1 }, { { 10, 0, 0 }, { 20, 0, 0 }, { 10, 0, 0 } } },
+    };
+    // hit: knocked back a little and recovers
+    static const Channel hit[] = {
+        { J_SPINE, false, 3, { 0, 0.08f, 0.35f }, { { 12, 0, 0 }, { -14, 0, 6 }, { 12, 0, 0 } } },
+        { J_HEAD, false, 3, { 0, 0.08f, 0.35f }, { { -10, 0, 0 }, { -30, 10, 0 }, { -10, 0, 0 } } },
+        { J_ARM_L, false, 3, { 0, 0.08f, 0.35f }, { { -10, 0, 14 }, { 15, 0, 35 }, { -10, 0, 14 } } },
+        { J_ARM_R, false, 3, { 0, 0.08f, 0.35f }, { { -10, 0, -14 }, { 15, 0, -35 }, { -10, 0, -14 } } },
+    };
+    // death: jolts back, the knees buckle and it slumps forward onto them
+    static const Channel death[] = {
+        { J_HIPS, true, 4, { 0, 0.15f, 0.55f, 1.0f }, { { 0, 0.93f, 0 }, { 0, 0.95f, -0.06f }, { 0, 0.7f, -0.12f }, { 0, 0.46f, -0.1f } } },
+        { J_SPINE, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { 12, 0, 0 }, { -22, 10, 0 }, { 20, 5, 0 }, { 50, 0, 0 } } },
+        { J_HEAD, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { -10, 0, 0 }, { -35, -10, 0 }, { 15, 0, 10 }, { 35, 0, 15 } } },
+        { J_ARM_L, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { -10, 0, 14 }, { 20, 0, 45 }, { -10, 0, 20 }, { -30, 0, 8 } } },
+        { J_ARM_R, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { -10, 0, -14 }, { 20, 0, -45 }, { -10, 0, -20 }, { -30, 0, -8 } } },
+        { J_FOREARM_L, false, 3, { 0, 0.15f, 1.0f }, { { -30, 0, 0 }, { -10, 0, 0 }, { -5, 0, 0 } } },
+        { J_FOREARM_R, false, 3, { 0, 0.15f, 1.0f }, { { -30, 0, 0 }, { -10, 0, 0 }, { -5, 0, 0 } } },
+        { J_LEG_L, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { -6, 0, 0 }, { 0, 0, 0 }, { -45, 0, 0 }, { -50, 0, 0 } } },
+        { J_LEG_R, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { -6, 0, 0 }, { -10, 0, 0 }, { -35, 0, 0 }, { -45, 0, 0 } } },
+        { J_SHIN_L, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { 10, 0, 0 }, { 5, 0, 0 }, { 80, 0, 0 }, { 120, 0, 0 } } },
+        { J_SHIN_R, false, 4, { 0, 0.15f, 0.55f, 1.0f }, { { 10, 0, 0 }, { 15, 0, 0 }, { 70, 0, 0 }, { 115, 0, 0 } } },
+    };
+    Clip clips[5] = { { "idle", idle, sizeof(idle)/sizeof(idle[0]) }, { "walk", walk, sizeof(walk)/sizeof(walk[0]) },
+                      { "attack", attack, sizeof(attack)/sizeof(attack[0]) }, { "hit", hit, sizeof(hit)/sizeof(hit[0]) },
+                      { "death", death, sizeof(death)/sizeof(death[0]) } };
+    WriteSkinnedGlb("game_files/models/bad_robot.glb", &p, bone, clips, 5);
+}
+
 int main(void)
 {
     SetTraceLogLevel(LOG_WARNING);
@@ -549,5 +665,6 @@ int main(void)
     Windmill();
     Crate();
     Robot();
+    BadRobot();
     return 0;
 }
