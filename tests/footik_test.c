@@ -1,7 +1,8 @@
 // Foot IK test: the FootIK component on the sample robot: legs found by name, flat ground, a step
 // under one foot, a drop under one foot (the hips go down), a slope (the foot tilts, up to
-// max_slope), ragdoll parts are not ground and a limp ragdoll switches it off, a character in the
-// air, the Lua functions and weight property, and save/load.
+// foot_max_slope), ragdoll parts are not ground and a limp ragdoll switches it off, a character in the
+// air, the Lua functions and weight property, save/load, its keys apart from a
+// CharacterController's, and files with its old key names.
 #include "test.h"
 #include "internal.h"
 
@@ -170,7 +171,7 @@ int main(void)
           "beyond Reach Down: no ground, nothing moves (%.3f)", Off(bot, 0));
     Script_End();
 
-    // ---- a slope: the foot tilts to it, up to max_slope ----
+    // ---- a slope: the foot tilts to it, up to foot_max_slope ----
     Fresh();
     bot = Robot("Bot", (Vector3){ 0, 0, 0 });
     int ramp = Block((Vector3){ 0.26f, 0, 0 }, (Vector3){ 0.48f, 0.2f, 1 }, (Vector3){ 0, 0, 20 });
@@ -186,7 +187,7 @@ int main(void)
     Begin();
     Run(60);
     tilt = Deg(BoneUp(bot, "foot_l"), AnimUp(bot, "foot_l"));
-    CHECK(Near(tilt, FOOT_IK_DATA(Scene_Get(bot))->maxSlope, 1.5f), "a steeper slope tilts it max_slope (%.2f)", tilt);
+    CHECK(Near(tilt, FOOT_IK_DATA(Scene_Get(bot))->maxSlope, 1.5f), "a steeper slope tilts it foot_max_slope (%.2f)", tilt);
     Script_End();
     FOOT_IK_DATA(Scene_Get(bot))->alignFeet = false;
     Begin();
@@ -248,6 +249,30 @@ int main(void)
     CHECK(ld && !strcmp(ld->leftLeg, saved.leftLeg) && !strcmp(ld->rightLeg, saved.rightLeg) && !strcmp(ld->hips, saved.hips) && ld->weight == saved.weight &&
           ld->stepHeight == saved.stepHeight && ld->reach == saved.reach && ld->speed == saved.speed && ld->alignFeet == saved.alignFeet && ld->maxSlope == saved.maxSlope, "FootIK saved");
     remove(Data_Path("_footik.scene"));
+
+    // ---- its keys do not clash with a CharacterController's (both on one character) ----
+    CharacterData *cd = (CharacterData *)Obj_AddComp(Scene_Get(lb), COMP_CHARACTER);
+    cd->stepHeight = 0.25f; cd->maxSlope = 45;
+    const PropDesc *pd;
+    float *fsh = (float *)Obj_FindProp(Scene_Get(lb), "foot_step_height", &pd), *csh = (float *)Obj_FindProp(Scene_Get(lb), "step_height", &pd);
+    float *fms = (float *)Obj_FindProp(Scene_Get(lb), "foot_max_slope", &pd), *cms = (float *)Obj_FindProp(Scene_Get(lb), "max_slope", &pd);
+    CHECK(fsh && *fsh == 0.3f && csh && *csh == 0.25f, "foot_step_height and step_height reach their own components");
+    CHECK(fms && *fms == 22 && cms && *cms == 45, "foot_max_slope and max_slope too");
+    // A file from before the rename: step_height and max_slope in a FootIK section go to FootIK
+    SaveFileText(Data_Path("_footik_old.scene"), (char *)
+        "; scene file\n[scene format=2]\n\n[node id=0 class=\"Node\" parent=-1 order=1]\nname = \"Root\"\n\n"
+        "[node id=1 class=\"Model\" parent=0 order=2]\nname = \"Old\"\n[component type=\"Model\"]\nmodel = \"models/robot.glb\"\n"
+        "[component type=\"Animator\"]\nclip = \"idle\"\n"
+        "[component type=\"CharacterController\"]\nstep_height = 0.2\nmax_slope = 40\n"
+        "[component type=\"FootIK\"]\nstep_height = 0.8\nmax_slope = 12\n");
+    CHECK(Scene_Load(Data_Path("_footik_old.scene")), "load a file with the old keys");
+    int old = -1;
+    for (int i = 0; i < Scene_Capacity(); i++) if (Scene_Get(i) && strcmp(Scene_Get(i)->name, "Old") == 0) old = i;
+    const FootIKData *od = old >= 0 ? FOOT_IK_DATA(Scene_Get(old)) : NULL;
+    const CharacterData *oc = old >= 0 ? CHARACTER_DATA(Scene_Get(old)) : NULL;
+    CHECK(od && od->stepHeight == 0.8f && od->maxSlope == 12, "the old FootIK keys load into FootIK (%.2f, %.0f)", od ? od->stepHeight : -1, od ? od->maxSlope : -1);
+    CHECK(oc && oc->stepHeight == 0.2f && oc->maxSlope == 40, "and the CharacterController keeps its own");
+    remove(Data_Path("_footik_old.scene"));
     Scene_Clear();
     return Test_Close("footik_test");
 }

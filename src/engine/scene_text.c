@@ -299,6 +299,13 @@ static int ReadComponentHeader(Object *cur, const char *line)
     return Obj_AddComp(cur, type) ? type : -1;
 }
 
+// Keys a component had before they were renamed (they clashed with another component's on the same
+// node, so node.<key> in Lua and prefab overrides reached only one of them): read into the new key
+static const struct { int comp; const char *old, *now; } renamedKeys[] = {
+    { COMP_FOOT_IK, "step_height", "foot_step_height" },      // CharacterController has step_height
+    { COMP_FOOT_IK, "max_slope", "foot_max_slope" },          // and max_slope
+};
+
 // comp >= 0: the line belongs to that component. comp < 0: a node property
 // (format 1 files have no component sections, so their keys are searched on every component).
 static void ReadPropLine(Object *cur, int comp, char *line)
@@ -318,6 +325,8 @@ static void ReadPropLine(Object *cur, int comp, char *line)
         char *data = (char *)Obj_Comp(cur, comp);
         int n = data ? Comp_Props(comp, data, props, MAX_PROPS) : 0;     // a script's parameters exist once its path was read
         p = Props_Find(props, n, key);
+        for (size_t r = 0; !p && r < sizeof(renamedKeys)/sizeof(renamedKeys[0]); r++)
+            if (renamedKeys[r].comp == comp && strcmp(renamedKeys[r].old, key) == 0) p = Props_Find(props, n, renamedKeys[r].now);
         if (p && data) field = data + p->offset;
     }
     else field = Obj_FindProp(cur, key, &p);

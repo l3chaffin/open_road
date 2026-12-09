@@ -944,18 +944,18 @@ typedef struct BoneAttachData {
 #define BONE_ATTACH_DATA(o) OBJ_COMP(o, COMP_BONE_ATTACH, BoneAttachData)
 
 // FootIK (foot_ik.c): on a node with an Animator, plants the feet on the ground while the game
-// plays. After the animation, a ray goes down under each foot (from step_height above the node's
+// plays. After the animation, a ray goes down under each foot (from foot_step_height above the node's
 // origin to reach below it); the foot moves up or down by how far that ground is from the origin,
 // the hips go down when a foot needs to reach lower, the knees bend to match, and feet with a foot
-// bone tilt to the ground's slope (up to max_slope degrees). The animation's own foot lifts are
+// bone tilt to the ground's slope (up to foot_max_slope degrees). The animation's own foot lifts are
 // kept on top. Off while a ragdoll is limp or a CharacterController is in the air (it blends out
 // and back at speed). The legs are found by bone names as a ragdoll's are (thigh / UpLeg, then the
 // shin and foot below it); left_leg, right_leg and hips name the thigh and hip bones instead.
 // A leg with no foot bone below its shin ends at the lowest point of the mesh the shin moves.
 // The node's own collider, character capsule and ragdoll parts (itself and below) are not ground.
-// Its properties are node.foot_ik_weight (0..1, scripts can fade it), node.step_height,
-// node.foot_reach, node.foot_speed, node.align_feet, node.max_slope, node.left_leg, node.right_leg,
-// node.hips.
+// Its properties are node.foot_ik_weight (0..1, scripts can fade it), node.foot_step_height,
+// node.foot_reach, node.foot_speed, node.align_feet, node.foot_max_slope, node.left_leg,
+// node.right_leg, node.hips (files that still say step_height / max_slope in a FootIK section load).
 typedef struct FootIKData {
     char leftLeg[OBJ_NAME];     // thigh bone of the left leg ("": found by name)
     char rightLeg[OBJ_NAME];

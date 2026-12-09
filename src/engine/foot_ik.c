@@ -211,11 +211,11 @@ float FootIK_Hips(int id)
 // ----------------------------------------------------------------------------
 static const PropDesc propsFootIK[] = {
     { "foot_ik_weight", "Weight", PT_FLOAT, PROP_OFFSET(FootIKData, weight), 0, 1, 0.05f, NULL, 0, 0 },
-    { "step_height", "Step Height (m)", PT_FLOAT, PROP_OFFSET(FootIKData, stepHeight), 0, 5, 0.05f, NULL, 0, 0 },
+    { "foot_step_height", "Step Height (m)", PT_FLOAT, PROP_OFFSET(FootIKData, stepHeight), 0, 5, 0.05f, NULL, 0, 0 },
     { "foot_reach", "Reach Down (m)", PT_FLOAT, PROP_OFFSET(FootIKData, reach), 0, 5, 0.05f, NULL, 0, 0 },
     { "foot_speed", "Speed (1/s)", PT_FLOAT, PROP_OFFSET(FootIKData, speed), 0, 100, 0.5f, NULL, 0, 0 },
     { "align_feet", "Align To Slope", PT_BOOL, PROP_OFFSET(FootIKData, alignFeet), 0, 0, 0, NULL, 0, 0 },
-    { "max_slope", "Max Tilt (deg)", PT_FLOAT, PROP_OFFSET(FootIKData, maxSlope), 0, 89, 1, NULL, 0, 0 },
+    { "foot_max_slope", "Max Tilt (deg)", PT_FLOAT, PROP_OFFSET(FootIKData, maxSlope), 0, 89, 1, NULL, 0, 0 },
     { "left_leg", "Left Thigh", PT_STRING, PROP_OFFSET(FootIKData, leftLeg), 0, 0, 0, NULL, 0, 0 },
     { "right_leg", "Right Thigh", PT_STRING, PROP_OFFSET(FootIKData, rightLeg), 0, 0, 0, NULL, 0, 0 },
     { "hips", "Hips", PT_STRING, PROP_OFFSET(FootIKData, hips), 0, 0, 0, NULL, 0, 0 },
