@@ -98,6 +98,12 @@ void Script_Log(int level, const char *text);      // to the script log (Script_
 // animation.c: adds the "anim" table to a play session's Lua state
 void Anim_OpenLua(struct lua_State *S);
 
+// ragdoll.c: the "ragdoll" table of a play session's Lua state; the session's ragdolls (Script_Begin / Update / End)
+void Ragdoll_OpenLua(struct lua_State *S);
+void Ragdoll_Begin(void);
+void Ragdoll_Update(float dt);
+void Ragdoll_End(void);
+
 // particles.c: the "particles" table of a play session's Lua state; its textures (Render_Shutdown frees them)
 void Particles_OpenLua(struct lua_State *S);
 void Particles_FreeTextures(void);

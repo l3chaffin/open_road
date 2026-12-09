@@ -245,6 +245,7 @@ void DrawViewport(float dt)
         return;
     }
 
+    RagdollTool_Update();
     if (previewFollow && gm->defaultPreviewHour) previewHour = gm->defaultPreviewHour();
     gm->renderEditorView(cam, vpRect, previewHour);
     RoundCorners(vpRect, UI_RADIUS, COL_BG);
@@ -254,7 +255,8 @@ void DrawViewport(float dt)
     if (sel >= 0 && Scene_Get(sel)) DrawProbeVolume(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawReflectionProbe(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawCharacterCapsule(sel);
-    if (sel >= 0 && Scene_Get(sel)) DrawJoint(sel);
+    if (sel >= 0 && Scene_Get(sel) && RagdollOf(sel) >= 0) DrawRagdoll(sel);
+    else if (sel >= 0 && Scene_Get(sel)) DrawJoint(sel);
     if (sel >= 0 && Scene_Get(sel)) DrawNavVolume(sel);
     DrawCameraRigs(sel);
     if (sel >= 0 && Scene_Get(sel) && showBones) DrawSkeletons(sel);

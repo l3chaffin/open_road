@@ -443,6 +443,7 @@ void DrawInspector(Rectangle r)
                           Prefab_IsOverridden(sel, type, &props[i]), ki) + 2;
         }
         if (type == COMP_ANIMATOR) cy = DrawAnimationTools(o, (AnimatorData *)o->comps[k].data, area, cy);
+        if (type == COMP_RAGDOLL || type == COMP_RAGDOLL_BONE) cy = DrawRagdollTools(o, area, cy);
         if (ki->describe)
         {
             char buf[512] = "";

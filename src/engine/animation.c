@@ -44,12 +44,16 @@ typedef struct AnimState {
     Transform *work;            // 3*boneCount: model-space pose, local pose, a layer's model-space pose
     int root;                   // the root bone (root motion), -1: none
     Vector3 rootDelta;          // world space, the last update's root motion
+    Transform *drv;             // boneCount: the driven pose (a ragdoll), model space; NULL until set
+    unsigned char *drvMask;     // per bone: 1 if driven
+    float drvWeight;            // 0: the animation alone, 1: the driven bones alone
 } AnimState;
 
 static AnimState *states[MAX_OBJECTS];
 static int stateMax = 0;        // states[] above this are NULL
 static int stateCount = 0;
 static bool session = false;
+static int restPreview = -1;    // outside a session, this node shows its rest pose (the ragdoll editor)
 
 static void FreeState(int id)
 {
@@ -60,6 +64,7 @@ static void FreeState(int id)
     free(st->pose); free(st->skinMat);
     free(st->order); free(st->work);
     for (int l = 0; l < ANIM_LAYERS; l++) free(st->layers[l].mask);
+    free(st->drv); free(st->drvMask);
     free(st);
     states[id] = NULL;
     stateCount--;
@@ -249,8 +254,9 @@ static void UpdatePose(AnimState *st)
     bool fade = st->prevClip >= 0 && st->fadeLeft > 0 && st->fadeTotal > 0;
     float w = fade ? 1 - st->fadeLeft/st->fadeTotal : 1;
     bool layered = LayersOn(st);
+    bool driven = st->drv && st->drvWeight > 0;
     Transform *model = st->work, *local = st->work + nb, *lay = st->work + 2*nb;
-    if (st->clip < 0 && !layered)
+    if ((st->clip < 0 && !layered && !driven) || (!session && st->id == restPreview))
     {
         for (int b = 0; b < nb; b++) { st->pose[b] = s->bind[b]; st->skinMat[b] = MatrixMultiply(MatrixMultiply(s->invBind[b], st->pose[b]), s->xf); }
         st->poseDirty = false;
@@ -292,6 +298,19 @@ static void UpdatePose(AnimState *st)
         {
             int b = st->order[k], p = s->bones[b].parent;
             model[b] = p < 0 || p >= nb ? local[b] : FromLocal(model[p], local[b]);
+        }
+    }
+    // A driven pose (a ragdoll): driven bones go to it, blended by weight; the others keep their
+    // animated pose relative to their parent, so they follow the nearest driven bone above them
+    if (driven)
+    {
+        float dw = Clamp(st->drvWeight, 0, 1);
+        for (int b = 0; b < nb; b++) { int p = s->bones[b].parent; local[b] = p < 0 || p >= nb ? model[b] : ToLocal(model[p], model[b]); }
+        for (int k = 0; k < nb; k++)
+        {
+            int b = st->order[k], p = s->bones[b].parent;
+            Transform chained = p < 0 || p >= nb ? local[b] : FromLocal(model[p], local[b]);
+            model[b] = st->drvMask[b] ? Mix(chained, st->drv[b], dw) : chained;
         }
     }
     for (int b = 0; b < nb; b++)
@@ -428,6 +447,65 @@ static bool BoneLocal(int id, int b, Matrix *out)
     if (st) { UpdatePose(st); pose = st->pose[b]; }
     *out = NoScale(MatrixMultiply(pose, r->skin->xf));
     return true;
+}
+
+bool Anim_BoneLocal(int id, int bone, Matrix *out) { return BoneLocal(id, bone, out); }
+
+bool Anim_BindLocal(int id, int bone, Matrix *out)
+{
+    const ModelRes *r = Anim_Model(id);
+    if (!r || bone < 0 || bone >= r->skin->boneCount) return false;
+    *out = NoScale(MatrixMultiply(r->skin->bind[bone], r->skin->xf));
+    return true;
+}
+
+void Anim_SetDrivenPose(int id, const int *bones, const Matrix *local, int count, float weight)
+{
+    AnimState *st = State(id);
+    if (!st) return;
+    const ModelSkin *s = st->res->skin;
+    int nb = s->boneCount;
+    if (!st->drv)
+    {
+        st->drv = (Transform *)calloc(nb > 0 ? nb : 1, sizeof(Transform));
+        st->drvMask = (unsigned char *)calloc(nb > 0 ? nb : 1, 1);
+        if (!st->drv || !st->drvMask) { free(st->drv); free(st->drvMask); st->drv = NULL; st->drvMask = NULL; return; }
+    }
+    memset(st->drvMask, 0, (size_t)nb);
+    Matrix invXf = MatrixInvert(s->xf);
+    for (int i = 0; i < count; i++)
+    {
+        int b = bones[i];
+        if (b < 0 || b >= nb) continue;
+        // local is the bone in the node's space with its scale removed: put back the scale the bone has
+        // in the file and undo the file's transform, to get the pose in model space
+        Matrix bx = MatrixMultiply(s->bind[b], s->xf);
+        Vector3 sc = { Vector3Length((Vector3){ bx.m0, bx.m1, bx.m2 }), Vector3Length((Vector3){ bx.m4, bx.m5, bx.m6 }), Vector3Length((Vector3){ bx.m8, bx.m9, bx.m10 }) };
+        st->drv[b] = Decompose(MatrixMultiply(MatrixMultiply(MatrixScale(sc.x, sc.y, sc.z), local[i]), invXf));
+        st->drvMask[b] = 1;
+    }
+    st->drvWeight = Clamp(weight, 0, 1);
+    st->poseDirty = true;
+}
+
+void Anim_SetRestPreview(int id)
+{
+    if (id == restPreview) return;
+    int old = restPreview;
+    restPreview = id;
+    if (old >= 0 && old < MAX_OBJECTS && states[old]) states[old]->poseDirty = true;
+    if (id >= 0 && id < MAX_OBJECTS && states[id]) states[id]->poseDirty = true;
+}
+int Anim_RestPreview(void) { return restPreview; }
+
+void Anim_ClearDrivenPose(int id)
+{
+    AnimState *st = id >= 0 && id < MAX_OBJECTS ? states[id] : NULL;
+    if (!st || !st->drv) return;
+    free(st->drv); free(st->drvMask);
+    st->drv = NULL; st->drvMask = NULL;
+    st->drvWeight = 0;
+    st->poseDirty = true;
 }
 
 bool Anim_BoneWorld(int id, int bone, Matrix *out)

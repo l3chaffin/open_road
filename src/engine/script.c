@@ -343,6 +343,7 @@ void Script_OpenApi(lua_State *S, bool build)
     Script_OpenGameApi(S);
     Save_OpenLua(S);
     Anim_OpenLua(S);
+    Ragdoll_OpenLua(S);
     Particles_OpenLua(S);
     Probes_OpenLua(S);
     Reflections_OpenLua(S);
@@ -388,6 +389,7 @@ void Script_Begin(void)
     Camera_Begin();                 // a Camera with Active On Start shows
     Nav_ClearBlocked();             // every baked cell open
     Anim_Begin();                   // autoplay Animators start
+    Ragdoll_Begin();                // after physics and animation: ragdolls with Start Limp go limp
     Particles_Begin();              // emitters with Play On Start start on their first update
     UiRun_Begin();                  // UICanvas layouts open (they may run their scripts)
 }
@@ -482,6 +484,7 @@ void Script_Update(float dt, bool input)
     Profile_End();
     Profile_Begin("physics");
     Physics_Update(dt);             // after the scripts: they may push bodies or move nodes; calls contact hooks
+    Ragdoll_Update(dt);             // after physics: limp ragdolls' bones follow their parts
     Profile_End();
     Audio_Update();                 // after the scripts: autoplay of nodes they created, sounds of nodes they deleted
     Profile_Begin("animation");
@@ -516,6 +519,7 @@ void Script_End(void)
         if (inst[id].used && inst[id].started && !inst[id].failed && Scene_Get(id)) CallHook(id, "on_stop", 0);
     UiRun_End();                    // on_close of layout scripts, while the state is still open
     Audio_End();
+    Ragdoll_End();                  // before physics: gives back the characters it switched off
     Physics_End();
     Seq_StopAll();                  // before the camera ends: nothing to restore
     Camera_End();

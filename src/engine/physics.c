@@ -67,6 +67,7 @@ typedef struct PBody {
     bool autoStatic;            // a Collider with no RigidBody
     bool character;             // a CharacterController's capsule (kinematic)
     bool enabled;               // follows the node's visibility
+    bool suspended;             // switched off by the engine (a ragdoll's own character capsule)
     b3BodyId body;
     Vector3 prevP, currP;       // dynamic: the body before and after the latest step (interpolated between)
     Quaternion prevQ, currQ;
@@ -139,10 +140,10 @@ static ShapeGeo Geometry(int c, const ColliderData *cd, Matrix inv)
     g.xf.p = B3(Vector3Transform(cd->center, m));
     g.xf.q = B3Q(RotationOf(m));
     if (cd->kind == COLLIDER_SPHERE) g.radius = fmaxf(cd->size.x*0.5f*fmaxf(s[0], fmaxf(s[1], s[2])), 0.005f);
-    else if (cd->kind == COLLIDER_CYLINDER)
+    else if (cd->kind == COLLIDER_CYLINDER || cd->kind == COLLIDER_CAPSULE)
     {
         g.radius = fmaxf(cd->size.x*0.5f*fmaxf(s[0], s[2]), 0.005f);
-        g.height = fmaxf(cd->size.y*s[1], 0.01f);
+        g.height = fmaxf(cd->size.y*s[1], cd->kind == COLLIDER_CAPSULE ? 2*g.radius : 0.01f);
     }
     else
     {
@@ -156,6 +157,7 @@ static float Volume(const ShapeGeo *g)
 {
     if (g->kind == COLLIDER_SPHERE) return 4.0f/3.0f*PI*g->radius*g->radius*g->radius;
     if (g->kind == COLLIDER_CYLINDER) return PI*g->radius*g->radius*g->height;
+    if (g->kind == COLLIDER_CAPSULE) return PI*g->radius*g->radius*(g->height - 2*g->radius) + 4.0f/3.0f*PI*g->radius*g->radius*g->radius;
     return 8.0f*g->half.x*g->half.y*g->half.z;
 }
 
@@ -165,6 +167,13 @@ static void CreateShape(b3BodyId body, const ShapeGeo *g, b3ShapeDef *def)
     {
         b3Sphere sp = { g->xf.p, g->radius };
         b3CreateSphereShape(body, def, &sp);
+    }
+    else if (g->kind == COLLIDER_CAPSULE)
+    {
+        Quaternion q = RQ(g->xf.q);
+        Vector3 c = V3(g->xf.p), up = Vector3RotateByQuaternion((Vector3){ 0, fmaxf(g->height*0.5f - g->radius, 0.0f), 0 }, q);
+        b3Capsule cap = { B3(Vector3Subtract(c, up)), B3(Vector3Add(c, up)), g->radius };
+        b3CreateCapsuleShape(body, def, &cap);
     }
     else if (g->kind == COLLIDER_CYLINDER)
     {
@@ -445,6 +454,61 @@ int Physics_NodeBody(int id, bool *wait)
     return -1;
 }
 
+void Physics_SetBodyType(int id, int type)
+{
+    if (!HasBody(id) || pb[id].character || pb[id].type == type || type == BODY_STATIC) return;
+    PBody *b = &pb[id];
+    b3Vec3 v = b3Body_GetLinearVelocity(b->body), w = b3Body_GetAngularVelocity(b->body);
+    b3Body_SetType(b->body, type == BODY_DYNAMIC ? b3_dynamicBody : b3_kinematicBody);
+    b3WorldTransform t = b3Body_GetTransform(b->body);
+    b->type = type;
+    b->prevP = b->currP = V3(t.p);
+    b->prevQ = b->currQ = RQ(t.q);
+    b->wrote = false;
+    b->lastWorld = Scene_World(id);
+    if (type == BODY_DYNAMIC)
+    {
+        b3Body_ApplyMassFromShapes(b->body);
+        b3Body_SetLinearVelocity(b->body, v);
+        b3Body_SetAngularVelocity(b->body, w);
+        b3Body_SetAwake(b->body, true);
+    }
+    else
+    {
+        b3Body_SetLinearVelocity(b->body, (b3Vec3){ 0, 0, 0 });
+        b3Body_SetAngularVelocity(b->body, (b3Vec3){ 0, 0, 0 });
+    }
+    dynDirty = true;
+}
+
+int Physics_BodyType(int id) { return HasBody(id) ? pb[id].type : -1; }
+
+void Physics_SetGroup(int id, int group)
+{
+    if (!HasBody(id)) return;
+    b3ShapeId shapes[64];
+    int n = b3Body_GetShapes(pb[id].body, shapes, 64);
+    for (int i = 0; i < n; i++)
+    {
+        b3Filter f = b3Shape_GetFilter(shapes[i]);
+        if (f.groupIndex == group) continue;
+        f.groupIndex = group;
+        b3Shape_SetFilter(shapes[i], f, true);
+    }
+}
+
+void Physics_Suspend(int id, bool on)
+{
+    if (!HasBody(id) || pb[id].suspended == on) return;
+    pb[id].suspended = on;
+    bool vis = Scene_EffectiveVisible(id) && !on;
+    if (vis != pb[id].enabled)
+    {
+        if (vis) b3Body_Enable(pb[id].body); else b3Body_Disable(pb[id].body);
+        pb[id].enabled = vis;
+    }
+}
+
 static void RebuildDynList(void)
 {
     dynCount = 0;
@@ -482,7 +546,7 @@ static void FollowScene(float frameTime)
         bool keep = b->character ? CHARACTER_DATA(o) != NULL && !RIGIDBODY_DATA(o)
                   : b->autoStatic ? COLLIDER_DATA(o) != NULL : (RIGIDBODY_DATA(o) != NULL || TERRAIN_DATA(o) != NULL);
         if (!keep) { DestroyFor(id); continue; }
-        bool vis = Scene_EffectiveVisible(id);
+        bool vis = Scene_EffectiveVisible(id) && !b->suspended;
         if (vis != b->enabled)
         {
             if (vis) b3Body_Enable(b->body); else b3Body_Disable(b->body);

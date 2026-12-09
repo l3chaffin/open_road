@@ -532,7 +532,7 @@ void DrawJoint(int id)
             prev = p;
         }
     }
-    int other = Joint_FindNamed(jd->connectTo);
+    int other = Joint_FindNear(id, jd->connectTo);
     Vector3 from = type == JOINT_DISTANCE ? Scene_WorldPos(id) : pivot;
     Vector3 to = type == JOINT_DISTANCE ? pivot : other >= 0 ? Scene_WorldPos(other) : pivot;
     float len = Vector3Distance(from, to);

@@ -533,7 +533,7 @@ bool Render_CanInstance(void);                   // the current pass's shader dr
 #define MAX_COMPONENTS       12     // per object
 
 enum { CLS_NODE, CLS_NODE3D, CLS_MODEL, CLS_SHAPE, CLS_LIGHT, CLS_PROC_MESH, CLS_TERRAIN, CLS_PATH, CLS_ENVIRONMENT, CLS_WATER, CLS_PARTICLES, CLS_PROBE_VOLUME, CLS_CAMERA, CLS_NAV_VOLUME, CLS_REFLECTION_PROBE, CLS_ENGINE_COUNT };   // game classes are numbered from CLS_ENGINE_COUNT
-enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_JOINT, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
+enum { COMP_MODEL, COMP_SCRIPT, COMP_SHAPE, COMP_LIGHT, COMP_PROC_MESH, COMP_COLLIDER, COMP_PROP, COMP_TERRAIN, COMP_PATH, COMP_ENVIRONMENT, COMP_WATER, COMP_AUDIO, COMP_RIGIDBODY, COMP_ANIMATOR, COMP_BONE_ATTACH, COMP_UI_CANVAS, COMP_PARTICLES, COMP_PROBE_VOLUME, COMP_CHARACTER, COMP_CAMERA_RIG, COMP_NAV_VOLUME, COMP_REFLECTION_PROBE, COMP_JOINT, COMP_RAGDOLL, COMP_RAGDOLL_BONE, COMP_ENGINE_COUNT };       // game components are numbered from COMP_ENGINE_COUNT
 
 typedef struct Component {
     int type;                   // component type id from Comp_Register
@@ -968,6 +968,18 @@ Vector3 Anim_RootMotion(int id);                 // world-space root motion of t
 // Bone b of the node's current pose in world space, scale removed; false if no such bone.
 // A skinned Model without an Animator gives its rest pose.
 bool Anim_BoneWorld(int id, int bone, Matrix *out);
+// Bone b of the node's current pose in the node's space, scale removed; false if no such bone
+bool Anim_BoneLocal(int id, int bone, Matrix *out);
+// Bone b in the node's space with scale removed: in the rest (bind) pose, false if no such bone
+bool Anim_BindLocal(int id, int bone, Matrix *out);
+// A driven pose over the animation (ragdolls): bones[i] goes to local[i] (in the node's space, scale
+// removed, as Anim_BindLocal gives), blended from the animated pose by weight (0..1); the other bones
+// keep their animated pose relative to their parent. Needs an Animator. Stays until cleared.
+void Anim_SetDrivenPose(int id, const int *bones, const Matrix *local, int count, float weight);
+void Anim_ClearDrivenPose(int id);
+// Outside a play session, node id (-1: none) shows its model's rest pose instead of its clip (the editor's ragdoll tool)
+void Anim_SetRestPreview(int id);
+int Anim_RestPreview(void);
 void Anim_Begin(void);                           // a session: autoplay Animators start
 void Anim_Update(float dt);                      // advance every playing Animator (play sessions; the editor's previews)
 void Anim_End(void);                             // forget every playback state: poses go back to time 0
@@ -1021,18 +1033,19 @@ int Scene_AddLights(Env *env, Vector3 center, float night, float maxDist);
 // ----------------------------------------------------------------------------
 // Collision (collision.c): the Collider component and queries against it
 //
-// A Collider is a box, sphere or upright cylinder attached to a node. It moves, turns and scales
+// A Collider is a box, sphere, cylinder or capsule attached to a node. It moves, turns and scales
 // with the node. Scene_Sync gathers the colliders of visible nodes; the queries below test
 // against what the last Scene_Sync gathered. The ground (Scene_GroundHeight) is not a collider.
 // layers: a bit mask of the layers to test (bit n = layer n); 0 tests every layer.
 // ignore: a node skipped together with everything below it (a mover's own collider); -1: none.
 // ----------------------------------------------------------------------------
-typedef enum { COLLIDER_BOX, COLLIDER_SPHERE, COLLIDER_CYLINDER, COLLIDER_KIND_COUNT } ColliderKind;
+typedef enum { COLLIDER_BOX, COLLIDER_SPHERE, COLLIDER_CYLINDER, COLLIDER_CAPSULE, COLLIDER_KIND_COUNT } ColliderKind;
 typedef struct ColliderData {
     int kind;                   // ColliderKind
     Vector3 center;             // offset from the node, in its local space
-    // Box: full extents. Sphere: diameter size.x. Cylinder (along the node's local Y axis):
-    // diameter size.x, height size.y. The node's scale applies (a sphere uses its largest axis).
+    // Box: full extents. Sphere: diameter size.x. Cylinder and capsule (along the node's local Y
+    // axis): diameter size.x, height size.y (a capsule's full length, caps included, at least its
+    // diameter). The node's scale applies (a sphere uses its largest axis).
     Vector3 size;
     int layer;                  // 0..31
     bool trigger;               // does not block: only found by Collision_OverlapSphere
@@ -1070,7 +1083,7 @@ bool Collision_FitToGeometry(int id);
 //
 // A node with a RigidBody component is a body. Its shapes are the Colliders of the node and of
 // the nodes below it that have no RigidBody of their own, at their place relative to the node
-// (box, sphere and cylinder; the node's scale applies, as for the collision queries).
+// (box, sphere, cylinder and capsule; the node's scale applies, as for the collision queries).
 //   Dynamic: moved by gravity, forces and collisions; physics writes the node's position and
 //   rotation (it does not snap to the ground while physics runs). Setting the node's position or
 //   rotation from a script teleports the body.
@@ -1112,6 +1125,7 @@ bool Physics_Running(void);
 bool Physics_HasBody(int id);                    // id is a body (a RigidBody node, or a static collider's node)
 bool Physics_Owns(int id);                       // physics moves this node now (a dynamic body)
 int Physics_BodyOf(int id);                      // the node whose body id's collider belongs to (itself or an ancestor), -1: none
+int Physics_BodyType(int id);                    // the body's BodyType now, -1: no body
 int Physics_BodyCount(void);
 // Velocities, forces and impulses in world units (m/s, N, N*s); ignored for nodes without a dynamic body
 Vector3 Physics_Velocity(int id);
@@ -1166,13 +1180,14 @@ int Physics_Overlap(const QueryShape *shape, Vector3 center, unsigned layers, in
 //   Fixed:    welds the bodies together (a spring makes it bendy).
 //   Hinge:    turns around the axis (doors, wheels, levers); limits in degrees.
 //   Ball:     turns freely around the pivot (ragdoll shoulders, chains); the limit is a cone
-//             around the axis of limit_max degrees.
+//             around the axis of limit_max degrees; the twist limit keeps the turn around the
+//             axis itself between twist_min and twist_max degrees (a forearm that cannot spin).
 //   Slider:   slides along the axis without turning (pistons, lifts); limits in world units.
 //   Distance: a rope from the joint node's origin to the pivot, which the other body (or the
 //             world) holds where it was placed (ropes, springs): length 0 keeps the length as
 //             placed; with a limit the length stays between limit_min and limit_max (a slack rope).
 // The motor drives the hinge (degrees/s), slider or distance (units/s) up to motor_strength
-// (N*m or N); the spring pulls toward spring_target (hinge: degrees, slider: units; ball and
+// (N*m or N), and holds a ball still up to motor_strength (friction; motor_speed is not used); the spring pulls toward spring_target (hinge: degrees, slider: units; ball and
 // fixed: back to the rest pose; distance: makes the length springy). The spring works on the
 // body's own inertia, so a body hinged far from its center swings softer than spring_hertz says:
 // raise the damping for it. A joint pulled harder than
@@ -1184,6 +1199,7 @@ int Physics_Overlap(const QueryShape *shape, Vector3 center, unsigned layers, in
 // Lua functions, in the table "physics" (play sessions):
 //   physics.joint_value(node)      hinge: angle in degrees; slider: slide; distance: length;
 //                                  ball: angle from the axis in degrees; nil without a joint
+//   physics.joint_twist(node)      ball: the twist around the axis in degrees (0 for other types)
 //   physics.joint_force(node)      the force holding it together (N), 0 without a joint
 //   physics.joint_active(node)     the node's joint is holding (made, not broken)
 //   physics.break_joint(node)      breaks it now (no on_joint_break)
@@ -1206,18 +1222,85 @@ typedef struct JointData {
     float springTarget;         // hinge: degrees; slider: units
     float length;               // distance: rest length (0 = as placed)
     float breakForce;           // N (0 = unbreakable)
+    bool useTwist;              // ball: limit the twist around the axis
+    float twistMin, twistMax;   // degrees
 } JointData;
 #define JOINT_DATA(o) OBJ_COMP(o, COMP_JOINT, JointData)
 
+// The node named name nearest to node from in the tree (the closest common ancestor wins), so each
+// copy of a prefab connects to its own nodes; -1 if none. Joint_FindNamed: the first in the scene.
+int Joint_FindNear(int from, const char *name);
 bool Physics_JointActive(int id);                // node id's joint is made and holding
 float Physics_JointValue(int id);                // see physics.joint_value (0 without a joint)
 float Physics_JointForce(int id);                // N
+float Physics_JointTwist(int id);                // ball: degrees of twist around the axis
 void Physics_BreakJoint(int id);
 int Physics_JointCount(void);                    // joints holding now
 // The joint's pivot in world space and the world direction of its axis (for drawing it); false if
 // the node has no Joint
 bool Joint_Frame(int id, Vector3 *pivot, Vector3 *axis);
 int Joint_FindNamed(const char *name);           // the first node with this name, -1: none (or "")
+
+// ----------------------------------------------------------------------------
+// Ragdolls (ragdoll.c): the Ragdoll and RagdollBone components
+//
+// A Ragdoll goes on a node with a skinned Model and an Animator. Its body parts are child nodes
+// with a RagdollBone (which bone), a RigidBody and a Collider (usually a capsule), and a Joint to
+// the part above (connect_to: its name). A part follows its bone: its own position and rotation
+// place it relative to the bone, so moving or turning it in the editor fixes where it sits. While
+// the game plays the parts are kinematic bodies that follow the animation (hitboxes that push
+// dynamic bodies). When the ragdoll goes limp they become dynamic, keeping the speed the animation
+// gave them, and each simulated bone follows its part; the other bones (fingers, a neck) keep their
+// animated pose relative to the nearest simulated bone above them. Going back to the animation
+// blends from the ragdoll's last pose over blend_time seconds.
+// A part's Joint is measured from the model's rest pose (its bind pose, not the clip that plays):
+// hinge angle 0 and the centre of a ball's cone are the rest pose, which is what the editor shows
+// while a ragdoll or one of its parts is selected. Parts of one ragdoll do not collide with each
+// other unless self_collide is on (joined parts never do). While it is limp its own bodies are
+// switched off: its CharacterController and a Collider on the model node (a standing hitbox).
+// The editor builds the parts from the skeleton (Ragdoll_Build: pelvis, spine, head, arms, hands,
+// legs and feet, found by bone names such as hips, spine, head, LeftArm / upperarm_l / arm.L,
+// thigh / UpLeg, with their children as forearms, hands, shins and feet), sizes each shape from
+// the vertices its bones move (Ragdoll_FitPart), shrinks parts that overlap at rest
+// (Ragdoll_FixOverlaps) and copies a part to the other side (Ragdoll_Mirror).
+//
+// Lua functions, in the table "ragdoll" (play sessions):
+//   ragdoll.enable(node)           goes limp (false if the node has no ragdoll with bodies)
+//   ragdoll.disable(node [, blend])    back to the animation, blending over blend seconds
+//                                  (default: the Ragdoll's blend_time)
+//   ragdoll.is_limp(node)
+//   ragdoll.part(node, bone)       the part node of a bone (for physics.apply_impulse...), nil if none
+//   ragdoll.parts(node)            a list of the part nodes
+//   ragdoll.hit(node, point, impulse)  goes limp and pushes the part nearest to point at point;
+//                                  returns that part
+// ----------------------------------------------------------------------------
+typedef struct RagdollData {
+    bool startLimp;             // limp from the start of play (or from when the node is made)
+    float blendTime;            // seconds ragdoll.disable blends back to the animation over by default
+    bool selfCollide;           // parts that are not joined collide with each other
+    float mass;                 // kg Ragdoll_Build shares out between the parts (each RigidBody keeps its own)
+    float friction;             // N*m: the joints' friction (their motor held at speed 0), set by Ragdoll_Build
+} RagdollData;
+#define RAGDOLL_DATA(o) OBJ_COMP(o, COMP_RAGDOLL, RagdollData)
+
+typedef struct RagdollBoneData {
+    char bone[OBJ_NAME];        // bone name in the parent's model
+} RagdollBoneData;
+#define RAGDOLL_BONE_DATA(o) OBJ_COMP(o, COMP_RAGDOLL_BONE, RagdollBoneData)
+
+bool Ragdoll_Enable(int id);                     // while playing: go limp; false if id has no ragdoll with bodies
+void Ragdoll_Disable(int id, float blend);       // back to the animation over blend seconds (< 0: the Ragdoll's blend_time)
+bool Ragdoll_IsLimp(int id);
+int Ragdoll_Parts(int id, int *out, int max);    // the part nodes (children with a RagdollBone)
+int Ragdoll_PartFor(int id, const char *bone);   // the part of a bone, -1: none
+// Editing (the editor's ragdoll tool). Each changes the scene; the caller records undo.
+int Ragdoll_Build(int id);                       // replaces the node's parts with ones made from its skeleton; returns how many
+void Ragdoll_Clear(int id);                      // deletes the node's parts
+bool Ragdoll_FitPart(int part);                  // sizes the part's collider to the vertices its bones move; false if none
+int Ragdoll_Overlaps(int id, int *pairs, int maxPairs);  // parts that overlap at rest and are not joined: pairs of ids; returns how many
+int Ragdoll_FixOverlaps(int id);                 // shrinks parts until none overlap; returns how many pairs did
+int Ragdoll_Mirror(int part);                    // copies the part to the bone on the other side (made if missing); its id, -1 if none
+int Ragdoll_AddChildPart(int part);              // a part for the bone below the part's bone; its id, -1 if none
 
 // ----------------------------------------------------------------------------
 // Character controller (character.c): the CharacterController component

@@ -1,4 +1,4 @@
-// Internal to the physics files (physics.c, character.c): the play session's Box3D world
+// Internal to the physics files (physics.c, character.c, joints.c, ragdoll.c): the play session's Box3D world
 #ifndef PHYSICS_INTERNAL_H
 #define PHYSICS_INTERNAL_H
 
@@ -18,6 +18,11 @@ int Physics_ShapeBody(b3ShapeId s);              // the node of the shape's body
 int Physics_NodeBody(int id, bool *wait);
 b3BodyId Physics_Body(int bodyNode);             // the body of a node Physics_NodeBody returned
 b3Quat Physics_Quat(Quaternion q);
+// While playing: a body switched between dynamic and kinematic where it is (a dynamic one keeps
+// its velocity; the node's local transform is the caller's to set to match)
+void Physics_SetBodyType(int id, int type);
+void Physics_SetGroup(int id, int group);        // Box3D group of the body's shapes (negative: never collide with each other)
+void Physics_Suspend(int id, bool on);           // the body takes no part in the world while on
 Quaternion Physics_RlQuat(b3Quat q);
 
 // joints.c, called by physics.c
@@ -26,6 +31,9 @@ void Joints_Follow(void);                        // each frame, after the bodies
 void Joints_AfterStep(void);                     // after each step: joints pulled too hard break
 void Joints_Dispatch(void);                      // after the steps: on_joint_break hooks
 void Joints_End(void);                           // before the world is destroyed
+
+// ragdoll.c, for joints.c: node id's world transform in its model's rest pose (a ragdoll part); false if not a part
+bool Ragdoll_RestWorld(int id, Matrix *out);
 
 // character.c, called by physics.c
 void Character_Begin(void);                      // forget every character's state (a session starts or ends)

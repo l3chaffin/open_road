@@ -1,4 +1,4 @@
-// Collision: the Collider component (a box, sphere or upright cylinder on a node) and the queries
+// Collision: the Collider component (a box, sphere, cylinder or capsule on a node) and the queries
 // that test against colliders: raycast, sphere overlap, and pushing a sphere or capsule out.
 // Scene_Sync calls Collision_Gather, which turns every enabled collider of a visible node into a
 // world-space entry; the queries only read those entries.
@@ -7,7 +7,7 @@
 // ----------------------------------------------------------------------------
 // The component
 // ----------------------------------------------------------------------------
-static const char *const colliderKinds[COLLIDER_KIND_COUNT] = { "Box", "Sphere", "Cylinder" };
+static const char *const colliderKinds[COLLIDER_KIND_COUNT] = { "Box", "Sphere", "Cylinder", "Capsule" };
 
 static const PropDesc propsCollider[] = {
     { "shape", "Shape", PT_ENUM, PROP_OFFSET(ColliderData, kind), 0, 0, 0, colliderKinds, COLLIDER_KIND_COUNT, 0 },
@@ -29,6 +29,7 @@ static void ColliderDescribe(const Object *o, const void *data, char *buf, int s
     const ColliderData *c = (const ColliderData *)data;
     const char *what = c->kind == COLLIDER_SPHERE ? TextFormat("Sphere, %.2f m across", c->size.x)
                      : c->kind == COLLIDER_CYLINDER ? TextFormat("Cylinder, %.2f m across, %.2f m tall", c->size.x, c->size.y)
+                     : c->kind == COLLIDER_CAPSULE ? TextFormat("Capsule, %.2f m across, %.2f m long", c->size.x, fmaxf(c->size.y, c->size.x))
                      : TextFormat("Box, %.2f x %.2f x %.2f m", c->size.x, c->size.y, c->size.z);
     const char *how = !c->enabled ? "Disabled: collides with nothing."
                     : c->trigger ? "Trigger: does not block. Found by overlap queries."
@@ -37,7 +38,7 @@ static void ColliderDescribe(const Object *o, const void *data, char *buf, int s
 }
 
 const ComponentInfo Engine_ColliderComponent = {
-    .name = "Collider", .desc = "A box, sphere or cylinder that blocks movement and rays, or a trigger zone. Scripts test against colliders with the collision table.",
+    .name = "Collider", .desc = "A box, sphere, cylinder or capsule that blocks movement and rays, or a trigger zone. Scripts test against colliders with the collision table.",
     .size = sizeof(ColliderData), .props = propsCollider, .propCount = sizeof(propsCollider)/sizeof(propsCollider[0]), .addable = true,
     .defaults = ColliderDefaults, .describe = ColliderDescribe,
 };
@@ -51,7 +52,8 @@ typedef struct Entry {
     bool trigger;
     Vector3 c;                  // world center
     Vector3 ax[3];              // the node's world axes, unit length
-    Vector3 half;               // box: half extents; sphere: radius (x); cylinder: radius (x), half height (y)
+    Vector3 half;               // box: half extents; sphere: radius (x); cylinder: radius (x), half height (y);
+                                // capsule: radius (x), half the length of its core segment (y)
     BoundingBox box;            // world bounds, for quick rejection
 } Entry;
 
@@ -91,6 +93,13 @@ static bool MakeEntry(int id, const ColliderData *cd, Entry *e)
         ext = (Vector3){ fabsf(a.x)*hh + r*sqrtf(fmaxf(0, 1 - a.x*a.x)),
                          fabsf(a.y)*hh + r*sqrtf(fmaxf(0, 1 - a.y*a.y)),
                          fabsf(a.z)*hh + r*sqrtf(fmaxf(0, 1 - a.z*a.z)) };
+    }
+    else if (cd->kind == COLLIDER_CAPSULE)
+    {
+        float r = cd->size.x*0.5f*fmaxf(s[0], s[2]), hh = fmaxf(cd->size.y*0.5f*s[1] - r, 0.0f);
+        e->half = (Vector3){ r, hh, r };
+        Vector3 a = e->ax[1];
+        ext = (Vector3){ fabsf(a.x)*hh + r, fabsf(a.y)*hh + r, fabsf(a.z)*hh + r };
     }
     else
     {
@@ -164,6 +173,15 @@ static Vector3 Closest(const Entry *e, Vector3 p, bool *inside, Vector3 *n, floa
         Vector3 dir = len > 1e-6f ? Vector3Scale(d, 1.0f/len) : e->ax[1];
         if (len < R) { *inside = true; *n = dir; *depth = R - len; }
         return Vector3Add(e->c, Vector3Scale(dir, R));
+    }
+    if (e->kind == COLLIDER_CAPSULE)          // the sphere around the nearest point of the core segment
+    {
+        Vector3 core = WorldPoint(e, (Vector3){ 0, Clamp(l.y, -e->half.y, e->half.y), 0 });
+        Vector3 d = Vector3Subtract(p, core);
+        float len = Vector3Length(d), R = e->half.x;
+        Vector3 dir = len > 1e-6f ? Vector3Scale(d, 1.0f/len) : e->ax[0];
+        if (len < R) { *inside = true; *n = dir; *depth = R - len; }
+        return Vector3Add(core, Vector3Scale(dir, R));
     }
     if (e->kind == COLLIDER_CYLINDER)
     {
@@ -301,6 +319,35 @@ static bool RayEntry(const Entry *e, Vector3 o, Vector3 d, float *tOut, Vector3 
         return true;
     }
     Vector3 lo = ToLocal(e, o), ld = LocalDir(e, d);
+    if (e->kind == COLLIDER_CAPSULE)
+    {
+        float R = e->half.x, hh = e->half.y;
+        float cy = Clamp(lo.y, -hh, hh);
+        if (lo.x*lo.x + (lo.y - cy)*(lo.y - cy) + lo.z*lo.z < R*R) return false;     // starts inside
+        float best = 1e30f; Vector3 n = { 0 };
+        float a = ld.x*ld.x + ld.z*ld.z;
+        if (a > 1e-12f)                         // the side, between the caps
+        {
+            float b = lo.x*ld.x + lo.z*ld.z, c = lo.x*lo.x + lo.z*lo.z - R*R, disc = b*b - a*c;
+            if (disc >= 0)
+            {
+                float t = (-b - sqrtf(disc))/a;
+                if (t >= 0 && fabsf(lo.y + ld.y*t) <= hh) { best = t; n = (Vector3){ (lo.x + ld.x*t)/R, 0, (lo.z + ld.z*t)/R }; }
+            }
+        }
+        for (int s = -1; s <= 1; s += 2)        // the two half spheres
+        {
+            Vector3 oc = { lo.x, lo.y - s*hh, lo.z };
+            float b = Vector3DotProduct(oc, ld), c = Vector3DotProduct(oc, oc) - R*R, disc = b*b - c;
+            if (disc < 0) continue;
+            float t = -b - sqrtf(disc);
+            if (t >= 0 && t < best) { best = t; n = Vector3Scale(Vector3Add(oc, Vector3Scale(ld, t)), 1.0f/R); }
+        }
+        if (best >= 1e30f) return false;
+        *tOut = best;
+        *nOut = WorldDir(e, n);
+        return true;
+    }
     if (e->kind == COLLIDER_CYLINDER)
     {
         float R = e->half.x, hh = e->half.y;
@@ -401,6 +448,34 @@ int Collision_Wireframe(int id, Vector3 *out, int max)
         n = AddCircle(out, n, max, e.c, e.ax[1], e.ax[2], e.half.x);
         n = AddCircle(out, n, max, e.c, e.ax[0], e.ax[2], e.half.x);
     }
+    else if (e.kind == COLLIDER_CAPSULE)
+    {
+        Vector3 up = Vector3Scale(e.ax[1], e.half.y), top = Vector3Add(e.c, up), bottom = Vector3Subtract(e.c, up);
+        float R = e.half.x;
+        n = AddCircle(out, n, max, top, e.ax[0], e.ax[2], R);
+        n = AddCircle(out, n, max, bottom, e.ax[0], e.ax[2], R);
+        for (int k = 0; k < 4; k++)
+        {
+            Vector3 side = k < 2 ? e.ax[0] : e.ax[2];
+            float sg = k % 2 ? -1.0f : 1.0f;
+            n = AddSeg(out, n, max, Vector3Add(top, Vector3Scale(side, sg*R)), Vector3Add(bottom, Vector3Scale(side, sg*R)));
+        }
+        for (int k = 0; k < 2; k++)             // the caps: half circles over each end, in two planes
+        {
+            Vector3 side = k ? e.ax[2] : e.ax[0];
+            for (int i = 0; i < 12; i++)
+            {
+                float a0 = PI*i/12, a1 = PI*(i + 1)/12;
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    Vector3 c = s > 0 ? top : bottom, ax = Vector3Scale(e.ax[1], (float)s*R);
+                    Vector3 p0 = Vector3Add(c, Vector3Add(Vector3Scale(side, cosf(a0)*R), Vector3Scale(ax, sinf(a0))));
+                    Vector3 p1 = Vector3Add(c, Vector3Add(Vector3Scale(side, cosf(a1)*R), Vector3Scale(ax, sinf(a1))));
+                    n = AddSeg(out, n, max, p0, p1);
+                }
+            }
+        }
+    }
     else if (e.kind == COLLIDER_CYLINDER)
     {
         Vector3 up = Vector3Scale(e.ax[1], e.half.y);
@@ -441,10 +516,10 @@ bool Collision_FitToGeometry(int id)
         float d = fmaxf(ext.x, fmaxf(ext.y, ext.z));
         cd->size = (Vector3){ d, d, d };
     }
-    else if (cd->kind == COLLIDER_CYLINDER)
+    else if (cd->kind == COLLIDER_CYLINDER || cd->kind == COLLIDER_CAPSULE)
     {
         float d = fmaxf(ext.x, ext.z);
-        cd->size = (Vector3){ d, ext.y, d };
+        cd->size = (Vector3){ d, fmaxf(ext.y, cd->kind == COLLIDER_CAPSULE ? d : 0.0f), d };
     }
     else cd->size = ext;
     return true;

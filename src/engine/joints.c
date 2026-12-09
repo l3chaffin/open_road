@@ -27,12 +27,16 @@ static const PropDesc propsJoint[] = {
     { "spring_target", "Spring Target", PT_FLOAT, PROP_OFFSET(JointData, springTarget), -1000, 1000, 1, NULL, 0, 0 },
     { "joint_length", "Length", PT_FLOAT, PROP_OFFSET(JointData, length), 0, 1000, 0.05f, NULL, 0, 0 },
     { "break_force", "Break Force (N)", PT_FLOAT, PROP_OFFSET(JointData, breakForce), 0, 10000000, 100, NULL, 0, 0 },
+    { "use_twist", "Twist Limit", PT_BOOL, PROP_OFFSET(JointData, useTwist), 0, 0, 0, NULL, 0, 0 },
+    { "twist_min", "Twist Min", PT_FLOAT, PROP_OFFSET(JointData, twistMin), -178, 178, 1, NULL, 0, 0 },
+    { "twist_max", "Twist Max", PT_FLOAT, PROP_OFFSET(JointData, twistMax), -178, 178, 1, NULL, 0, 0 },
 };
 
 static void JointDefaults(void *d)
 {
     *(JointData *)d = (JointData){ .type = JOINT_HINGE, .axis = 1, .limitMin = -45, .limitMax = 45, .motorSpeed = 90, .motorStrength = 100,
-                                   .springHertz = 2, .springDamping = 0.5f };
+                                   .springHertz = 2, .springDamping = 0.5f,
+                                   .twistMin = -45, .twistMax = 45 };
 }
 
 int Joint_FindNamed(const char *name)
@@ -40,6 +44,23 @@ int Joint_FindNamed(const char *name)
     if (!name || !name[0]) return -1;
     for (int i = 0; i < Scene_Capacity(); i++) { const Object *o = Scene_Get(i); if (o && strcmp(o->name, name) == 0) return i; }
     return -1;
+}
+
+int Joint_FindNear(int from, const char *name)
+{
+    if (!name || !name[0]) return -1;
+    int best = -1, bestUp = 1 << 30;
+    for (int i = 0; i < Scene_Capacity(); i++)
+    {
+        const Object *o = Scene_Get(i);
+        if (!o || strcmp(o->name, name) != 0) continue;
+        // How far up from from the closest common ancestor is
+        int up = 0, a = from;
+        for (; Scene_Get(a) && up < 256; a = Scene_Get(a)->parent, up++) if (a == i || Scene_IsAncestor(a, i)) break;
+        if (!Scene_Get(a)) up = 1 << 29;
+        if (up < bestUp) { best = i; bestUp = up; }
+    }
+    return best;
 }
 
 // The node of the RigidBody at or above id, -1: none
@@ -56,11 +77,11 @@ static void JointDescribe(const Object *o, const void *data, char *buf, int size
     static const char *const what[JOINT_TYPE_COUNT] = {
         "Welds the two bodies together.",
         "Turns around the axis. Limits and target in degrees, motor in degrees/s.",
-        "Turns freely around the pivot. Limit Max is a cone around the axis (degrees).",
+        "Turns freely around the pivot. Limit Max is a cone around the axis, Twist the turn around it (degrees). The motor resists turning up to its strength (joint friction).",
         "Slides along the axis. Limits and target in units, motor in units/s.",
         "A rope from this node to the pivot. Limits: shortest and longest (units)." };
     int body = RigidBodyAbove(o->id);
-    int other = Joint_FindNamed(jd->connectTo);
+    int other = Joint_FindNear(o->id, jd->connectTo);
     const char *warn = body < 0 && other < 0 ? "\nNo RigidBody here or above, and nothing to connect to."
                      : jd->connectTo[0] && other < 0 ? "\nNo node has the Connect To name."
                      : other >= 0 && (other == o->id || Scene_IsAncestor(o->id, other)) && RigidBodyAbove(other) == body ? "\nConnect To is part of this body." : "";
@@ -136,13 +157,28 @@ bool Joint_Frame(int id, Vector3 *pivot, Vector3 *axis)
     return true;
 }
 
-// A world pose as a frame local to a body
+// A world pose as a frame local to a body at bp, bq
+static b3Transform FrameIn(Vector3 bp, Quaternion bq, Vector3 p, Quaternion q)
+{
+    Quaternion inv = QuaternionInvert(bq);
+    Vector3 lp = Vector3RotateByQuaternion(Vector3Subtract(p, bp), inv);
+    return (b3Transform){ B3(lp), Physics_Quat(QuaternionNormalize(QuaternionMultiply(inv, q))) };
+}
+
+// A world pose as a frame local to a body where it is now
 static b3Transform LocalFrame(b3BodyId body, Vector3 p, Quaternion q)
 {
     b3WorldTransform t = b3Body_GetTransform(body);
-    Quaternion inv = QuaternionInvert(Physics_RlQuat(t.q));
-    Vector3 lp = Vector3RotateByQuaternion(Vector3Subtract(p, V3(t.p)), inv);
-    return (b3Transform){ B3(lp), Physics_Quat(QuaternionNormalize(QuaternionMultiply(inv, q))) };
+    return FrameIn(V3(t.p), Physics_RlQuat(t.q), p, q);
+}
+
+// The same for the body of node bodyNode, measured in its rest pose when it is a ragdoll part (the
+// joint's own frame is then in the rest pose too, so limits count from the model's rest pose)
+static b3Transform PartFrame(int bodyNode, b3BodyId body, bool rest, Vector3 p, Quaternion q)
+{
+    Matrix r;
+    if (rest && bodyNode >= 0 && Ragdoll_RestWorld(bodyNode, &r)) return FrameIn((Vector3){ r.m12, r.m13, r.m14 }, WorldRotation(r), p, q);
+    return LocalFrame(body, p, q);
 }
 
 // ----------------------------------------------------------------------------
@@ -232,6 +268,11 @@ static void Apply(PJoint *j, const JointData *jd)
     case JOINT_BALL:
         b3SphericalJoint_EnableConeLimit(k, jd->useLimit);
         b3SphericalJoint_SetConeLimit(k, Clamp(Rad(fabsf(jd->limitMax)), 0.0f, PI));
+        b3SphericalJoint_EnableTwistLimit(k, jd->useTwist);
+        b3SphericalJoint_SetTwistLimits(k, AngleLimit(fminf(jd->twistMin, jd->twistMax)), AngleLimit(fmaxf(jd->twistMin, jd->twistMax)));
+        b3SphericalJoint_EnableMotor(k, jd->useMotor);         // held at rest up to motor_strength: friction
+        b3SphericalJoint_SetMotorVelocity(k, (b3Vec3){ 0, 0, 0 });
+        b3SphericalJoint_SetMaxMotorTorque(k, strength);
         b3SphericalJoint_EnableSpring(k, jd->useSpring);
         b3SphericalJoint_SetSpringHertz(k, hz);
         b3SphericalJoint_SetSpringDampingRatio(k, damp);
@@ -271,7 +312,7 @@ static void TryMake(int id)
     bool wait;
     int bodyNode = Physics_NodeBody(id, &wait);
     if (wait) return;
-    int target = Joint_FindNamed(jd->connectTo), otherNode = -1;
+    int target = Joint_FindNear(id, jd->connectTo), otherNode = -1;
     if (jd->connectTo[0] && target < 0)
     {
         TraceLog(LOG_WARNING, "PHYSICS: joint on '%s': no node named '%s'", o->name, jd->connectTo);
@@ -304,14 +345,15 @@ static void TryMake(int id)
     int type = jd->type % JOINT_TYPE_COUNT;
     b3BodyId bodyB = Physics_Body(bodyNode), bodyA = otherNode >= 0 ? Physics_Body(otherNode) : anchorBody;
     Matrix w = Scene_World(id);
+    bool rest = Ragdoll_RestWorld(id, &w);      // a ragdoll part: frames from the model's rest pose
     Vector3 pivot = Vector3Transform(jd->anchor, w);
     Quaternion q = QuaternionNormalize(QuaternionMultiply(WorldRotation(w), AxisTurn(type, jd->axis)));
     b3JointDef base = { 0 };
     base.userData = Tag(id);
     base.bodyIdA = bodyA;
     base.bodyIdB = bodyB;
-    base.localFrameA = LocalFrame(bodyA, pivot, q);
-    base.localFrameB = LocalFrame(bodyB, pivot, q);
+    base.localFrameA = PartFrame(otherNode, bodyA, rest, pivot, q);
+    base.localFrameB = PartFrame(bodyNode, bodyB, rest, pivot, q);
     base.collideConnected = jd->collide;
     float placed = 0;
     b3JointId k;
@@ -325,7 +367,7 @@ static void TryMake(int id)
         // The rope runs from the node's origin (on this body) to the pivot (held by the other)
         Vector3 origin = { w.m12, w.m13, w.m14 };
         placed = fmaxf(Vector3Distance(origin, pivot), 0.01f);
-        base.localFrameB = LocalFrame(bodyB, origin, q);
+        base.localFrameB = PartFrame(bodyNode, bodyB, rest, origin, q);
         b3DistanceJointDef d = b3DefaultDistanceJointDef();
         FillBase(&d.base, &base);
         d.length = placed;
@@ -433,6 +475,12 @@ float Physics_JointValue(int id)
     case JOINT_DISTANCE: return b3DistanceJoint_GetCurrentLength(j->joint);
     default:             return 0;
     }
+}
+
+float Physics_JointTwist(int id)
+{
+    PJoint *j = Physics_Running() ? Find(id) : NULL;
+    return j && j->type == JOINT_BALL ? b3SphericalJoint_GetTwistAngle(j->joint)*RAD2DEG : 0.0f;
 }
 
 float Physics_JointForce(int id)
