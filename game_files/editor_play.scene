@@ -25854,7 +25854,7 @@ use_twist = false
 twist_min = -0
 twist_max = 0
 
-[node id=5365 class="Model" parent=0 order=29921 prefab="prefabs/bad_robot.prefab"]
+[node id=1834 class="Model" parent=0 order=29921 prefab="prefabs/bad_robot.prefab"]
 name = "BadRobot"
 position = 192.537 0 36.7338
 rotation = 0 0 0
@@ -25862,16 +25862,16 @@ scale = 1 1 1
 visible = true
 [component type="FootIK"]
 foot_ik_weight = 1
-step_height = 0.5
+foot_step_height = 0.5
 foot_reach = 0.5
 foot_speed = 15
 align_feet = true
-max_slope = 35
+foot_max_slope = 35
 left_leg = ""
 right_leg = ""
 hips = ""
 
-[node id=5379 class="Model" parent=0 order=29921.5 prefab="prefabs/bad_robot.prefab"]
+[node id=1835 class="Model" parent=0 order=29921.5 prefab="prefabs/bad_robot.prefab"]
 name = "BadRobot2"
 position = 191.187 0 36.7338
 rotation = 0 0 0
@@ -25879,16 +25879,16 @@ scale = 1 1 1
 visible = true
 [component type="FootIK"]
 foot_ik_weight = 1
-step_height = 0.5
+foot_step_height = 0.5
 foot_reach = 0.5
 foot_speed = 15
 align_feet = true
-max_slope = 35
+foot_max_slope = 35
 left_leg = ""
 right_leg = ""
 hips = ""
 
-[node id=5393 class="Model" parent=0 order=29922 prefab="prefabs/bad_robot.prefab"]
+[node id=1836 class="Model" parent=0 order=29922 prefab="prefabs/bad_robot.prefab"]
 name = "BadRobot3"
 position = 191.187 0 34.1538
 rotation = 0 0 0
@@ -25896,11 +25896,11 @@ scale = 1 1 1
 visible = true
 [component type="FootIK"]
 foot_ik_weight = 1
-step_height = 0.5
+foot_step_height = 0.5
 foot_reach = 0.5
 foot_speed = 15
 align_feet = true
-max_slope = 35
+foot_max_slope = 35
 left_leg = ""
 right_leg = ""
 hips = ""
